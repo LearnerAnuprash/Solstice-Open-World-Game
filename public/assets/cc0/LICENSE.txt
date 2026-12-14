@@ -1,0 +1,7 @@
+Textures and models in this folder are from Poly Haven (https://polyhaven.com)
+and are released under CC0 1.0 Universal (public domain):
+https://polyhaven.com/license
+
+Textures: large_red_bricks, painted_brick, beige_wall_001, concrete_tile_facade, rectangular_facade_tiles, asphalt_02, concrete_pavement, bitumen, clay_roof_tiles, leafy_grass, forest_leaves_02, coast_sand_01, aerial_rocks_02, brown_mud_dry, marble_01, herringbone_parquet, terrazzo_tiles, plastered_wall, dark_wood, metal_plate, dirty_carpet, bark_brown_02, pine_bark, palm_bark, rock_06, brown_planks_05, corrugated_iron
+
+Models: metal_office_desk, modern_arm_chair_01, Sofa_01, potted_plant_04, security_camera_01, Drill_01, CashRegister_01, steel_frame_shelves_01, WetFloorSign_01, wall_clock, exterior_aircon_unit, rollershutter_door, sofa_03, coffee_table_round_01, Television_01, vintage_day_bed, side_table_01, wooden_crate_01, Barrel_01, utility_box_01, classic_laptop, hanging_picture_frame_01, wooden_bookshelf_worn
