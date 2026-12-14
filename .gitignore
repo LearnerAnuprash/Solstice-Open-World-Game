@@ -1,0 +1,25 @@
+# Dependencies and build output
+node_modules/
+dist/
+
+# Test output
+test-results/
+playwright-report/
+
+# Environment and local overrides (never commit secrets)
+.env
+.env.*
+*.local
+
+# Original third-party archives (large; prepared runtime copies live in public/assets/)
+Assets_Reference/
+scripts/.reference-car.fbx
+scripts/.reference-weapons/
+
+# Screenshots, tool state and editor/OS files
+artifacts/
+.agents/
+.vscode/
+.idea/
+.DS_Store
+*.log
