@@ -1,0 +1,392 @@
+import { test, expect } from '@playwright/test';
+import * as THREE from 'three';
+import { CollisionWorld } from '../src/world/CollisionWorld.js';
+import { Vehicle } from '../src/entities/Vehicle.js';
+import { Race } from '../src/game/Race.js';
+import { RACE } from '../src/core/config.js';
+import type { Controls } from '../src/core/types.js';
+import { fakeCity } from './helpers/city.js';
+
+const drive: Controls = { throttle: 1, steer: 0, boost: false, brake: false };
+
+test('spatial collisions resolve corners, embedded positions, and negative grid cells', () => {
+  const world = new CollisionWorld([{ minX: -73, maxX: -67, minZ: -10, maxZ: 10 }]);
+  const embedded = { x: -70, z: 0 };
+  expect(world.resolve(embedded, 1)).toBe(true);
+  expect(embedded.x).toBe(-74);
+  const corner = { x: -66.5, z: 10.5 };
+  expect(world.resolve(corner, 1)).toBe(true);
+  expect(Math.hypot(corner.x + 67, corner.z - 10)).toBeCloseTo(1, 5);
+  expect(world.resolve({ x: 10, z: 10 }, 1)).toBe(false);
+});
+
+test('fixed-step car physics supports braking, reversing, nitro and recovery', () => {
+  const car = new Vehicle(new THREE.Scene(), 0, 0xffffff, { x: 0, z: 0 });
+  const world = new CollisionWorld([]);
+  for (let i = 0; i < 180; i++) car.update(1 / 60, drive, world);
+  expect(car.position.z).toBeLessThan(-25);
+  expect(car.speed).toBeGreaterThan(30);
+  for (let i = 0; i < 60; i++) car.update(1 / 60, { ...drive, boost: true }, world);
+  expect(car.nitro).toBeLessThan(80);
+  for (let i = 0; i < 180; i++) car.update(1 / 60, { ...drive, throttle: -1 }, world);
+  expect(car.speed).toBeLessThan(0);
+  car.teleport({ x: 5, z: 10 });
+  expect(car.speed).toBe(0);
+  expect(car.velocity.length()).toBe(0);
+  expect(car.position.z).toBe(10);
+});
+
+test('fast vehicles do not tunnel through thin building boundaries', () => {
+  const car = new Vehicle(new THREE.Scene(), 0, 0xffffff, { x: 0, z: 0 });
+  const world = new CollisionWorld([{ minX: -10, maxX: 10, minZ: -21, maxZ: -20 }]);
+  car.speed = 60;
+  car.velocity.set(0, -60);
+  let collisions = 0;
+  for (let i = 0; i < 120; i++) {
+    if (car.update(1 / 60, { ...drive, boost: true }, world)) collisions++;
+    expect(car.position.z).toBeGreaterThanOrEqual(-18.5001);
+  }
+  expect(collisions).toBeGreaterThan(0);
+});
+
+test('race requires a vehicle and ordered checkpoints, then completes or expires cleanly', () => {
+  const race = new Race(new THREE.Scene());
+  race.start();
+  expect(race.update(0.1, RACE.checkpoints[3], true)).toBe(null);
+  expect(race.checkpoint).toBe(0);
+  expect(race.update(0.1, RACE.checkpoints[0], false)).toBe(null);
+  for (let i = 0; i < RACE.checkpoints.length; i++) {
+    expect(race.update(0.1, RACE.checkpoints[i], true)).toBe(i === 7 ? 'complete' : 'checkpoint');
+  }
+  expect(race.active).toBe(false);
+  expect(race.marker.visible).toBe(false);
+  race.start();
+  expect(race.update(RACE.duration + 1, { x: 0, z: 0 }, true)).toBe('failed');
+  expect(race.remaining).toBe(0);
+  race.start();
+  race.cancel();
+  expect(race.update(10, RACE.checkpoints[0], true)).toBe(null);
+});
+
+// These verify gameplay rules without a GPU or a running animation loop.
+import { Vitals, impactDamage } from '../src/game/Vitals.js';
+import { Arsenal } from '../src/game/Weapons.js';
+import { terrainHeight, biomeAt, WORLD } from '../src/world/Terrain.js';
+import { StreetProps } from '../src/world/StreetProps.js';
+import { VEHICLE_TYPES, type VehicleKind } from '../src/entities/VehicleTypes.js';
+import { Pedestrians } from '../src/entities/Pedestrians.js';
+import { City } from '../src/world/City.js';
+import { Combat } from '../src/game/Combat.js';
+import { Character } from '../src/entities/Character.js';
+
+test('health has damage immunity, fatal impacts and full recovery; stamina exhausts and regenerates', () => {
+  const vitals = new Vitals();
+  expect(impactDamage(1)).toBe(0);
+  vitals.damage(impactDamage(7));
+  expect(vitals.health).toBe(70);
+  vitals.damage(100);
+  expect(vitals.health).toBe(70);
+  vitals.update(1, false);
+  vitals.damage(impactDamage(25));
+  expect(vitals.dead).toBe(true);
+  vitals.restore();
+  expect(vitals.health).toBe(100);
+  expect(vitals.immunity).toBe(3);
+  vitals.update(5, true);
+  expect(vitals.stamina).toBe(0);
+  expect(vitals.exhausted).toBe(true);
+  vitals.update(1, false);
+  expect(vitals.exhausted).toBe(true);
+  vitals.update(1, false);
+  expect(vitals.exhausted).toBe(false);
+});
+
+test('weapons enforce semi/automatic fire, per-weapon ammo, reload timing and switching cancellation', () => {
+  const arsenal = new Arsenal();
+  arsenal.equip(1);
+  expect(arsenal.update(0.1, true)).toBe(true);
+  expect(arsenal.update(1, true)).toBe(false);
+  expect(arsenal.ammo[1]).toBe(11);
+  arsenal.reload();
+  expect(arsenal.update(0.5, false)).toBe(false);
+  expect(arsenal.ammo[1]).toBe(11);
+  arsenal.equip(2);
+  expect(arsenal.reloading).toBe(0);
+  for (let i = 0; i < 35; i++) arsenal.update(0.12, true);
+  expect(arsenal.ammo[2]).toBe(0);
+  expect(arsenal.reloading).toBeGreaterThan(0);
+  arsenal.update(2, false);
+  expect(arsenal.ammo[2]).toBe(30);
+  arsenal.equip(1);
+  expect(arsenal.ammo[1]).toBe(11);
+  arsenal.reload();
+  arsenal.update(1.2, false);
+  expect(arsenal.ammo[1]).toBe(12);
+});
+
+test('regional terrain keeps the city flat, changes elevation and grounds every vehicle class', () => {
+  expect(terrainHeight(0, 0)).toBe(0);
+  expect(terrainHeight(-555, 215)).toBe(0);
+  expect(terrainHeight(1300, -1850)).toBeGreaterThan(75);
+  expect(terrainHeight(1050, -900)).toBeCloseTo(39);
+  expect(biomeAt({ x: 1800, z: 1200 })).toBe('desert');
+  expect(biomeAt({ x: 1200, z: -1000 })).toBe('forest');
+  expect((WORLD.maxX - WORLD.minX) * (WORLD.maxZ - WORLD.minZ)).toBeGreaterThan(13e6);
+  const world = new CollisionWorld([]),
+    scene = new THREE.Scene();
+  const speeds = [];
+  for (const kind of Object.keys(VEHICLE_TYPES) as VehicleKind[]) {
+    const car = new Vehicle(scene, 0, 0xffffff, { x: 1150, z: -1250 }, 0, kind);
+    for (let i = 0; i < 120; i++) car.update(1 / 60, drive, world);
+    expect(car.position.y).toBeCloseTo(terrainHeight(car.position.x, car.position.z) + 0.05);
+    expect(Math.abs(car.mesh.rotation.x)).toBeGreaterThan(0.001);
+    expect(car.wheels.length).toBe(kind === 'motorcycle' ? 2 : 4);
+    speeds.push(car.speed);
+  }
+  expect(speeds[1]).toBeGreaterThan(speeds[3]);
+});
+
+test('street props block pedestrians and slow cars, then topple once after a fast impact', () => {
+  const props = new StreetProps();
+  props.add('lamp', 0, 0);
+  props.build(new THREE.Scene());
+  const walking = { x: 0, z: 0 };
+  expect(props.resolve(walking, 0.4)).toBe(true);
+  expect(walking.x).toBeGreaterThan(0.6);
+  expect(props.resolve({ x: 0, z: 0 }, 1.5, 3)).toBe(true);
+  expect(props.objects[0].broken).toBe(false);
+  expect(props.resolve({ x: 0, z: 0 }, 1.5, 30, 0)).toBe(false);
+  expect(props.objects[0].broken).toBe(true);
+  props.update(1);
+  expect(props.objects[0].fall).toBeGreaterThan(1);
+  expect(props.objects[0].z).toBeLessThan(0);
+  expect(props.resolve({ x: 0, z: 0 }, 0.4)).toBe(false);
+});
+
+function crowdFixture() {
+  const scene = new THREE.Scene();
+  const city = fakeCity({
+    blocks: Array.from({ length: 8 }, () => ({ x: -490, z: 0, park: false })),
+  });
+  const crowd = new Pedestrians(scene, city, 1);
+  Object.assign(crowd.walkers[0], { x: 0, z: -4 });
+  return { scene, city, crowd };
+}
+
+test('swept vehicle impacts injure slowly and kill at speed without frame-by-frame repeated damage', () => {
+  const { scene, crowd } = crowdFixture();
+  const car = new Vehicle(scene, 0, 0xffffff, { x: 0, z: -4 });
+  car.speed = 7;
+  crowd.hitVehicles([car]);
+  expect(crowd.walkers[0].health).toBe(70);
+  crowd.hitVehicles([car]);
+  expect(crowd.walkers[0].health).toBe(70);
+  crowd.walkers[0].hitCooldown = 0;
+  car.speed = 30;
+  car.previousPosition.set(0, 0.05, 0);
+  car.position.z = -9;
+  crowd.hitVehicles([car]);
+  expect(crowd.walkers[0].health).toBe(0);
+  crowd.update(1 / 60, { x: 100, z: 100 }, 0);
+  const matrix = new THREE.Matrix4();
+  crowd.body.getMatrixAt(0, matrix);
+  expect(new THREE.Vector3().setFromMatrixPosition(matrix).y).toBeLessThan(1);
+});
+
+test('aimed gunfire hits pedestrians, respects range and cannot pass through buildings', () => {
+  const { scene, crowd, city } = crowdFixture();
+  const character = new Character(scene);
+  character.position.set(0, 0.3, 0);
+  character.equip(1);
+  const camera = new THREE.PerspectiveCamera(60, 1, 0.1, 500);
+  camera.position.set(0, 2, 5);
+  camera.lookAt(0, 1.5, -4);
+  camera.updateMatrixWorld();
+  const combat = new Combat(scene);
+  expect(combat.fire(character, camera, crowd, city)).toBe(1);
+  expect(crowd.walkers[0].health).toBe(62);
+  city.buildings.push({ x: 0, z: -2, width: 4, depth: 0.2, height: 10 });
+  expect(combat.fire(character, camera, crowd, city)).toBe(0);
+  expect(crowd.walkers[0].health).toBe(62);
+  city.buildings.length = 0;
+  character.equip(0);
+  expect(combat.fire(character, camera, crowd, city)).toBe(0);
+  crowd.walkers[0].z = -1.6;
+  expect(combat.fire(character, camera, crowd, city)).toBe(1);
+});
+
+import { Game } from '../src/game/Game.js';
+import { Wanted } from '../src/game/Police.js';
+import { Input } from '../src/core/Input.js';
+
+test('death stops the car and race, then respawns at the nearest hospital with restored vitals', () => {
+  const scene = new THREE.Scene();
+  const character = new Character(scene);
+  const car = new Vehicle(scene, 0, 0xffffff, { x: 1040, z: -890 });
+  const race = new Race(scene);
+  race.start();
+  car.controlled = true;
+  car.speed = 40;
+  const game = Object.create(Game.prototype) as Game;
+  const input = Object.assign(Object.create(Input.prototype) as Input, {
+    keys: new Set(['KeyW']),
+    orbit: 2,
+    firing: true,
+  });
+  const hospitals = [
+    { x: -490, z: 210, kind: 'hospital', entrance: { x: -490, z: 251 } },
+    { x: 1050, z: -850, kind: 'hospital', entrance: { x: 1050, z: -809 } },
+  ];
+  Object.assign(game, {
+    character,
+    vehicle: car,
+    vehicles: [car],
+    race,
+    input,
+    deathHospital: null,
+    city: { landmarks: hospitals, groundHeight: terrainHeight },
+    camera: { angle: 0, snap() {} },
+    hud: { setWalking() {}, toast() {} },
+    cash: 1000,
+    save: { write() {} },
+    wanted: Object.assign(new Wanted(), { level: 3 }),
+    police: { reset() {} },
+    dialogue: { clear() {} },
+    missions: { abort() {} },
+    net: { broadcast() {} },
+  });
+  character.vitals.health = 0;
+  character.vitals.stamina = 10;
+  character.arsenal.ammo[1] = 0;
+  expect(game['handleDeath'](1)).toBe(true);
+  expect(game.respawnTimer).toBe(2);
+  expect(car.speed).toBe(0);
+  expect(car.controlled).toBe(false);
+  expect(car.parked).toBe(true);
+  expect(race.active).toBe(false);
+  expect(input.keys.size).toBe(0);
+  expect(character.vitals.dead).toBe(true);
+  // A hospital bill of 10% and the police stand down.
+  expect(game.cash).toBe(900);
+  expect(game.wanted.level).toBe(0);
+  game['handleDeath'](2);
+  expect(game.vehicle).toBe(null);
+  expect(character.position.x).toBe(1050);
+  expect(character.position.z).toBe(-809);
+  expect(character.position.y).toBeCloseTo(terrainHeight(1050, -809) + 0.3);
+  expect(character.vitals.health).toBe(100);
+  expect(character.vitals.stamina).toBe(100);
+  expect(character.arsenal.ammo[1]).toBe(12);
+  expect(character.mesh.visible).toBe(true);
+});
+
+test('walking is responsive, sprint exhausts, and jumping lands correctly on elevated terrain', () => {
+  const character = new Character(new THREE.Scene());
+  character.position.set(1000, terrainHeight(1000, -1100) + 0.3, -1100);
+  const city = fakeCity();
+  const input = Object.assign(Object.create(Input.prototype) as Input, {
+    keys: new Set(['KeyW']),
+    firing: false,
+  });
+  for (let i = 0; i < 60; i++) character.update(1 / 60, input, city, 0);
+  expect(character.speed).toBeGreaterThan(6);
+  input.keys.add('ShiftLeft');
+  for (let i = 0; i < 60; i++) character.update(1 / 60, input, city, 0);
+  expect(character.speed).toBeGreaterThan(10);
+  expect(character.vitals.stamina).toBeLessThan(80);
+  input.keys.clear();
+  for (let i = 0; i < 60; i++) character.update(1 / 60, input, city, 0);
+  character.jump();
+  character.update(1 / 60, input, city, 0);
+  expect(character.grounded).toBe(false);
+  for (let i = 0; i < 120; i++) character.update(1 / 60, input, city, 0);
+  expect(character.grounded).toBe(true);
+  expect(character.position.y).toBeCloseTo(
+    terrainHeight(character.position.x, character.position.z) + 0.3,
+  );
+});
+
+test('the generated region has finite geometry, clear hospital entrances and connected driveable country roads', () => {
+  // Texture painting is irrelevant to spatial generation; retain real Three.js geometry.
+  const originalDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  const context = {
+    fillRect() {},
+    strokeRect() {},
+    beginPath() {},
+    moveTo() {},
+    lineTo() {},
+    stroke() {},
+    fillText() {},
+    drawImage() {},
+    putImageData() {},
+    getImageData(_x: number, _y: number, w: number, h: number) {
+      return { data: new Uint8ClampedArray(w * h * 4) };
+    },
+  };
+  Object.defineProperty(globalThis, 'document', {
+    configurable: true,
+    value: {
+      createElement: () => ({ width: 0, height: 0, getContext: () => context }),
+    },
+  });
+  try {
+    const scene = new THREE.Scene(),
+      city = new City(scene);
+    expect(city.buildings.length).toBeGreaterThan(244);
+    const kinds = new Set(city.buildings.map((b) => b.kind));
+    for (const kind of [
+      'tower',
+      'house',
+      'hospital',
+      'school',
+      'bank',
+      'store',
+      'apartment',
+      'police',
+    ])
+      expect(kinds.has(kind as never), kind).toBe(true);
+    // Walk-in venues: one bank, three stores and the safehouse.
+    expect(city.venues.map((v) => v.kind).sort()).toEqual([
+      'bank',
+      'safehouse',
+      'store',
+      'store',
+      'store',
+    ]);
+    for (const hospital of city.landmarks.filter((l) => l.kind === 'hospital')) {
+      const entrance = { ...hospital.entrance };
+      expect(city.resolve(entrance, 0.4), `hospital at ${hospital.x},${hospital.z}`).toBe(false);
+    }
+    const blocked: string[] = [];
+    for (const road of city.countryRoads)
+      for (let i = 0; i < road.length; i++) {
+        const point = { ...road[i] };
+        if (city.resolve(point, 1.7))
+          blocked.push(`${Math.round(road[i].x)},${Math.round(road[i].z)}`);
+      }
+    expect(blocked, 'country roads must not run through buildings, trees or rocks').toEqual([]);
+    for (const object of scene.children)
+      if (object instanceof THREE.Mesh && !(object instanceof THREE.InstancedMesh)) {
+        object.geometry.computeBoundingBox();
+        expect(Number.isFinite(object.geometry.boundingBox!.max.y)).toBe(true);
+      }
+  } finally {
+    if (originalDocument) Object.defineProperty(globalThis, 'document', originalDocument);
+    else Reflect.deleteProperty(globalThis, 'document');
+  }
+});
+
+test('a close shotgun volley applies all pellets before the pedestrian falls', () => {
+  const { scene, crowd, city } = crowdFixture();
+  const character = new Character(scene);
+  character.position.set(0, 0.3, 0);
+  character.equip(3);
+  const camera = new THREE.PerspectiveCamera(60, 1, 0.1, 500);
+  camera.position.set(0, 2, 5);
+  camera.lookAt(0, 1.5, -4);
+  camera.updateMatrixWorld();
+  const combat = new Combat(scene);
+  expect(combat.fire(character, camera, crowd, city)).toBe(1);
+  expect(crowd.walkers[0].health).toBe(0);
+  expect(combat.lastHit).toBe('DOWN');
+});

@@ -1,0 +1,9 @@
+import { defineConfig } from '@playwright/test';
+
+// No HTTP server or browser required for the simulation regressions.
+export default defineConfig({
+  testDir: './tests',
+  testMatch: ['systems.spec.ts', 'assets.spec.ts', 'expansion.spec.ts'],
+  workers: 1,
+  reporter: 'list',
+});

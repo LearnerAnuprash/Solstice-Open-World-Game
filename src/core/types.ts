@@ -1,0 +1,82 @@
+import type { Appearance } from './Appearance.js';
+export interface Position2D {
+  x: number;
+  z: number;
+}
+export interface Bounds {
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+  /** Optional vertical extent; colliders without one block every height. */
+  minY?: number;
+  maxY?: number;
+}
+export interface CityBlock extends Position2D {
+  park: boolean;
+}
+export interface Building extends Position2D {
+  width: number;
+  depth: number;
+  height: number;
+  kind?: 'tower' | 'house' | 'bank' | 'school' | 'hospital' | 'store' | 'apartment' | 'police';
+  /** Enterable buildings are hollow: their walls are listed as solids instead. */
+  hollow?: boolean;
+}
+/** An axis-aligned solid used by bullets, cameras and line-of-sight checks. */
+export interface Solid {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+  minZ: number;
+  maxZ: number;
+  enabled?: boolean;
+}
+export type Quality = 'low' | 'medium' | 'high';
+export type Atmosphere = 'sunset' | 'night' | 'day';
+export type Action =
+  | 'interact'
+  | 'camera'
+  | 'race'
+  | 'map'
+  | 'pause'
+  | 'reset'
+  | 'horn'
+  | 'jump'
+  | 'reload'
+  | 'weapon1'
+  | 'weapon2'
+  | 'weapon3'
+  | 'weapon4'
+  | 'weapon5'
+  | 'weapon6'
+  | 'weapon7'
+  | 'weapon8'
+  | 'weapon9'
+  | 'weaponNext'
+  | 'weaponPrevious'
+  | 'accept'
+  | 'decline';
+export interface Controls {
+  throttle: number;
+  steer: number;
+  boost: boolean;
+  brake: boolean;
+}
+export interface SaveData {
+  bestTime: number | null;
+  distance: number;
+  quality: Quality;
+  atmosphere: Atmosphere;
+  sound: boolean;
+  appearance: Appearance;
+  xp: number;
+  cash: number;
+  /** Ids of finished story missions. */
+  missions: string[];
+  voice: 'speech' | 'babble' | 'off';
+  playerName: string;
+  netServer: string;
+  netRoom: string;
+}

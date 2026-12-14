@@ -1,0 +1,186 @@
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import type { Appearance } from '../core/Appearance.js';
+
+export const VILLAGE_MODELS = [
+  'Wall_Plaster_Straight',
+  'Wall_Plaster_Window_Wide_Flat',
+  'Wall_Plaster_Door_Flat',
+  'Wall_UnevenBrick_Straight',
+  'Wall_UnevenBrick_Window_Wide_Flat',
+  'Roof_RoundTiles_6x8',
+  'Roof_RoundTiles_4x8',
+  'Roof_Front_Brick6',
+  'Roof_Front_Brick4',
+  'Door_1_Flat',
+  'Window_Wide_Flat1',
+  'WindowShutters_Wide_Flat_Open',
+  'Prop_Chimney',
+  'Prop_Crate',
+  'Prop_Wagon',
+  'Prop_WoodenFence_Single',
+];
+export const GUN_MODELS = [
+  'Pistol_1',
+  'AssaultRifle_1',
+  'Shotgun_1',
+  'SubmachineGun_1',
+  'SniperRifle_1',
+];
+
+const base = `${import.meta.env?.BASE_URL ?? '/'}assets/`;
+export class ReferenceAssetError extends Error {}
+/** One download and one shared geometry/texture allocation per source asset. */
+export class ReferenceAssets {
+  readonly characters = new Map<Appearance['body'], THREE.Group>();
+  readonly hairstyles = new Map<string, THREE.Group>();
+  readonly skinTextures = new Map<string, THREE.Texture>();
+  readonly village = new Map<string, THREE.Group>();
+  readonly monsters = new Map<string, THREE.Group>();
+  readonly weapons = new Map<string, THREE.Group>();
+  animations: THREE.AnimationClip[] = [];
+  animationSource: THREE.Group | null = null;
+  readonly retargeted = new Map<string, THREE.AnimationClip[]>();
+  car: THREE.Group | null = null;
+  private pending: Promise<void> | null = null;
+  load(onProgress: (message: string) => void = () => {}) {
+    return (this.pending ??= this.loadAll(onProgress).catch((error) => {
+      this.pending = null;
+      throw new ReferenceAssetError(
+        `Reference models could not be loaded: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }));
+  }
+  private async loadAll(onProgress: (message: string) => void) {
+    let completed = 0;
+    const progress = () =>
+      onProgress(`Loading characters, animations and world assets… ${++completed} / 37`);
+    const loader = new GLTFLoader(),
+      textures = new THREE.TextureLoader();
+    const model = async (name: string, vehicle = false) => {
+      const result = await loader.loadAsync(
+        `${base}${vehicle ? 'vehicles' : 'characters'}/${name}`,
+      );
+      result.scene.traverse((object) => {
+        if (object instanceof THREE.Mesh) {
+          object.castShadow = object.receiveShadow = true;
+          // Animated poses can move outside glTF's rest-pose bounding box.
+          if (object instanceof THREE.SkinnedMesh) object.frustumCulled = false;
+        }
+      });
+      progress();
+      return result.scene;
+    };
+    const skin = async (key: string, name: string) => {
+      const texture = await textures.loadAsync(`${base}characters/${name}`);
+      texture.colorSpace = THREE.SRGBColorSpace;
+      texture.flipY = false;
+      texture.anisotropy = 4;
+      this.skinTextures.set(key, texture);
+      progress();
+    };
+    const villageTextures = new Map<string, THREE.Texture>();
+    const villageMaterials = new Map<string, THREE.MeshStandardMaterial>();
+    const extension = async (
+      folder: string,
+      name: string,
+      target: Map<string, THREE.Group>,
+      format = 'glb',
+    ) => {
+      const result = await loader.loadAsync(`${base}${folder}/${name}.${format}`);
+      result.scene.traverse((object) => {
+        if (object instanceof THREE.Mesh) {
+          object.castShadow = object.receiveShadow = true;
+          if (object instanceof THREE.SkinnedMesh) object.frustumCulled = false;
+        }
+      });
+      if (folder === 'village')
+        result.scene.traverse((object) => {
+          if (!(object instanceof THREE.Mesh)) return;
+          const material = object.material as THREE.MeshStandardMaterial;
+          for (const key of ['map', 'normalMap'] as const) {
+            const texture = material[key];
+            if (!texture) continue;
+            const index = result.parser.associations.get(texture)?.textures;
+            const definition = index === undefined ? undefined : result.parser.json.textures[index];
+            const uri = definition ? result.parser.json.images[definition.source].uri : undefined;
+            if (!uri) continue;
+            const cached = villageTextures.get(uri);
+            if (cached) {
+              material[key] = cached;
+              if (cached !== texture) texture.dispose();
+            } else villageTextures.set(uri, texture);
+          }
+          const key = [
+            material.name,
+            material.color.getHex(),
+            material.map?.uuid,
+            material.normalMap?.uuid,
+            material.side,
+            material.roughness,
+          ].join(':');
+          const shared = villageMaterials.get(key);
+          if (shared) {
+            object.material = shared;
+            if (shared !== material) material.dispose();
+          } else villageMaterials.set(key, material);
+        });
+      if (folder === 'weapons')
+        result.scene.userData.muzzle = result.scene.getObjectByName(name)?.userData.muzzle;
+      target.set(name, result.scene);
+      progress();
+    };
+    const tasks = [
+      loader.loadAsync(`${base}animations/universal.gltf`).then((result) => {
+        this.animations = result.animations;
+        this.animationSource = result.scene;
+        progress();
+      }),
+      ...VILLAGE_MODELS.map((name) => extension('village', name, this.village, 'gltf')),
+      ...['Imp', 'Puglin'].map((name) => extension('monsters', name, this.monsters)),
+      ...GUN_MODELS.map((name) => extension('weapons', name, this.weapons)),
+      model('Superhero_Male_FullBody.gltf').then((scene) => {
+        this.characters.set('male', scene);
+      }),
+      model('Superhero_Female_FullBody.gltf').then((scene) => {
+        this.characters.set('female', scene);
+      }),
+      ...[
+        'Hair_Buzzed',
+        'Hair_BuzzedFemale',
+        'Hair_Buns',
+        'Hair_Long',
+        'Hair_SimpleParted',
+        'Hair_Beard',
+      ].map((name) =>
+        model(`${name}.gltf`).then((scene) => {
+          this.hairstyles.set(name, scene);
+        }),
+      ),
+      model('audi-r8.glb', true).then((scene) => {
+        this.car = scene;
+      }),
+      skin('male:light', 'T_Superhero_Male_Ligh.png'),
+      skin('male:dark', 'T_Superhero_Male_Dark.png'),
+      skin('female:light', 'T_Superhero_Female_Light_BaseColor.png'),
+      skin('female:dark', 'T_Superhero_Female_Dark_BaseColor.png'),
+    ];
+    // Wait for all requests before reporting failure; no dangling callbacks after retry.
+    const results = await Promise.allSettled(tasks);
+    const failure = results.find((result) => result.status === 'rejected');
+    if (failure?.status === 'rejected') throw failure.reason;
+    const carTextures = await Promise.all(
+      ['PP_int.png', 'PP_GRILL.png'].map((name) => textures.loadAsync(`${base}vehicles/${name}`)),
+    );
+    carTextures.forEach((texture) => {
+      texture.colorSpace = THREE.SRGBColorSpace;
+      texture.flipY = false;
+    });
+    this.car!.traverse((object) => {
+      if (!(object instanceof THREE.Mesh)) return;
+      const material = object.material as THREE.MeshStandardMaterial;
+      if (material.name === 'interior') material.map = carTextures[0];
+      if (material.name === 'grille') material.map = carTextures[1];
+    });
+  }
+}

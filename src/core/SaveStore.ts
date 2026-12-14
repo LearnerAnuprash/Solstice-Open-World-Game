@@ -1,0 +1,65 @@
+import { Progression } from '../game/Progression.js';
+import { normalizeAppearance, DEFAULT_APPEARANCE } from './Appearance.js';
+import type { SaveData } from './types.js';
+const KEY = 'solstice.save.v1';
+/** Storage can be disabled by the browser; that must never prevent playing. */
+export class SaveStore {
+  data: SaveData;
+  constructor() {
+    this.data = {
+      bestTime: null,
+      distance: 0,
+      quality: 'high',
+      atmosphere: 'sunset',
+      sound: true,
+      appearance: { ...DEFAULT_APPEARANCE },
+      xp: 0,
+      cash: 250,
+      missions: [],
+      voice: 'speech',
+      playerName: `PLAYER-${Math.floor(Math.random() * 9000 + 1000)}`,
+      netServer: 'ws://localhost:8787',
+      netRoom: 'bay-city',
+    };
+    try {
+      const saved = JSON.parse(localStorage.getItem(KEY) ?? 'null');
+      if (saved && typeof saved === 'object') {
+        this.data.appearance = normalizeAppearance(saved.appearance);
+        this.data.xp = new Progression(saved.xp).xp;
+        if (Number.isFinite(saved.bestTime) && saved.bestTime > 0)
+          this.data.bestTime = saved.bestTime;
+        if (Number.isFinite(saved.distance) && saved.distance >= 0)
+          this.data.distance = saved.distance;
+        if (['low', 'medium', 'high'].includes(saved.quality)) this.data.quality = saved.quality;
+        if (['sunset', 'day', 'night'].includes(saved.atmosphere))
+          this.data.atmosphere = saved.atmosphere;
+        if (typeof saved.sound === 'boolean') this.data.sound = saved.sound;
+        if (Number.isFinite(saved.cash) && saved.cash >= 0)
+          this.data.cash = Math.min(1e9, Math.floor(saved.cash));
+        if (Array.isArray(saved.missions))
+          this.data.missions = saved.missions
+            .filter((id: unknown) => typeof id === 'string')
+            .slice(0, 50);
+        if (['speech', 'babble', 'off'].includes(saved.voice)) this.data.voice = saved.voice;
+        if (typeof saved.playerName === 'string' && saved.playerName.trim())
+          this.data.playerName = saved.playerName.slice(0, 16);
+        if (typeof saved.netServer === 'string' && /^wss?:\/\//.test(saved.netServer))
+          this.data.netServer = saved.netServer.slice(0, 200);
+        if (typeof saved.netRoom === 'string' && /^[a-z0-9-]{1,32}$/i.test(saved.netRoom))
+          this.data.netRoom = saved.netRoom;
+      }
+    } catch {
+      /* Use defaults when storage is unavailable or malformed. */
+    }
+  }
+  write(patch: Partial<SaveData>) {
+    Object.assign(this.data, patch);
+    this.data.xp = new Progression(this.data.xp).xp;
+    this.data.appearance = normalizeAppearance(this.data.appearance);
+    try {
+      localStorage.setItem(KEY, JSON.stringify(this.data));
+    } catch {
+      /* Private browsing may disable storage. */
+    }
+  }
+}

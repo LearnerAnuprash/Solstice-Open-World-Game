@@ -1,0 +1,349 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#111c26" />
+    <meta
+      name="description"
+      content="Solstice — a sun-soaked open-world driving playground. Explore Bay City, hit the coast, and find your own way."
+    />
+    <title>SOLSTICE — Bay City</title>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  </head>
+  <body>
+    <div id="game" aria-label="3D game world"></div>
+    <div class="screen-grain"></div>
+    <div class="vignette"></div>
+    <header class="topbar">
+      <a class="brand" href="#" aria-label="Solstice home"
+        ><span class="brand-symbol">S<span></span></span
+        ><span>SOLSTICE<small>AN OPEN WORLD PLAYGROUND</small></span></a
+      >
+      <div class="world-status">
+        <span class="live-dot"></span> BAY CITY <span class="slash">/</span>
+        <span id="clock">18:42</span> <span class="weather-icon">☀</span> 26°
+      </div>
+      <button
+        id="menu-button"
+        class="icon-button"
+        title="Pause / settings (Esc)"
+        aria-label="Pause / settings"
+      >
+        <span></span><span></span>
+      </button>
+    </header>
+    <main id="welcome" class="welcome appearance-welcome" aria-labelledby="appearance-title">
+      <div class="welcome-copy">
+        <div class="eyebrow"><span></span> BEFORE YOU HIT THE STREETS</div>
+        <h1 id="appearance-title">YOUR CITY.<br /><em>YOUR STORY.</em></h1>
+        <p>Choose your look. Make yourself at home.</p>
+        <div class="appearance-options">
+          <label for="appearance-body"
+            >Body<select id="appearance-body">
+              <option value="male">Masculine</option>
+              <option value="female">Feminine</option>
+            </select></label
+          >
+          <label for="appearance-complexion"
+            >Complexion<select id="appearance-complexion">
+              <option value="light">Light</option>
+              <option value="dark">Dark</option>
+            </select></label
+          >
+          <label for="appearance-hair"
+            >Hairstyle<select id="appearance-hair">
+              <option value="parted">Side part</option>
+              <option value="buzz">Buzz cut</option>
+              <option value="long">Long</option>
+              <option value="buns">Double buns</option>
+              <option value="bald">Bald</option>
+            </select></label
+          >
+          <label for="appearance-hair-color"
+            >Hair color<select id="appearance-hair-color">
+              <option value="brown">Chestnut</option>
+              <option value="black">Midnight</option>
+              <option value="blonde">Golden</option>
+              <option value="auburn">Auburn</option>
+            </select></label
+          >
+          <label class="appearance-checkbox" for="appearance-beard"
+            ><input type="checkbox" id="appearance-beard" /> Add beard</label
+          >
+        </div>
+        <button id="play-button" class="primary-button" disabled>
+          ENTER BAY CITY <span>↗</span>
+        </button>
+        <div class="appearance-save-note">Your appearance is saved on this device.</div>
+      </div>
+      <div
+        id="appearance-stage"
+        role="img"
+        aria-label="Live 3D preview of your chosen character"
+      ></div>
+      <div class="appearance-preview-caption">
+        <span class="eyebrow">YOUR CHARACTER</span
+        ><label for="appearance-rotate"
+          >Rotate preview<input id="appearance-rotate" type="range" min="-180" max="180" value="0"
+        /></label>
+      </div>
+      <div class="welcome-bottom">
+        <span>01 / MAKE IT YOURS</span><span>YOUR AUDI R8 IS WAITING ON OCEAN DRIVE.</span
+        ><span class="outlined-badge">LOCAL PLAY</span>
+      </div>
+    </main>
+    <section id="hud" class="hud hidden" aria-label="Game dashboard">
+      <div id="scope-overlay" class="scope-overlay hidden" aria-hidden="true">
+        <span>SNIPER · 4×</span>
+      </div>
+      <div id="player-vitals" class="corner-vitals" aria-label="Player health and stamina">
+        <div><label for="health-bar">HEALTH</label><b id="health-value">100</b></div>
+        <meter id="health-bar" min="0" max="100" value="100"></meter>
+        <div><label for="stamina-bar">STAMINA</label><b id="stamina-value">100</b></div>
+        <meter id="stamina-bar" min="0" max="100" value="100"></meter>
+        <div id="armor-row" class="hidden">
+          <label for="armor-bar">ARMOR</label><b id="armor-value">0</b>
+        </div>
+        <meter id="armor-bar" class="hidden" min="0" max="100" value="0"></meter>
+        <div class="xp-caption">
+          <strong id="level-value">LEVEL 1</strong><span id="xp-label">0 / 100 XP</span>
+        </div>
+        <meter id="xp-bar" min="0" max="100" value="0" aria-label="Level progress"></meter>
+        <small id="unlock-next">Level 2 · Warden Sword</small>
+      </div>
+      <div id="crosshair" class="crosshair hidden" aria-hidden="true">+</div>
+      <div id="hit-marker" class="hit-marker hidden"></div>
+      <div id="encounter" class="encounter hidden">
+        <strong id="creature-name"></strong
+        ><meter
+          id="creature-health"
+          min="0"
+          max="100"
+          value="100"
+          aria-label="Creature health"
+        ></meter
+        ><span id="creature-hp"></span>
+      </div>
+      <div class="player-panel">
+        <div id="weapon-info" class="hidden">
+          <strong id="weapon-name">BRASS KNUCKLES</strong><span id="weapon-ammo">MELEE</span>
+          <div class="weapon-slots" aria-label="Weapon selection keys">
+            <span data-slot="0">1 KNUCKLES</span><span data-slot="1">2 PISTOL</span
+            ><span data-slot="2">3 ASSAULT</span><span data-slot="3">4 SHOTGUN</span
+            ><span data-slot="4">5 SMG</span><span data-slot="5">6 SNIPER</span
+            ><span data-slot="6">7 BAZOOKA</span><span data-slot="7">8 SWORD · LV2</span
+            ><span data-slot="8">9 DAWNBREAKER · LV4</span>
+          </div>
+          <small
+            >SCROLL · SWITCH &nbsp; RMB · AIM &nbsp; LMB / F · FIRE<br />T · RELOAD · UNLIMITED
+            RESERVE</small
+          >
+        </div>
+      </div>
+      <div id="death-notice" class="death-notice hidden" role="status">
+        <strong>WASTED</strong><span id="respawn-countdown">Returning to hospital…</span>
+      </div>
+      <div class="activity-card" id="activity-card">
+        <div class="activity-icon">↗</div>
+        <div>
+          <span class="eyebrow">THE CITY IS YOURS</span>
+          <h3 id="activity-title">Take the long way home.</h3>
+          <p id="activity-description">
+            Tab: regional map · Hunt creatures in Pine Hollow and Sundust Village to unlock swords.
+          </p>
+        </div>
+        <button id="race-button" title="Start checkpoint challenge (M)"><kbd>M</kbd></button>
+      </div>
+      <div id="mission" class="mission hidden">
+        <span class="eyebrow">COASTLINE SPRINT</span>
+        <div>
+          <strong id="mission-checkpoint">01 <span>/ 08</span></strong
+          ><strong id="mission-time">02:00</strong>
+        </div>
+        <p>Follow the turquoise checkpoints.</p>
+      </div>
+      <div class="minimap-wrap">
+        <div class="map-heading"><span id="district">OCEAN DRIVE</span><span>N ↑</span></div>
+        <canvas id="minimap" width="380" height="290" aria-label="Minimap"></canvas>
+        <div class="map-footer">
+          <span class="live-dot"></span><span id="mode-label">FREE ROAM</span
+          ><button id="map-button" title="Open city map (Tab)">MAP <kbd>Tab</kbd></button>
+        </div>
+      </div>
+      <div class="drive-info">
+        <div class="vehicle-label">
+          <span id="vehicle-name">AUDI R8</span><span id="transmission">RWD / SPORT</span>
+        </div>
+        <div class="speed-line">
+          <span id="gear">N</span><strong id="speed">000</strong
+          ><span class="speed-unit">KM/H</span>
+        </div>
+        <div class="rev-track"><span id="rev-bar"></span></div>
+        <div class="nitro-label">
+          <span>NITRO <kbd>SHIFT</kbd></span
+          ><span id="nitro-percent">100%</span>
+        </div>
+        <div class="nitro-track"><span id="nitro-bar"></span></div>
+      </div>
+      <div class="bottom-controls">
+        <span><kbd>W A S D</kbd> DRIVE</span><span><kbd>SPACE</kbd> HANDBRAKE</span
+        ><span><kbd>E</kbd> EXIT CAR</span><span><kbd>C</kbd> CAMERA</span
+        ><span><kbd>MOUSE</kbd> CLICK TO LOOK</span>
+      </div>
+      <div id="interaction" class="interaction hidden"><kbd>E</kbd><span>Get in the car</span></div>
+      <div id="toast" class="toast" role="status"></div>
+      <div class="status-strip" aria-live="polite">
+        <strong id="money" aria-label="Cash">$0</strong
+        ><span id="wanted" class="wanted" aria-label="Wanted level"></span>
+      </div>
+      <div id="objective" class="objective hidden" role="status">
+        <span class="eyebrow" id="objective-title">MISSION</span>
+        <p id="objective-text"></p>
+        <strong id="objective-timer" class="hidden"></strong>
+      </div>
+      <div id="subtitle" class="subtitle hidden" role="status">
+        <b id="subtitle-name"></b><span id="subtitle-text"></span>
+      </div>
+      <div id="offer" class="offer hidden" role="dialog" aria-labelledby="offer-title">
+        <span class="eyebrow">JOB OFFER</span>
+        <h3 id="offer-title"></h3>
+        <p id="offer-description"></p>
+        <div class="offer-keys">
+          <span><kbd>Y</kbd> ACCEPT</span><span><kbd>N</kbd> DECLINE</span>
+        </div>
+      </div>
+      <div id="progress" class="progress hidden" aria-hidden="true"><span></span></div>
+      <div id="banner" class="banner hidden" role="status">
+        <strong id="banner-title"></strong><span id="banner-detail"></span>
+      </div>
+      <div id="checkpoint-label" class="checkpoint-label hidden">
+        <span>⌖</span><strong id="checkpoint-distance">250 m</strong><small>CHECKPOINT</small>
+      </div>
+    </section>
+    <section
+      id="pause"
+      class="overlay hidden"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="pause-title"
+    >
+      <div class="panel">
+        <div class="eyebrow">TAKE A BREATHER</div>
+        <h2 id="pause-title">City on pause.</h2>
+        <p>Your next adventure can wait a minute.</p>
+        <button id="resume-button" class="primary-button">
+          BACK TO THE STREETS <span>↗</span>
+        </button>
+        <div class="setting">
+          <label for="quality">Graphics</label
+          ><select id="quality">
+            <option value="high">High · bloom + shadows</option>
+            <option value="medium">Medium · shadows</option>
+            <option value="low">Low · performance</option>
+          </select>
+        </div>
+        <div class="setting">
+          <label for="time-setting">Atmosphere</label
+          ><select id="time-setting">
+            <option value="sunset">Golden hour</option>
+            <option value="night">Midnight neon</option>
+            <option value="day">Coastal daylight</option>
+          </select>
+        </div>
+        <div class="setting">
+          <label for="voice-setting">Voices</label
+          ><select id="voice-setting">
+            <option value="speech">Device speech (on-device voices)</option>
+            <option value="babble">Gibberish voices</option>
+            <option value="off">Subtitles only</option>
+          </select>
+        </div>
+        <div class="setting">
+          <label for="sound">Engine & ambience</label
+          ><button id="sound" class="text-button">SOUND ON</button>
+        </div>
+        <fieldset class="multiplayer">
+          <legend>MULTIPLAYER · EARLY ACCESS</legend>
+          <div class="setting">
+            <label for="mp-mode">Mode</label
+            ><select id="mp-mode">
+              <option value="off">Offline</option>
+              <option value="local">This device · other browser tabs</option>
+              <option value="server">Relay server</option>
+            </select>
+          </div>
+          <div class="setting" id="mp-server-row">
+            <label for="mp-server">Server</label
+            ><input id="mp-server" value="ws://localhost:8787" spellcheck="false" />
+          </div>
+          <div class="setting">
+            <label for="mp-room">Room</label><input id="mp-room" value="bay-city" maxlength="32" />
+          </div>
+          <div class="setting">
+            <label for="mp-name">Your name</label><input id="mp-name" maxlength="16" />
+          </div>
+          <div class="mp-footer">
+            <span id="mp-status">Offline</span
+            ><button id="mp-connect" class="text-button">CONNECT ↗</button>
+          </div>
+        </fieldset>
+        <div class="pause-actions">
+          <button id="reset-button" class="text-button">RESET POSITION ↗</button
+          ><button id="fullscreen-button" class="text-button">FULLSCREEN ↗</button>
+        </div>
+        <div class="controls-grid">
+          <span><kbd>W A S D</kbd> Move / drive</span><span><kbd>E</kbd> Enter / exit car</span
+          ><span><kbd>SHIFT</kbd> Nitro / run</span><span><kbd>SPACE</kbd> Brake / jump</span
+          ><span><kbd>C</kbd> Close / far / first person</span
+          ><span><kbd>MOUSE</kbd> Click to look</span><span><kbd>M</kbd> Start / cancel race</span
+          ><span><kbd>Tab</kbd> City map</span><span><kbd>SCROLL / 1–9</kbd> Equip weapon</span
+          ><span><kbd>RMB</kbd> Aim / sniper scope</span
+          ><span><kbd>LMB / F</kbd> Fire / attack</span><span><kbd>T</kbd> Reload weapon</span
+          ><span><kbd>H</kbd> Horn / emergency lights</span><span><kbd>R</kbd> Recover vehicle</span
+          ><span><kbd>Y / N</kbd> Accept / decline a job</span
+          ><span><kbd>E</kbd> Buy · drill (hold) · sleep</span
+          ><span><kbd>ESC</kbd> Release / pause</span>
+        </div>
+        <div class="save-status">Progress saves automatically on this device.</div>
+      </div>
+    </section>
+    <section
+      id="map-overlay"
+      class="overlay hidden"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="map-title"
+    >
+      <div class="map-panel">
+        <div class="map-title">
+          <div>
+            <div class="eyebrow">MAKE YOUR OWN WAY</div>
+            <h2 id="map-title">Bay City & Beyond.</h2>
+          </div>
+          <button id="close-map" class="text-button">CLOSE <kbd>Tab</kbd></button>
+        </div>
+        <canvas id="city-map" width="1000" height="850" aria-label="Full city map"></canvas>
+        <div class="map-legend">
+          <span><i class="legend-player"></i>YOU</span
+          ><span><i class="legend-race"></i>RACE ROUTE</span
+          ><span>H HOSPITAL · $ BANK · S SCHOOL · P POLICE · ◆ STORE · ⌂ SAFEHOUSE · ! JOB</span
+          ><span>13.6 KM² TO EXPLORE</span>
+        </div>
+      </div>
+    </section>
+    <div id="loading">
+      <div class="loading-logo">SOLSTICE<span>BUILDING YOUR LITTLE ESCAPE</span></div>
+      <div class="loading-track"><div></div></div>
+      <p id="loading-message">Warming up the streets…</p>
+    </div>
+    <div id="error" class="overlay hidden">
+      <div class="panel">
+        <h2>Let’s get you moving.</h2>
+        <p id="error-message"></p>
+        <button class="primary-button" onclick="location.reload()">TRY AGAIN ↗</button>
+      </div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

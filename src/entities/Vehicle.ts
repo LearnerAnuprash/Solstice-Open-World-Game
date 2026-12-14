@@ -1,0 +1,489 @@
+import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { clamp, damp, forward } from '../core/math.js';
+import type { Controls, Position2D } from '../core/types.js';
+import { terrainHeight } from '../world/Terrain.js';
+import { VEHICLE_TYPES, type VehicleKind } from './VehicleTypes.js';
+import { Cockpit, EYES, type CabinKind } from './Cockpit.js';
+
+const rubber = new THREE.MeshStandardMaterial({ color: 0x12171e, roughness: 0.92 });
+const chrome = new THREE.MeshStandardMaterial({ color: 0xa9bdc1, metalness: 0.86, roughness: 0.2 });
+const dark = new THREE.MeshStandardMaterial({ color: 0x1a2531, metalness: 0.3, roughness: 0.35 });
+const glass = new THREE.MeshPhysicalMaterial({
+  color: 0x233e50,
+  metalness: 0.55,
+  roughness: 0.13,
+  clearcoat: 1,
+});
+const frontLight = new THREE.MeshStandardMaterial({
+  color: 0xfff6cf,
+  emissive: 0xffe9b1,
+  emissiveIntensity: 3,
+});
+const rearLight = new THREE.MeshStandardMaterial({
+  color: 0xfe484d,
+  emissive: 0xff2833,
+  emissiveIntensity: 2.5,
+});
+const tireGeometry = new THREE.CylinderGeometry(0.38, 0.38, 0.27, 16).rotateZ(Math.PI / 2);
+const rimGeometry = mergeGeometries([
+  new THREE.TorusGeometry(0.235, 0.025, 6, 18).rotateY(Math.PI / 2).toNonIndexed(),
+  ...Array.from({ length: 5 }, (_, i) =>
+    new THREE.BoxGeometry(0.29, 0.035, 0.41).rotateX((i * Math.PI) / 5).toNonIndexed(),
+  ),
+])!;
+// Contact shading also grounds the cars when dynamic shadows are disabled.
+const shadowPixels = new Uint8Array(64 * 64 * 4);
+for (let y = 0; y < 64; y++)
+  for (let x = 0; x < 64; x++) {
+    const radius = Math.hypot((x - 31.5) / 31.5, (y - 31.5) / 31.5);
+    shadowPixels[(y * 64 + x) * 4 + 3] = Math.max(0, 1 - radius) ** 1.5 * 135;
+  }
+const shadowTexture = new THREE.DataTexture(shadowPixels, 64, 64);
+shadowTexture.needsUpdate = true;
+const contactGeometry = new THREE.PlaneGeometry(3.8, 6.4).rotateX(-Math.PI / 2);
+const contactMaterial = new THREE.MeshBasicMaterial({
+  map: shadowTexture,
+  transparent: true,
+  depthWrite: false,
+});
+const bodyMaterials = new Map<number, THREE.MeshPhysicalMaterial>();
+function box(w: number, h: number, d: number, x: number, y: number, z: number, rounded = false) {
+  return (
+    rounded
+      ? new RoundedBoxGeometry(w, h, d, 2, 0.09)
+      : new THREE.BoxGeometry(w, h, d).toNonIndexed()
+  ).translate(x, y, z);
+}
+const bodyGeometry = mergeGeometries([
+  box(2.06, 0.52, 4.55, 0, 0.68, 0, true),
+  box(1.94, 0.2, 1.55, 0, 0.98, -1.35, true),
+  box(2.02, 0.22, 1.2, 0, 1.0, 1.5, true),
+  box(1.56, 0.12, 1.68, 0, 1.63, 0.05, true),
+])!;
+const trimGeometry = mergeGeometries([
+  box(2.06, 0.12, 4.25, 0, 0.43, 0),
+  box(1.8, 0.13, 0.07, 0, 0.56, -2.3),
+  box(1.6, 0.17, 0.08, 0, 0.58, 2.3),
+  box(2.06, 0.1, 0.43, 0, 1.27, 1.98),
+  box(0.13, 0.3, 0.14, -0.7, 1.13, 1.98),
+  box(0.13, 0.3, 0.14, 0.7, 1.13, 1.98),
+  box(0.23, 0.12, 0.3, -1.12, 1.15, -0.6),
+  box(0.23, 0.12, 0.3, 1.12, 1.15, -0.6),
+])!;
+function cabinGeometry() {
+  const vertices = [
+    -0.91, 1, -1.15, 0.91, 1, -1.15, 0.77, 1.58, -0.67, -0.77, 1.58, -0.67, -0.91, 1, 1.13, 0.91, 1,
+    1.13, 0.77, 1.58, 0.83, -0.77, 1.58, 0.83,
+  ];
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
+  g.setIndex([
+    0, 2, 1, 0, 3, 2, 1, 2, 6, 1, 6, 5, 5, 6, 7, 5, 7, 4, 4, 7, 3, 4, 3, 0, 3, 7, 6, 3, 6, 2,
+  ]);
+  g.computeVertexNormals();
+  return g;
+}
+const cabin = cabinGeometry();
+const headlights = mergeGeometries([
+  box(0.65, 0.13, 0.06, -0.64, 0.88, -2.29),
+  box(0.65, 0.13, 0.06, 0.64, 0.88, -2.29),
+])!;
+const taillights = mergeGeometries([
+  box(0.78, 0.11, 0.06, -0.57, 0.92, 2.29),
+  box(0.78, 0.11, 0.06, 0.57, 0.92, 2.29),
+])!;
+
+/** The parts of the world a car needs: collisions, plus floors and ramps when present. */
+export interface VehicleWorld {
+  resolve(
+    position: Position2D,
+    radius: number,
+    speed?: number,
+    direction?: number,
+    y?: number,
+  ): boolean;
+  groundAt?(x: number, z: number, y: number, step?: number): number;
+}
+
+export class Vehicle {
+  readonly mesh = new THREE.Group();
+  readonly body = new THREE.Group();
+  readonly wheels: THREE.Object3D[] = [];
+  referenceModel = false;
+  private readonly paintColor: number;
+  readonly position = this.mesh.position;
+  readonly previousPosition = new THREE.Vector3();
+  readonly rider = new THREE.Group();
+  readonly emergencyLights: THREE.Mesh[] = [];
+  siren = false;
+  private lightTime = 0;
+  readonly specs;
+  get radius() {
+    return this.specs.radius;
+  }
+  get length() {
+    return this.specs.length;
+  }
+  speed = 0;
+  angle = 0;
+  velocity = new THREE.Vector2();
+  steering = 0;
+  nitro = 100;
+  boosting = false;
+  controlled = false;
+  parked = false;
+  collisionCooldown = 0;
+  verticalSpeed = 0;
+  airborne = false;
+  /** Downward speed of a landing during the last update, in m/s; 0 when none. */
+  landingImpact = 0;
+  /** Paint color, exposed for network snapshots of the player's ride. */
+  get color() {
+    return this.paintColor;
+  }
+  readonly name: string;
+  readonly id: number;
+  constructor(
+    scene: THREE.Scene,
+    id: number,
+    color: number,
+    position: Position2D,
+    angle = 0,
+    readonly kind: VehicleKind = 'sports',
+  ) {
+    this.id = id;
+    this.paintColor = color;
+    this.specs = VEHICLE_TYPES[kind];
+    this.name = this.specs.name;
+    if (kind === 'ambulance') color = 0xf1f2e9;
+    if (kind === 'police') color = 0x15212b;
+    if (!bodyMaterials.has(color))
+      bodyMaterials.set(
+        color,
+        new THREE.MeshPhysicalMaterial({
+          color,
+          metalness: 0.62,
+          roughness: 0.24,
+          clearcoat: 1,
+          clearcoatRoughness: 0.16,
+        }),
+      );
+    if (kind !== 'ambulance' && kind !== 'motorcycle') {
+      for (const [geometry, material] of [
+        [bodyGeometry, bodyMaterials.get(color)!],
+        [trimGeometry, dark],
+        [cabin, glass],
+        [headlights, frontLight],
+        [taillights, rearLight],
+      ] as const) {
+        const mesh = new THREE.Mesh(geometry, material);
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        this.body.add(mesh);
+      }
+    }
+    const detail = (
+      w: number,
+      h: number,
+      d: number,
+      x: number,
+      y: number,
+      z: number,
+      mat: THREE.Material,
+      parent: THREE.Object3D = this.body,
+    ) => {
+      const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+      mesh.position.set(x, y, z);
+      mesh.castShadow = true;
+      parent.add(mesh);
+      return mesh;
+    };
+    const paint = bodyMaterials.get(color)!;
+    if (kind === 'lamborghini') {
+      this.body.scale.set(1.06, 0.76, 1.03);
+      detail(2.15, 0.1, 0.5, 0, 1.4, 1.95, dark);
+      for (const side of [-1, 1]) {
+        detail(0.13, 0.33, 0.8, side * 1.03, 0.9, 0.9, dark);
+        detail(0.14, 0.3, 0.1, side * 0.72, 1.25, 1.95, dark);
+      }
+    } else if (kind === 'ferrari') {
+      this.body.scale.set(1, 0.86, 0.98);
+      detail(0.12, 0.03, 1.5, -0.15, 1.1, -1.35, dark);
+      detail(0.12, 0.03, 1.5, 0.15, 1.1, -1.35, dark);
+      for (const side of [-1, 1]) detail(0.08, 0.28, 0.75, side * 1.04, 0.8, 0.7, dark);
+    } else if (kind === 'ambulance') {
+      detail(2.35, 0.5, 5.6, 0, 0.65, 0.3, paint);
+      detail(2.3, 2.3, 3.5, 0, 1.9, 1.25, paint);
+      detail(2.1, 1.4, 1.8, 0, 1.5, -1.35, paint);
+      detail(1.9, 0.7, 0.08, 0, 1.9, -2.27, glass);
+      for (const side of [-1, 1]) {
+        detail(0.04, 0.32, 5, side * 1.18, 1.25, 0.3, rearLight);
+        detail(0.05, 1.0, 0.28, side * 1.18, 2.25, 1.2, rearLight);
+        detail(0.05, 0.28, 1.0, side * 1.18, 2.25, 1.2, rearLight);
+        detail(0.5, 0.25, 0.1, side * 0.7, 0.9, -2.53, frontLight);
+      }
+      detail(0.06, 1.8, 0.08, 0, 2, 3.03, dark);
+    } else if (kind === 'police') {
+      for (const side of [-1, 1]) detail(0.04, 0.55, 1.8, side * 1.04, 0.8, 0, frontLight);
+      detail(2.1, 0.35, 0.15, 0, 0.6, -2.5, dark);
+    } else if (kind === 'motorcycle') {
+      detail(0.4, 0.45, 1.3, 0, 0.65, 0, chrome);
+      detail(0.48, 0.35, 0.7, 0, 1, -0.3, paint);
+      detail(0.48, 0.15, 0.8, 0, 1.03, 0.5, dark);
+      detail(0.85, 0.08, 0.1, 0, 1.38, -0.9, chrome);
+      detail(0.25, 0.24, 0.12, 0, 1.13, -1.06, frontLight);
+      for (const side of [-1, 1]) detail(0.07, 0.8, 0.08, side * 0.2, 0.8, -0.9, chrome);
+      detail(0.4, 0.55, 0.3, 0, 1.48, 0.1, dark, this.rider);
+      const head = new THREE.Mesh(new THREE.SphereGeometry(0.2, 8, 6), paint);
+      head.position.set(0, 1.95, 0.05);
+      this.rider.add(head);
+      for (const side of [-1, 1])
+        detail(0.15, 0.65, 0.18, side * 0.32, 0.94, 0.2, dark, this.rider);
+      this.body.add(this.rider);
+    }
+    if (kind === 'police' || kind === 'ambulance') {
+      for (const side of [-1, 1]) {
+        const mat = new THREE.MeshStandardMaterial({
+          color: side < 0 ? 0x3388ff : 0xff3344,
+          emissive: side < 0 ? 0x2266ff : 0xff2233,
+        });
+        const light = detail(
+          0.65,
+          0.22,
+          0.4,
+          side * 0.5,
+          kind === 'ambulance' ? 3.16 : 1.82,
+          0,
+          mat,
+        );
+        this.emergencyLights.push(light);
+      }
+    }
+    for (const x of kind === 'motorcycle' ? [0] : [-1.03, 1.03])
+      for (const z of kind === 'motorcycle' ? [-0.95, 0.95] : [-1.4, 1.42]) {
+        const wheel = new THREE.Mesh(tireGeometry, rubber);
+        wheel.position.set(x, 0.41, z);
+        wheel.castShadow = true;
+        wheel.add(new THREE.Mesh(rimGeometry, chrome));
+        this.mesh.add(wheel);
+        this.wheels.push(wheel);
+      }
+    const contact = new THREE.Mesh(contactGeometry, contactMaterial);
+    contact.position.y = -0.015;
+    this.mesh.add(contact, this.body);
+    this.position.set(position.x, terrainHeight(position.x, position.z) + 0.05, position.z);
+    this.previousPosition.copy(this.position);
+    this.angle = angle;
+    this.mesh.rotation.y = angle;
+    scene.add(this.mesh);
+  }
+  private cockpit: Cockpit | null = null;
+  private seatView = false;
+  /** The interior shown by the first-person camera. */
+  get cabin(): CabinKind {
+    if (this.kind === 'motorcycle') return 'bike';
+    if (this.kind === 'ambulance') return 'van';
+    return this.referenceModel ? 'reference' : 'car';
+  }
+  /** Show the driver's-seat interior for the first-person camera, or put it away. */
+  setSeatView(on: boolean) {
+    if (on === this.seatView) return;
+    this.seatView = on;
+    if (on && !this.cockpit) {
+      this.cockpit = new Cockpit(this.cabin, this.body.scale);
+      this.body.add(this.cockpit.group);
+    }
+    if (this.cockpit) this.cockpit.group.visible = on;
+    // A rider's head would sit right on the camera.
+    this.rider.visible = !on;
+    // The van's windshield is an opaque tinted slab; from the cab you look through it.
+    if (this.kind === 'ambulance')
+      this.body.traverse((object) => {
+        if (object instanceof THREE.Mesh && object.material === glass) object.visible = !on;
+      });
+  }
+  /** World position of the driver's eyes, following the body's pitch and roll. */
+  eye(target: THREE.Vector3) {
+    this.body.updateWorldMatrix(true, false);
+    return target.copy(EYES[this.cabin]).applyMatrix4(this.body.matrixWorld);
+  }
+  updateCockpit(dt: number) {
+    this.cockpit?.update(dt, this.steering, this.speed, this.specs.speed, this.boosting);
+  }
+  useReference(source: THREE.Group) {
+    if (this.kind !== 'sports' || this.referenceModel) return;
+    for (const child of [...this.body.children]) this.body.remove(child);
+    this.cockpit = null;
+    this.seatView = false;
+    this.body.scale.set(1, 1, 1);
+    this.wheels.forEach((wheel) => this.mesh.remove(wheel));
+    this.wheels.length = 0;
+    const model = source.clone(true);
+    model.traverse((object) => {
+      if (!(object instanceof THREE.Mesh)) return;
+      object.castShadow = object.receiveShadow = true;
+      const material = object.material as THREE.MeshStandardMaterial;
+      if (material.name === 'paint') {
+        const paint = material.clone();
+        paint.color.setHex(this.paintColor);
+        object.material = paint;
+      }
+    });
+    // Exported wheel coordinates are in the same meter-based frame as the body.
+    const wheels: THREE.Object3D[] = [];
+    model.traverse((object) => {
+      if (/^WHEEL_(FL|FR|RL|RR)$/.test(object.name)) wheels.push(object);
+    });
+    for (const wheel of wheels) {
+      wheel.removeFromParent();
+      this.mesh.add(wheel);
+      this.wheels.push(wheel);
+    }
+    this.body.add(model);
+    this.referenceModel = true;
+  }
+  update(dt: number, input: Controls, city: VehicleWorld): boolean {
+    this.landingImpact = 0;
+    this.collisionCooldown = Math.max(0, this.collisionCooldown - dt);
+    this.previousPosition.copy(this.position);
+    const beforeSpeed = this.speed;
+    this.boosting =
+      input.boost && input.throttle > 0 && this.nitro > 0 && this.speed > 3 && !input.brake;
+    this.nitro = clamp(this.nitro + (this.boosting ? -27 : 10) * dt, 0, 100);
+    const maxSpeed = this.specs.speed + (this.boosting ? 20 : 0);
+    if (input.throttle > 0)
+      this.speed +=
+        (this.speed < 0
+          ? 30
+          : this.boosting
+            ? this.specs.acceleration + 10
+            : this.specs.acceleration) * dt;
+    else if (input.throttle < 0) this.speed -= (this.speed > 0 ? 33 : 10) * dt;
+    else this.speed = damp(this.speed, 0, 0.38, dt);
+    this.speed = clamp(this.speed, -13, maxSpeed);
+    if (input.brake) this.speed = damp(this.speed, 0, 1.7, dt);
+    this.speed -= this.speed * Math.abs(this.speed) * 0.0014 * dt;
+    this.steering = damp(this.steering, input.steer, 7, dt);
+    const turn =
+      ((input.brake ? this.specs.handling * 1.6 : this.specs.handling) *
+        this.steering *
+        clamp(this.speed / 9, -1, 1)) /
+      (1 + Math.abs(this.speed) * 0.016);
+    this.angle += turn * dt;
+    const direction = forward(this.angle);
+    const grip = input.brake ? 2.4 : 9;
+    this.velocity.x = damp(this.velocity.x, direction.x * this.speed, grip, dt);
+    this.velocity.y = damp(this.velocity.y, direction.z * this.speed, grip, dt);
+    this.position.x += this.velocity.x * dt;
+    this.position.z += this.velocity.y * dt;
+    const floor = this.position.y - 0.05;
+    let hit = city.resolve(this.position, this.radius, this.speed, this.angle, floor);
+    // Resolve both ends of the footprint, so the nose and tail cannot enter walls or poles.
+    for (const side of [-1, 1]) {
+      const reach = Math.max(0, this.length / 2 - this.radius);
+      const probe = {
+        x: this.position.x + direction.x * reach * side,
+        z: this.position.z + direction.z * reach * side,
+      };
+      const before = { ...probe };
+      if (city.resolve(probe, this.radius, this.speed, this.angle, floor)) {
+        this.position.x += probe.x - before.x;
+        this.position.z += probe.z - before.z;
+        hit = true;
+      }
+    }
+    if (hit) {
+      this.speed *= -0.28;
+      this.velocity.multiplyScalar(-0.2);
+    }
+    this.fall(dt, city);
+    this.body.rotation.z = damp(
+      this.body.rotation.z,
+      this.steering * this.speed * (this.kind === 'motorcycle' ? 0.012 : 0.0018),
+      7,
+      dt,
+    );
+    this.body.rotation.x = damp(
+      this.body.rotation.x,
+      clamp((this.speed - beforeSpeed) * 0.01, -0.045, 0.045),
+      7,
+      dt,
+    );
+    this.animate(dt);
+    return hit;
+  }
+  /**
+   * Vertical motion: the car follows terrain, ramps and garage floors, but leaves the
+   * ground when it drives off a drop, then lands with an impact speed the game turns
+   * into fall damage. Collisions with walls never hurt the driver.
+   */
+  private fall(dt: number, city: VehicleWorld) {
+    const ground = (x: number, z: number) =>
+      city.groundAt ? city.groundAt(x, z, this.position.y - 0.05, 0.9) : terrainHeight(x, z);
+    const below = ground(this.position.x, this.position.z) + 0.05;
+    const ballistic = this.position.y + this.verticalSpeed * dt - 9.5 * dt * dt;
+    if (this.airborne || below < ballistic - 0.08) {
+      this.airborne = true;
+      this.verticalSpeed -= 19 * dt;
+      this.position.y += this.verticalSpeed * dt;
+      // Pitch the nose down gently in flight; the landing realigns it with the ground.
+      this.mesh.rotation.set(
+        damp(this.mesh.rotation.x, -0.25, 1.2, dt),
+        this.angle,
+        damp(this.mesh.rotation.z, 0, 2, dt),
+        'YXZ',
+      );
+      if (this.position.y <= below) {
+        this.landingImpact = Math.max(0, -this.verticalSpeed);
+        this.airborne = false;
+        this.verticalSpeed = 0;
+        this.alignToGround(ground);
+      }
+      return;
+    }
+    const previous = this.position.y;
+    this.alignToGround(ground);
+    this.verticalSpeed = clamp((this.position.y - previous) / dt, -40, 25);
+  }
+  alignToGround(ground: (x: number, z: number) => number = terrainHeight) {
+    this.position.y = ground(this.position.x, this.position.z) + 0.05;
+    const f = forward(this.angle),
+      x = this.position.x,
+      z = this.position.z;
+    const slope = (ground(x + f.x * 2, z + f.z * 2) - ground(x - f.x * 2, z - f.z * 2)) / 4;
+    const roll =
+      (ground(x + Math.cos(this.angle), z - Math.sin(this.angle)) -
+        ground(x - Math.cos(this.angle), z + Math.sin(this.angle))) /
+      2;
+    this.mesh.rotation.set(Math.atan(slope), this.angle, Math.atan(roll), 'YXZ');
+  }
+  animate(dt: number) {
+    this.lightTime += dt;
+    this.rider.visible = !this.parked || this.controlled;
+    this.emergencyLights.forEach((light, i) => {
+      (light.material as THREE.MeshStandardMaterial).emissiveIntensity =
+        this.siren && Math.floor(this.lightTime * 8) % 2 === i ? 6 : 0.15;
+    });
+    for (const wheel of this.wheels) {
+      wheel.rotation.x -= (this.speed * dt) / 0.38;
+      if (wheel.position.z < 0) wheel.rotation.y = this.steering * 0.28;
+    }
+  }
+  stop() {
+    this.speed = 0;
+    this.velocity.set(0, 0);
+    this.boosting = false;
+    this.steering = 0;
+  }
+  teleport(position: Position2D, angle = 0) {
+    this.stop();
+    this.verticalSpeed = 0;
+    this.airborne = false;
+    this.position.set(position.x, terrainHeight(position.x, position.z) + 0.05, position.z);
+    this.previousPosition.copy(this.position);
+    this.angle = angle;
+    this.alignToGround();
+  }
+}

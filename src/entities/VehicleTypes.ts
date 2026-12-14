@@ -1,0 +1,51 @@
+export const VEHICLE_TYPES = {
+  sports: {
+    name: 'AUDI R8',
+    speed: 46,
+    acceleration: 16,
+    handling: 1.1,
+    radius: 1.5,
+    length: 4.7,
+  },
+  lamborghini: {
+    name: 'LAMBORGHINI',
+    speed: 62,
+    acceleration: 22,
+    handling: 1.15,
+    radius: 1.5,
+    length: 4.7,
+  },
+  ferrari: {
+    name: 'FERRARI',
+    speed: 59,
+    acceleration: 21,
+    handling: 1.3,
+    radius: 1.5,
+    length: 4.5,
+  },
+  ambulance: {
+    name: 'AMBULANCE',
+    speed: 34,
+    acceleration: 10,
+    handling: 0.8,
+    radius: 1.7,
+    length: 5.6,
+  },
+  police: {
+    name: 'POLICE INTERCEPTOR',
+    speed: 51,
+    acceleration: 18,
+    handling: 1.2,
+    radius: 1.5,
+    length: 4.7,
+  },
+  motorcycle: {
+    name: 'STREET MOTORCYCLE',
+    speed: 54,
+    acceleration: 24,
+    handling: 1.7,
+    radius: 0.7,
+    length: 2.4,
+  },
+} as const;
+export type VehicleKind = keyof typeof VEHICLE_TYPES;
