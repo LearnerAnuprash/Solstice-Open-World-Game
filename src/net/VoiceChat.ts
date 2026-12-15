@@ -1,10 +1,16 @@
 import type { RtcSignal } from '../../shared/protocol.js';
 import { LIMITS } from '../../shared/protocol.js';
 
-export type VoiceMode = 'push' | 'open' | 'off';
+/**
+ * listen: hear nearby players without a microphone (the default online) · push: talk while
+ * V is held · open: always talking · off: no voice at all.
+ */
+export type VoiceMode = 'listen' | 'push' | 'open' | 'off';
 
 interface Peer {
   connection: RTCPeerConnection;
+  /** The one audio line each way; the microphone goes in when there is one. */
+  transceiver: RTCRtpTransceiver | null;
   /** Chrome only feeds remote WebRTC audio into Web Audio while an element plays it. */
   element: HTMLAudioElement;
   source: MediaStreamAudioSourceNode | null;
@@ -17,8 +23,9 @@ interface Peer {
 
 /**
  * Proximity voice: a WebRTC audio link to every nearby player the server pairs us with.
- * Voices are positioned in 3D and fade out with distance, reaching silence before the
- * server drops the link, so players far away are never heard.
+ * Everyone in voice hears nearby players; a microphone is only needed to talk. Voices are
+ * positioned in 3D and fade out with distance, reaching silence before the server drops
+ * the link, so players far away are never heard.
  */
 export class VoiceChat {
   mode: VoiceMode = 'off';
@@ -38,12 +45,36 @@ export class VoiceChat {
     this.send = send;
     this.selfId = selfId;
   }
+  /** In voice at all: hearing others, and talking if there is a microphone. */
   get active() {
-    return this.mode !== 'off' && !!this.stream;
+    return this.mode !== 'off' && !!this.context;
   }
-  /** Ask for the microphone. Resolves false when the player refuses or has none. */
-  async enable(mode: Exclude<VoiceMode, 'off'>) {
-    this.mode = mode;
+  get microphone() {
+    return !!this.stream;
+  }
+  /** Hear nearby players. Call from a click or key press so the browser allows audio. */
+  listen() {
+    if (this.mode === 'off') this.mode = 'listen';
+    if (!this.context) this.context = new AudioContext();
+    void this.context.resume().catch(() => undefined);
+    return true;
+  }
+  /** Browsers start audio suspended until the page is used; call on any input. */
+  wake() {
+    if (this.context?.state === 'suspended') void this.context.resume().catch(() => undefined);
+  }
+  /** Choose a mode. Talking asks for the microphone; false when refused or missing. */
+  async setMode(mode: VoiceMode) {
+    if (mode === 'off') {
+      this.disable();
+      return true;
+    }
+    this.listen();
+    if (mode === 'listen') {
+      this.mode = 'listen';
+      this.dropMicrophone();
+      return true;
+    }
     if (!this.stream) {
       if (!navigator.mediaDevices?.getUserMedia) return false;
       try {
@@ -51,27 +82,35 @@ export class VoiceChat {
           audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
         });
       } catch {
-        this.mode = 'off';
         return false;
       }
-      this.context = new AudioContext();
-      const source = this.context.createMediaStreamSource(this.stream);
-      this.localAnalyser = this.context.createAnalyser();
+      const source = this.context!.createMediaStreamSource(this.stream);
+      this.localAnalyser = this.context!.createAnalyser();
       this.localAnalyser.fftSize = 256;
       source.connect(this.localAnalyser);
+      // Peers already connected start hearing us without a new handshake.
+      const track = this.stream.getAudioTracks()[0] ?? null;
+      for (const peer of this.peers.values())
+        void peer.transceiver?.sender.replaceTrack(track).catch(() => undefined);
     }
-    void this.context?.resume();
+    this.mode = mode;
     this.applyMic();
     return true;
+  }
+  private dropMicrophone() {
+    for (const peer of this.peers.values())
+      void peer.transceiver?.sender.replaceTrack(null).catch(() => undefined);
+    this.stream?.getTracks().forEach((track) => track.stop());
+    this.stream = null;
+    this.localAnalyser = null;
+    this.localLevel = 0;
   }
   disable() {
     this.mode = 'off';
     for (const id of [...this.peers.keys()]) this.close(id);
-    this.stream?.getTracks().forEach((track) => track.stop());
-    this.stream = null;
+    this.dropMicrophone();
     void this.context?.close();
     this.context = null;
-    this.localAnalyser = null;
   }
   setTalking(on: boolean) {
     this.talking = on;
@@ -85,12 +124,12 @@ export class VoiceChat {
   setPeers(ids: string[]) {
     if (!this.active) return;
     for (const id of [...this.peers.keys()]) if (!ids.includes(id)) this.close(id);
+    // One side calls: the lower id. The other waits for its offer.
     for (const id of ids) if (!this.peers.has(id) && this.selfId() < id) void this.call(id);
   }
   private create(id: string): Peer {
     const context = this.context!;
     const connection = new RTCPeerConnection({ iceServers: this.ice });
-    for (const track of this.stream!.getTracks()) connection.addTrack(track, this.stream!);
     const panner = new PannerNode(context, {
       panningModel: 'HRTF',
       distanceModel: 'linear',
@@ -106,6 +145,7 @@ export class VoiceChat {
     element.muted = true;
     const peer: Peer = {
       connection,
+      transceiver: null,
       element,
       source: null,
       panner,
@@ -115,8 +155,8 @@ export class VoiceChat {
       level: 0,
     };
     connection.ontrack = (event) => {
-      const [stream] = event.streams;
-      if (!stream || peer.source) return;
+      if (peer.source) return;
+      const stream = event.streams[0] ?? new MediaStream([event.track]);
       element.srcObject = stream;
       void element.play().catch(() => undefined);
       peer.source = context.createMediaStreamSource(stream);
@@ -138,8 +178,16 @@ export class VoiceChat {
     this.peers.set(id, peer);
     return peer;
   }
+  /** Send our microphone (or nothing yet) both ways on the peer's single audio line. */
+  private attach(peer: Peer, transceiver: RTCRtpTransceiver) {
+    peer.transceiver = transceiver;
+    transceiver.direction = 'sendrecv';
+    const track = this.stream?.getAudioTracks()[0] ?? null;
+    if (track) void transceiver.sender.replaceTrack(track).catch(() => undefined);
+  }
   private async call(id: string) {
     const peer = this.create(id);
+    this.attach(peer, peer.connection.addTransceiver('audio', { direction: 'sendrecv' }));
     const offer = await peer.connection.createOffer();
     await peer.connection.setLocalDescription(offer);
     this.send(id, { kind: 'offer', sdp: offer.sdp ?? '' });
@@ -151,6 +199,8 @@ export class VoiceChat {
         this.close(from);
         const peer = this.create(from);
         await peer.connection.setRemoteDescription({ type: 'offer', sdp: data.sdp });
+        const transceiver = peer.connection.getTransceivers().find((t) => t.receiver.track);
+        if (transceiver) this.attach(peer, transceiver);
         await this.flush(peer);
         const answer = await peer.connection.createAnswer();
         await peer.connection.setLocalDescription(answer);
@@ -232,5 +282,13 @@ export class VoiceChat {
   }
   connected(id: string) {
     return this.peers.get(id)?.connection.connectionState === 'connected';
+  }
+  /** For diagnostics: each peer's connection state and loudness. */
+  get links() {
+    return [...this.peers].map(([id, peer]) => ({
+      id,
+      state: peer.connection.connectionState,
+      level: Math.round(peer.level * 1000) / 1000,
+    }));
   }
 }

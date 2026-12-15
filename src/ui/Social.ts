@@ -9,7 +9,7 @@ const HELP = [
   '/c message: talk to your crew only.',
   '/w name message: whisper to one player.',
   '/dance /sit /talk /kneel /crouch: emotes (or press G).',
-  'P: players, crews and payments · J: co-op jobs · V: push to talk.',
+  'P: players, crews and payments · J: crew missions · V: hold to talk · Q: ride along in a car.',
 ];
 
 export interface SocialHooks {
@@ -17,9 +17,11 @@ export interface SocialHooks {
   emote(name: string): boolean;
   /** Pointer lock and keys are released while typing or browsing a panel. */
   focusChanged(open: boolean): void;
+  /** Put the player's map marker on a place. */
+  mark(point: { x: number; z: number }, label: string): void;
 }
 
-/** Chat box, player list, crew invitations, the co-op job board and the job card. */
+/** Chat box, player list, crew invitations, the crew mission board and the mission card. */
 export class Social {
   chatOpen = false;
   panel: 'players' | 'jobs' | null = null;
@@ -198,7 +200,7 @@ export class Social {
       const list = document.createElement('ol');
       for (const p of players) {
         const item = document.createElement('li');
-        item.textContent = `${p.name} · ${p.xp.toLocaleString('en-US')} XP · $${p.cash.toLocaleString('en-US')} · ${p.coop} co-op jobs`;
+        item.textContent = `${p.name} · ${p.xp.toLocaleString('en-US')} XP · $${p.cash.toLocaleString('en-US')} · ${p.coop} crew missions`;
         list.append(item);
       }
       board.replaceChildren(title, list);
@@ -292,27 +294,35 @@ export class Social {
     if (this.panel === 'jobs') {
       const list = element('job-list');
       list.replaceChildren();
-      element('jobs-note').textContent = crew
-        ? leader
-          ? `Your crew: ${crew.members.map((m) => m.name).join(', ')}. Pick a job.`
-          : 'Only your crew leader can start a job.'
-        : 'Start one alone, or invite players into your crew from the player list (P) first.';
-      for (const job of net.jobs) {
+      const ready = !!crew && crew.members.length >= 2;
+      element('jobs-note').textContent = net.coop
+        ? `On a mission: ${net.coop.title}. ${net.coop.objective}.`
+        : ready
+          ? `Your crew: ${crew.members.map((m) => m.name).join(', ')}. Meet at a ★ marker on the map and press E to start.`
+          : 'Crew missions need a crew of two or more. Invite a player from the list (P); the missions then show on your map as orange ★ markers.';
+      for (const mission of net.missions) {
         const item = document.createElement('li');
+        item.className = 'mission-card';
         const info = document.createElement('span');
-        info.textContent = `${job.title} · $${job.reward.toLocaleString('en-US')} · ${job.xp} XP`;
+        const title = document.createElement('b');
+        title.textContent = mission.title;
+        const meta = document.createElement('em');
+        meta.textContent = `${mission.place} · $${mission.reward.toLocaleString('en-US')} each · ${mission.xp} XP · up to ${mission.minutes} min`;
+        const tagline = document.createElement('i');
+        tagline.textContent = mission.tagline;
         const small = document.createElement('small');
-        small.textContent = `${job.description} ${job.minutes} min.`;
-        info.append(small);
+        small.textContent = mission.description;
+        info.append(title, meta, tagline, small);
+        const active = net.coop?.id === mission.id;
         item.append(
           info,
           this.button(
-            'START',
+            active ? 'ACTIVE' : 'SHOW ON MAP',
             () => {
-              net.send({ type: 'coop-start', job: job.id });
+              this.hooks.mark(mission.start, mission.title);
               this.toggle('jobs');
             },
-            !leader || !!net.coop,
+            active,
           ),
         );
         list.append(item);
@@ -330,11 +340,14 @@ export class Social {
     element('coop-title').textContent = coop.title.toUpperCase();
     element('coop-objective').textContent = coop.objective;
     element('coop-progress').textContent = coop.progress;
-    const standings = element('coop-standings');
-    standings.replaceChildren(
-      ...(coop.standings ?? []).map((s) => {
+    const bar = element('coop-bar');
+    bar.parentElement!.classList.toggle('hidden', coop.bar === undefined);
+    bar.style.width = `${Math.round((coop.bar ?? 0) * 100)}%`;
+    element('coop-phases').replaceChildren(
+      ...coop.phases.map((phase, i) => {
         const item = document.createElement('li');
-        item.textContent = `${s.name} · ${s.finished ? 'finished' : `checkpoint ${s.checkpoint}`}`;
+        item.textContent = phase;
+        item.className = i < coop.phase ? 'done' : i === coop.phase ? 'current' : '';
         return item;
       }),
     );

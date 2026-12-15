@@ -61,7 +61,8 @@ export type Action =
   | 'chat'
   | 'players'
   | 'jobs'
-  | 'emote';
+  | 'emote'
+  | 'passenger';
 export interface Controls {
   throttle: number;
   steer: number;

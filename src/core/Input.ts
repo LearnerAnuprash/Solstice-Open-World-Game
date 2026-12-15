@@ -23,6 +23,7 @@ export class Input {
   ) {
     const actions: Partial<Record<string, Action>> = {
       KeyE: 'interact',
+      KeyQ: 'passenger',
       KeyC: 'camera',
       KeyM: 'race',
       Tab: 'map',

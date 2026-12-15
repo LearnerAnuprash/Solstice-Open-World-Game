@@ -6,22 +6,27 @@ import { EMOTES, isEmote } from '../entities/Emotes.js';
 import { weaponModel, releaseWeapon } from '../entities/WeaponModel.js';
 import { WEAPONS } from '../game/Weapons.js';
 import { normalizeAppearance, type Appearance } from '../core/Appearance.js';
+import { angleDelta, clamp, damp } from '../core/math.js';
 import type { ReferenceAssets } from '../assets/ReferenceAssets.js';
 import {
   PROTOCOL_VERSION,
   parseServerMessage,
+  type CarInfo,
+  type CarPose,
   type ChatLine,
   type ClientMessage,
-  type CoopJob,
   type CoopState,
   type CrewInfo,
+  type CrewMission,
   type HomeInfo,
+  type PedEvent,
   type PlayerInfo,
   type PlayerState,
   type Progress,
   type ServerMessage,
 } from '../../shared/protocol.js';
 import { VoiceChat } from './VoiceChat.js';
+import { RemotePolice } from './RemotePolice.js';
 
 export type NetStatus = 'offline' | 'connecting' | 'online' | 'error';
 interface Sample extends PlayerState {
@@ -32,16 +37,21 @@ interface Sample extends PlayerState {
 class RemotePlayer {
   info: PlayerInfo;
   avatar: Avatar | null = null;
-  car: Vehicle | null = null;
   weapon = new THREE.Group();
   weaponSlot = -1;
   readonly samples: Sample[] = [];
   readonly position = new THREE.Vector3();
   angle = 0;
   speed = 0;
+  /** How fast they are turning, for steering the front wheels of their car. */
+  turn = 0;
   dead = false;
   wanted = 0;
   emote: string | undefined;
+  /** The shared car they drive, or ride in. */
+  driving: string | null = null;
+  riding: string | null = null;
+  police: RemotePolice | null = null;
   readonly tag: THREE.Sprite;
   private tagText = '';
   constructor(info: PlayerInfo) {
@@ -82,14 +92,22 @@ class RemotePlayer {
   }
 }
 
+/** A car everyone sees. `local` cars are this game's own objects (street, driveway). */
+export interface NetCar {
+  info: CarInfo;
+  vehicle: Vehicle;
+  local: boolean;
+}
+
 export interface LocalPlayer {
   snapshot(): PlayerState;
 }
 
 /**
- * The connection to the Solstice server: other players' avatars and cars, gunfire,
- * player-versus-player hits, homes, chat, crews, co-op jobs and proximity voice. Each
- * client still simulates its own traffic, police and missions.
+ * The connection to the Solstice server: other players' avatars, shared cars (parked where
+ * they were left, driven or ridden by anyone), the police chasing other players, the
+ * shared street crowd, gunfire, player-versus-player hits, homes, chat, crews, crew
+ * missions and proximity voice.
  */
 export class Multiplayer {
   status: NetStatus = 'offline';
@@ -98,21 +116,28 @@ export class Multiplayer {
   homes: HomeInfo[] = [];
   crew: CrewInfo | null = null;
   coop: CoopState | null = null;
-  jobs: CoopJob[] = [];
+  missions: CrewMission[] = [];
   chat: ChatLine[] = [];
   /** Player list, including those whose first position has not arrived yet. */
   readonly roster = new Map<string, PlayerInfo>();
   readonly remotes = new Map<string, RemotePlayer>();
+  readonly cars = new Map<string, NetCar>();
   readonly voice: VoiceChat;
   private socket: WebSocket | null = null;
   private assets: ReferenceAssets | null = null;
   private sendTimer = 0;
+  private sends = 0;
   private now = 0;
   private retry = 0;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private wanted = false;
+  private clockBase = 0;
+  private clockAt = 0;
+  private carCount = 0;
   private readonly scene: THREE.Scene;
   private readonly local: LocalPlayer;
+  /** Ground height for placing remote cars on slopes and decks. */
+  ground: (x: number, z: number, y: number) => number = () => 0;
   onStatus: ((status: NetStatus, detail?: string) => void) | null = null;
   onWelcome: ((first: boolean, progress: Progress, savedAt: number | null) => void) | null = null;
   onShot: ((from: THREE.Vector3, to: THREE.Vector3) => void) | null = null;
@@ -129,6 +154,15 @@ export class Multiplayer {
   onSaved: ((at: number) => void) | null = null;
   onSaveDenied: ((reason: string) => void) | null = null;
   onEvict: ((x: number, z: number) => void) | null = null;
+  /** A shared car appeared that this game did not have; add it to the drivable cars. */
+  onCarAdded: ((vehicle: Vehicle, info: CarInfo) => void) | null = null;
+  onCarRemoved: ((vehicle: Vehicle) => void) | null = null;
+  /** Any shared car went away, ours included. */
+  onCarGone: ((id: string, vehicle: Vehicle) => void) | null = null;
+  /** Seats changed: the game checks whether it still has the one it thinks it has. */
+  onCarChanged: ((car: NetCar) => void) | null = null;
+  onPed: ((event: PedEvent) => void) | null = null;
+  onPeds: ((peds: { i: number; health: number }[]) => void) | null = null;
   private welcomed = false;
   constructor(scene: THREE.Scene, local: LocalPlayer) {
     this.scene = scene;
@@ -149,6 +183,19 @@ export class Multiplayer {
   }
   get mode() {
     return this.wanted ? 'server' : 'off';
+  }
+  /** Seconds on the world's shared clock. */
+  get clock() {
+    return this.clockBase + (performance.now() - this.clockAt) / 1000;
+  }
+  /**
+   * A message read late (the page was busy) makes the clock look behind, never ahead, so
+   * the furthest-along reading is the best one.
+   */
+  private syncClock(clock: number) {
+    if (!Number.isFinite(clock) || clock <= this.clock) return;
+    this.clockBase = clock;
+    this.clockAt = performance.now();
   }
   /** Connect to the game server this page was served from. */
   connect() {
@@ -199,6 +246,11 @@ export class Multiplayer {
   private clearWorld() {
     for (const id of [...this.remotes.keys()]) this.drop(id);
     this.roster.clear();
+    for (const id of [...this.cars.keys()]) this.removeCar(id);
+    this.crew = null;
+    this.coop = null;
+    this.onCrew?.(null);
+    this.onCoop?.(null);
     this.onRoster?.();
   }
   private setStatus(status: NetStatus, detail?: string) {
@@ -231,15 +283,19 @@ export class Multiplayer {
         this.self = message.you;
         this.world = message.world;
         this.homes = message.homes;
-        this.jobs = message.jobs;
+        this.missions = message.missions;
         this.chat = [...message.chat];
+        this.clockBase = message.clock;
+        this.clockAt = performance.now();
         this.voice.ice = message.ice as RTCIceServer[];
         this.roster.clear();
         for (const player of message.players) this.roster.set(player.id, player);
+        for (const car of message.cars) this.upsertCar(car);
         const first = !this.welcomed;
         this.welcomed = true;
         this.setStatus('online');
         this.onWelcome?.(first, message.progress, message.savedAt);
+        this.onPeds?.(message.peds);
         this.onHomes?.(this.homes);
         this.onRoster?.();
         if (this.voice.active) this.send({ type: 'voice', enabled: true });
@@ -275,10 +331,27 @@ export class Multiplayer {
         const { type: _type, id: _id, ...state } = message;
         const sample: Sample = { ...state, at: this.now };
         if (sample.vehicle && !isVehicleKind(sample.vehicle.kind)) delete sample.vehicle;
+        if (sample.vehicle) this.ensureCar(sample.vehicle, message.id, state);
+        if (state.cops) {
+          remote.police ??= new RemotePolice(this.scene, this.assets);
+          remote.police.apply(state.cops);
+        }
         remote.samples.push(sample);
         if (remote.samples.length > 20) remote.samples.shift();
         return;
       }
+      case 'car':
+        this.upsertCar(message.car);
+        return;
+      case 'car-gone':
+        this.removeCar(message.id);
+        return;
+      case 'ped':
+        this.onPed?.(message.event);
+        return;
+      case 'clock':
+        this.syncClock(message.clock);
+        return;
       case 'shot':
         this.onShot?.(new THREE.Vector3(...message.from), new THREE.Vector3(...message.to));
         return;
@@ -336,6 +409,157 @@ export class Multiplayer {
         return;
     }
   }
+
+  // ----- shared cars ------------------------------------------------------------------
+
+  private upsertCar(info: CarInfo) {
+    let car = this.cars.get(info.id);
+    if (car) car.info = info;
+    else {
+      if (!isVehicleKind(info.kind)) return;
+      const vehicle = new Vehicle(
+        this.scene,
+        6000 + this.cars.size,
+        info.color,
+        info,
+        info.angle,
+        info.kind,
+      );
+      vehicle.position.y = info.y;
+      vehicle.netId = info.id;
+      vehicle.parked = true;
+      vehicle.orient((x, z) => this.ground(x, z, info.y + 0.5));
+      car = { info, vehicle, local: false };
+      this.cars.set(info.id, car);
+      this.onCarAdded?.(vehicle, info);
+    }
+    this.onCarChanged?.(car);
+  }
+  /** A player drives a car we have not heard of yet: show it until the server's note. */
+  private ensureCar(
+    vehicle: { id: string; kind: string; color: number },
+    driver: string,
+    pose: CarPose,
+  ) {
+    if (this.cars.has(vehicle.id)) return;
+    this.upsertCar({ ...vehicle, ...pose, driver, passengers: [] });
+  }
+  private removeCar(id: string) {
+    const car = this.cars.get(id);
+    if (!car) return;
+    this.cars.delete(id);
+    car.vehicle.netId = null;
+    // A car this player is driving stays under them, whoever shared it first.
+    const driving = !!this.self && car.info.driver === this.self.id;
+    if (!car.local && !driving) {
+      car.vehicle.mesh.removeFromParent();
+      this.onCarRemoved?.(car.vehicle);
+    }
+    this.onCarGone?.(id, car.vehicle);
+  }
+  /**
+   * Share one of this game's own cars (a street car, the driveway car): from now on it is
+   * parked where it is left for everyone, and anyone can drive it or ride along.
+   */
+  claim(vehicle: Vehicle, seat: 'driver' | 'passenger' | null, source?: number) {
+    const self = this.self;
+    if (!self || !this.online) return null;
+    const id = `${self.id}.${++this.carCount}`;
+    const info: CarInfo = {
+      id,
+      kind: vehicle.kind,
+      color: vehicle.color,
+      x: vehicle.position.x,
+      y: vehicle.position.y,
+      z: vehicle.position.z,
+      angle: vehicle.angle,
+      driver: seat === 'driver' ? self.id : null,
+      passengers: seat === 'passenger' ? [self.id] : [],
+      ...(source !== undefined ? { source } : {}),
+    };
+    vehicle.netId = id;
+    this.cars.set(id, { info, vehicle, local: true });
+    this.send({ type: 'car-claim', car: info, seat });
+    return id;
+  }
+  /** Take a seat in a shared car; the server has the last word if two players race for it. */
+  enter(id: string, seat: 'driver' | 'passenger') {
+    const car = this.cars.get(id);
+    const self = this.self?.id;
+    if (!car || !self) return false;
+    const info = car.info;
+    if (seat === 'driver') {
+      if (info.driver && info.driver !== self) return false;
+      info.passengers = info.passengers.filter((p) => p !== self);
+      info.driver = self;
+    } else if (!info.passengers.includes(self)) info.passengers.push(self);
+    this.send({ type: 'car-enter', id, seat });
+    return true;
+  }
+  exit(id: string, pose: CarPose) {
+    const car = this.cars.get(id);
+    const self = this.self?.id;
+    if (!car || !self) return;
+    if (car.info.driver === self) {
+      car.info.driver = null;
+      Object.assign(car.info, pose);
+    } else car.info.passengers = car.info.passengers.filter((p) => p !== self);
+    this.send({ type: 'car-exit', id, pose });
+  }
+  carOf(vehicle: Vehicle | null) {
+    return vehicle?.netId ? (this.cars.get(vehicle.netId) ?? null) : null;
+  }
+  /** Who is in a car, by name, for prompts. */
+  occupants(car: NetCar) {
+    const name = (id: string) =>
+      id === this.self?.id ? 'you' : (this.roster.get(id)?.name ?? 'someone');
+    return {
+      driver: car.info.driver ? name(car.info.driver) : null,
+      riders: car.info.passengers.map(name),
+    };
+  }
+  /** Shared cars this game does not drive: parked ones and those other players drive. */
+  private animateCars(dt: number) {
+    const self = this.self?.id;
+    for (const car of this.cars.values()) {
+      const { info, vehicle } = car;
+      if (info.driver && info.driver === self) continue;
+      const driver = info.driver ? this.remotes.get(info.driver) : undefined;
+      vehicle.previousPosition.copy(vehicle.position);
+      if (driver?.samples.length && driver.driving === info.id) {
+        vehicle.position.copy(driver.position);
+        vehicle.angle = driver.angle;
+        vehicle.speed = driver.speed;
+        vehicle.steering = damp(
+          vehicle.steering,
+          clamp(
+            (driver.turn * 2.2) / Math.max(0.4, Math.min(1, Math.abs(driver.speed) / 9)),
+            -1,
+            1,
+          ) * Math.sign(driver.speed || 1),
+          8,
+          dt,
+        );
+        vehicle.parked = false;
+      } else {
+        // Parked where it was left (or where its driver was last seen).
+        const far = Math.hypot(vehicle.position.x - info.x, vehicle.position.z - info.z) > 20;
+        const rate = far ? 1 : 1 - Math.exp(-dt * 6);
+        vehicle.position.x += (info.x - vehicle.position.x) * rate;
+        vehicle.position.y += (info.y - vehicle.position.y) * rate;
+        vehicle.position.z += (info.z - vehicle.position.z) * rate;
+        vehicle.angle += angleDelta(vehicle.angle, info.angle) * rate;
+        vehicle.speed = damp(vehicle.speed, 0, 4, dt);
+        vehicle.steering = damp(vehicle.steering, 0, 4, dt);
+        vehicle.parked = !info.driver;
+      }
+      vehicle.orient((x, z) => this.ground(x, z, vehicle.position.y + 0.5));
+      vehicle.animate(dt);
+    }
+  }
+
+  // ----- other players ------------------------------------------------------------------
+
   private updateInfo(remote: RemotePlayer, info: PlayerInfo) {
     const before = JSON.stringify(remote.info.appearance);
     remote.info = info;
@@ -347,7 +571,7 @@ export class Multiplayer {
     if (!remote) return;
     this.remotes.delete(id);
     remote.avatar?.dispose();
-    remote.car?.mesh.removeFromParent();
+    remote.police?.clear();
     releaseWeapon(remote.weapon);
     remote.tag.removeFromParent();
     (remote.tag.material as THREE.SpriteMaterial).map?.dispose();
@@ -359,9 +583,15 @@ export class Multiplayer {
     this.sendTimer -= dt;
     if (this.sendTimer <= 0) {
       this.sendTimer = 1 / 12;
-      this.send({ type: 'state', ...this.local.snapshot() });
+      const snapshot = this.local.snapshot();
+      // The police ride along a few times a second; positions go every time.
+      if (snapshot.cops && this.sends++ % 3) delete snapshot.cops;
+      this.send({ type: 'state', ...snapshot });
     }
     for (const remote of this.remotes.values()) this.animate(remote, dt);
+    this.animateCars(dt);
+    for (const remote of this.remotes.values())
+      remote.police?.update(dt, (x, z, y) => this.ground(x, z, y));
   }
   private animate(remote: RemotePlayer, dt: number) {
     const renderAt = this.now - 0.12;
@@ -372,38 +602,17 @@ export class Multiplayer {
       b = samples[1] ?? a;
     const t = b.at > a.at ? THREE.MathUtils.clamp((renderAt - a.at) / (b.at - a.at), 0, 1) : 1;
     remote.position.set(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t);
-    const turn = Math.atan2(Math.sin(b.angle - a.angle), Math.cos(b.angle - a.angle));
+    const turn = angleDelta(a.angle, b.angle);
+    remote.turn = b.at > a.at ? damp(remote.turn, turn / (b.at - a.at), 10, dt) : 0;
     remote.angle = a.angle + turn * t;
     remote.speed = b.speed;
     remote.dead = b.dead;
     remote.wanted = b.wanted;
     remote.emote = b.emote;
-    const driving = !!b.vehicle;
-    if (driving) {
-      if (
-        !remote.car ||
-        remote.car.kind !== b.vehicle!.kind ||
-        remote.car.color !== b.vehicle!.color
-      ) {
-        remote.car?.mesh.removeFromParent();
-        remote.car = new Vehicle(
-          this.scene,
-          5000,
-          b.vehicle!.color,
-          remote.position,
-          remote.angle,
-          b.vehicle!.kind as never,
-        );
-        this.assets?.dressVehicle(remote.car);
-      }
-      remote.car.position.copy(remote.position);
-      remote.car.angle = remote.angle;
-      remote.car.speed = remote.speed;
-      remote.car.animate(dt);
-    } else if (remote.car) {
-      remote.car.mesh.removeFromParent();
-      remote.car = null;
-    }
+    remote.driving = b.vehicle?.id ?? null;
+    remote.riding = b.ride ?? null;
+    const car = this.cars.get(remote.driving ?? remote.riding ?? '');
+    const seated = !!car;
     if (!remote.avatar && this.assets) {
       remote.avatar = new Avatar(
         this.assets,
@@ -413,12 +622,17 @@ export class Multiplayer {
     }
     const avatar = remote.avatar;
     if (avatar) {
-      // Riders stay visible on motorcycles; car drivers are hidden inside.
-      const riding = driving && remote.car?.kind === 'motorcycle' && remote.car.referenceModel;
-      avatar.root.visible = !driving || !!riding;
-      if (riding) {
-        if (avatar.root.parent !== remote.car!.mesh) remote.car!.mesh.add(avatar.root);
-        avatar.root.position.set(Vehicle.SADDLE.x, Vehicle.SADDLE.y, Vehicle.SADDLE.z);
+      // Riders stay visible on motorcycles (a passenger sits behind); in cars they are inside.
+      const bike = car?.vehicle.kind === 'motorcycle' && car.vehicle.referenceModel;
+      avatar.root.visible = !seated || !!bike;
+      if (bike) {
+        if (avatar.root.parent !== car.vehicle.mesh) car.vehicle.mesh.add(avatar.root);
+        const back = remote.riding ? 0.55 : 0;
+        avatar.root.position.set(
+          Vehicle.SADDLE.x,
+          Vehicle.SADDLE.y + back * 0.15,
+          Vehicle.SADDLE.z + back,
+        );
         avatar.root.rotation.set(0, 0, 0);
         avatar.pose(0, 0, false, 0, false, dt, { clip: 'Driving_Loop' });
       } else {
@@ -434,7 +648,7 @@ export class Multiplayer {
         avatar.mountWeapon(remote.weapon, WEAPONS[b.weapon]?.kind === 'sword');
       }
       const armed = !!WEAPONS[b.weapon]?.magazine;
-      if (!riding)
+      if (!bike)
         avatar.pose(0, b.dead ? 0 : Math.abs(remote.speed), armed && b.aiming, 0, false, dt, {
           dead: b.dead,
           aiming: b.aiming,
@@ -444,11 +658,10 @@ export class Multiplayer {
     }
     const crewmate = !!this.crew?.members.some((m) => m.id === remote.info.id);
     remote.label(this.voice.speaking(remote.info.id), crewmate);
-    remote.tag.position.set(
-      remote.position.x,
-      remote.position.y + (driving ? 2.4 : 2.1),
-      remote.position.z,
-    );
+    // Name tags stack above a car with several people in it.
+    const seat = car && remote.riding ? car.info.passengers.indexOf(remote.info.id) + 1 : 0;
+    const at = car ? car.vehicle.position : remote.position;
+    remote.tag.position.set(at.x, at.y + (seated ? 2.4 + seat * 0.55 : 2.1), at.z);
   }
   /** Bullets can hit other players; the victim's client applies the damage. */
   raycast(ray: THREE.Ray, range: number, box: THREE.Box3, point: THREE.Vector3) {
@@ -456,7 +669,7 @@ export class Multiplayer {
       distance = range;
     for (const [id, remote] of this.remotes) {
       if (remote.dead || !remote.samples.length || remote.info.passive) continue;
-      const r = remote.car ? 1.2 : 0.4;
+      const r = remote.driving || remote.riding ? 1.2 : 0.4;
       box.min.set(remote.position.x - r, remote.position.y - 0.3, remote.position.z - r);
       box.max.set(remote.position.x + r, remote.position.y + 1.6, remote.position.z + r);
       if (ray.intersectBox(box, point)) {
@@ -480,11 +693,35 @@ export class Multiplayer {
   get blips() {
     return [...this.remotes.values()]
       .filter((r) => r.samples.length)
-      .map((r) => ({
-        x: r.position.x,
-        z: r.position.z,
-        name: r.name,
-        crew: !!this.crew?.members.some((m) => m.id === r.info.id),
-      }));
+      .map((r) => {
+        const car = this.cars.get(r.driving ?? r.riding ?? '');
+        return {
+          id: r.info.id,
+          x: r.position.x,
+          z: r.position.z,
+          angle: r.angle,
+          name: r.name,
+          crew: !!this.crew?.members.some((m) => m.id === r.info.id),
+          seat: car
+            ? `${r.driving ? 'driving' : 'riding in'} a ${car.vehicle.name}`
+            : r.dead
+              ? 'wasted'
+              : '',
+        };
+      });
+  }
+  /** The police chasing other players nearby, for the map. */
+  get copBlips() {
+    return [...this.remotes.values()].flatMap((r) => r.police?.blips ?? []);
+  }
+  /** For diagnostics. */
+  get remotePolice() {
+    return [...this.remotes.values()].reduce(
+      (sum, r) => ({
+        cars: sum.cars + (r.police?.cars.length ?? 0),
+        officers: sum.officers + (r.police?.officers.length ?? 0),
+      }),
+      { cars: 0, officers: 0 },
+    );
   }
 }

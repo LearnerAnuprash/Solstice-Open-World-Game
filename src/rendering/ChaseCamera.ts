@@ -50,6 +50,8 @@ export class ChaseCamera {
     city: City,
     welcome: boolean,
     starter: Vehicle,
+    /** Riding as a passenger: the first-person seat is the one beside the driver. */
+    passenger = false,
   ) {
     if (welcome) {
       this.seat(null);
@@ -145,7 +147,7 @@ export class ChaseCamera {
     if (this.firstPerson) {
       // The driver's seat: locked to the body (so it pitches and rolls with the car), with
       // the mouse free to look around until the car picks up speed again.
-      vehicle.eye(this.camera.position);
+      vehicle.eye(this.camera.position, passenger);
       vehicle.body.getWorldQuaternion(this.bodyTurn);
       const look = clamp((input.pitch - 0.22) * 0.9 + 0.06, -0.55, 0.75);
       this.lookTurn.setFromEuler(this.euler.set(-look, input.orbit, 0));

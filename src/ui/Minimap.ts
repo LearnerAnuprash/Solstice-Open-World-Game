@@ -8,17 +8,124 @@ import { RACE, ROADS } from '../core/config.js';
 /** Something to mark on the map: a job, a mission target, the police, another player. */
 export interface Blip extends Position2D {
   color: string;
+  /** A short glyph drawn inside the icon. */
   label?: string;
+  /** A ring around a place rather than a filled dot (mission targets). */
   ring?: boolean;
+  /** Shown when the pointer rests on the icon in the big map. */
+  title?: string;
+  detail?: string;
+  /** Kept on the minimap's edge when off-screen, pointing the way. */
+  edge?: boolean;
+  /** Small dots (police, gangs) rather than full icons. */
+  dot?: boolean;
+  /** Drawn as an arrow facing this way (other players). */
+  heading?: number;
 }
 
+interface Icon {
+  x: number;
+  y: number;
+  r: number;
+  title: string;
+  detail: string;
+}
+
+/** What each kind of icon means, for the legend and the tooltips. */
+export const LEGEND: readonly { color: string; label: string; title: string; detail: string }[] = [
+  { color: '#c1ee80', label: '▲', title: 'You', detail: 'Where you are, facing your way.' },
+  {
+    color: '#e07dff',
+    label: '⚑',
+    title: 'Your marker',
+    detail: 'Right-click the map to set it; the route line leads there.',
+  },
+  {
+    color: '#ffd34d',
+    label: '!',
+    title: 'Job',
+    detail: 'Someone with work for you. Walk up and talk.',
+  },
+  {
+    color: '#ff9f43',
+    label: '★',
+    title: 'Crew mission',
+    detail: 'A mission for your crew. Meet there and press E.',
+  },
+  { color: '#9ff0c0', label: 'P', title: 'Crew mate', detail: 'A player in your crew.' },
+  { color: '#c1ee80', label: 'P', title: 'Player', detail: 'Another player in this world.' },
+  { color: '#ff9394', label: 'H', title: 'Hospital', detail: 'Heal at the entrance.' },
+  { color: '#efce83', label: '$', title: 'Bank', detail: 'Solstice Bank and its vault.' },
+  { color: '#8fb3ff', label: 'P', title: 'Police', detail: 'Where the busted end up.' },
+  { color: '#96d7fa', label: 'S', title: 'School', detail: 'A quiet landmark.' },
+  { color: '#89e9df', label: '◆', title: 'Store', detail: 'Shop, or hold it up.' },
+  { color: '#c1ee80', label: '⌂', title: 'Safehouse', detail: 'Sleep and buy armor.' },
+  { color: '#f4f1de', label: '⌂', title: 'Your house', detail: 'Save at the laptop.' },
+  {
+    color: '#e5b9a3',
+    label: '⚔',
+    title: 'Creature village',
+    detail: 'Hunt creatures for XP.',
+  },
+  { color: '#5a8cff', label: '', title: 'Police', detail: 'Cruisers and officers.' },
+];
+
+const LANDMARKS = {
+  hospital: {
+    color: '#ff9394',
+    label: 'H',
+    detail: 'Stand at the entrance to heal. You wake up here when wasted.',
+  },
+  bank: {
+    color: '#efce83',
+    label: '$',
+    detail: 'The vault waits inside. Crews can rob it in The Getaway.',
+  },
+  school: { color: '#96d7fa', label: 'S', detail: 'A quiet landmark.' },
+  police: { color: '#8fb3ff', label: 'P', detail: 'Where the busted are booked and released.' },
+} as const;
+
+const AREAS = [
+  { name: 'BAY CITY', x: -100, z: -380 },
+  { name: 'GOLDEN MEADOWS', x: 300, z: 1100 },
+  { name: 'NORTHRIDGE', x: 1300, z: -1900 },
+  { name: 'SUNDUST DESERT', x: 1800, z: 1700 },
+];
+
+const MINI_ZOOM = 0.55;
+const MAX_ZOOM = 4;
+
+/**
+ * The corner minimap turns with the player, so the road ahead is always up. The big map
+ * (Tab) is north-up: scroll to zoom, drag to pan, rest on an icon to read what it is, and
+ * right-click to set (or clear) a marker that the route line leads to.
+ */
 export class Minimap {
-  private readonly mini: CanvasRenderingContext2D;
+  /** The player's own marker; the route line leads there. */
+  waypoint: Position2D | null = null;
+  onWaypoint: ((point: Position2D | null) => void) | null = null;
+  private readonly miniCanvas: HTMLCanvasElement;
+  private readonly fullCanvas: HTMLCanvasElement;
   private readonly terrain = document.createElement('canvas');
-  private readonly full: CanvasRenderingContext2D;
+  private readonly tooltip: HTMLElement;
+  private readonly staticIcons: Blip[] = [];
+  private blips: readonly Blip[] = [];
+  private route: readonly Position2D[] | null = null;
+  private routeColor = '#e07dff';
+  private icons: Icon[] = [];
+  /** Big map view: the world point at its center and pixels per meter. */
+  private view = { x: 0, z: 0, zoom: 0.3 };
+  private last: {
+    position: Position2D;
+    heading: number;
+    vehicles: Vehicle[];
+    race: Race;
+  } | null = null;
+  private drag: { x: number; y: number; moved: boolean } | null = null;
   constructor(private readonly city: City) {
-    this.mini = (document.getElementById('minimap') as HTMLCanvasElement).getContext('2d')!;
-    this.full = (document.getElementById('city-map') as HTMLCanvasElement).getContext('2d')!;
+    this.miniCanvas = document.getElementById('minimap') as HTMLCanvasElement;
+    this.fullCanvas = document.getElementById('city-map') as HTMLCanvasElement;
+    this.tooltip = document.getElementById('map-tooltip') ?? document.createElement('div');
     this.terrain.width = 190;
     this.terrain.height = 280;
     const ctx = this.terrain.getContext('2d')!;
@@ -28,6 +135,63 @@ export class Minimap {
         ctx.fillStyle = `#${color.toString(16).padStart(6, '0')}`;
         ctx.fillRect(x, z, 1, 1);
       }
+    for (const landmark of city.landmarks) {
+      const style = LANDMARKS[landmark.kind];
+      this.staticIcons.push({
+        x: landmark.entrance.x,
+        z: landmark.entrance.z,
+        color: style.color,
+        label: style.label,
+        title: titleCase(landmark.name),
+        detail: style.detail,
+      });
+    }
+    for (const venue of city.venues)
+      this.staticIcons.push({
+        x: venue.door.x,
+        z: venue.door.z,
+        color: venue.kind === 'bank' ? '#efce83' : venue.kind === 'store' ? '#89e9df' : '#c1ee80',
+        label: venue.kind === 'bank' ? '$' : venue.kind === 'store' ? '◆' : '⌂',
+        title: titleCase(venue.name),
+        detail:
+          venue.kind === 'store'
+            ? 'Store · buy supplies, or hold it up.'
+            : venue.kind === 'bank'
+              ? 'Bank · the vault is inside.'
+              : 'Safehouse · sleep, heal and buy armor.',
+      });
+    for (const village of VILLAGES)
+      this.staticIcons.push({
+        x: village.x,
+        z: village.z,
+        color: '#e5b9a3',
+        label: '⚔',
+        title: village.name,
+        detail: 'Creature village · defeat creatures for XP and new weapons.',
+      });
+    this.staticIcons.push({
+      x: RACE.checkpoints[0].x,
+      z: RACE.checkpoints[0].z,
+      color: '#93e7d8',
+      label: '⚐',
+      title: 'Coastline Sprint',
+      detail: 'Eight checkpoints against the clock. Press M in any car.',
+    });
+    this.wireBigMap();
+  }
+  /** The big map opens centered on the player, zoomed to show the neighborhood. */
+  open(position: Position2D) {
+    this.view = { x: position.x, z: position.z, zoom: 0.55 };
+    this.clampView();
+  }
+  setRoute(route: readonly Position2D[] | null, color = '#e07dff') {
+    this.route = route;
+    this.routeColor = color;
+  }
+  setWaypoint(point: Position2D | null) {
+    this.waypoint = point ? { x: point.x, z: point.z } : null;
+    this.onWaypoint?.(this.waypoint);
+    this.redraw();
   }
   draw(
     position: Position2D,
@@ -38,31 +202,193 @@ export class Minimap {
     blips: readonly Blip[] = [],
   ) {
     this.blips = blips;
-    this.render(this.mini, position, heading, vehicles, race, false);
-    if (fullMap) this.render(this.full, position, heading, vehicles, race, true);
+    this.last = { position, heading, vehicles, race };
+    this.renderMini(position, heading, vehicles, race);
+    if (fullMap) this.renderFull(position, heading, vehicles, race);
   }
-  private blips: readonly Blip[] = [];
-  private render(
-    ctx: CanvasRenderingContext2D,
-    position: Position2D,
-    heading: number,
-    vehicles: Vehicle[],
-    race: Race,
-    full: boolean,
-  ) {
-    const { width, height } = ctx.canvas;
-    const scale = full
-      ? Math.min(
-          (width - 80) / (WORLD.maxX - WORLD.minX),
-          (height - 70) / (WORLD.maxZ - WORLD.minZ),
-        )
-      : 0.91;
+  private redraw() {
+    const last = this.last;
+    if (last && this.fullCanvas.clientWidth)
+      this.renderFull(last.position, last.heading, last.vehicles, last.race);
+  }
+  /** Match the canvas to its on-screen size for crisp lines; false while hidden. */
+  private fit(canvas: HTMLCanvasElement) {
+    const width = canvas.clientWidth,
+      height = canvas.clientHeight;
+    if (!width || !height) return null;
+    const ratio = Math.min(2, window.devicePixelRatio || 1);
+    const w = Math.round(width * ratio),
+      h = Math.round(height * ratio);
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    }
+    const ctx = canvas.getContext('2d')!;
+    ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+    return { ctx, width, height };
+  }
+  // ----- the corner minimap -----------------------------------------------------------
+
+  private renderMini(position: Position2D, heading: number, vehicles: Vehicle[], race: Race) {
+    const fitted = this.fit(this.miniCanvas);
+    if (!fitted) return;
+    const { ctx, width, height } = fitted;
+    const speed = vehicles.find((v) => v.controlled)?.speed ?? 0;
+    const zoom = MINI_ZOOM * (1 - Math.min(0.4, Math.abs(speed) / 90));
+    const cx = width / 2,
+      cy = height * 0.62;
+    // Turn the world so the player's heading points up the screen.
+    const cos = Math.cos(heading),
+      sin = Math.sin(heading);
+    const toScreen = (x: number, z: number) => {
+      const dx = (x - position.x) * zoom,
+        dz = (z - position.z) * zoom;
+      return { x: cx + dx * cos - dz * sin, y: cy + dx * sin + dz * cos };
+    };
     ctx.fillStyle = '#152f3b';
     ctx.fillRect(0, 0, width, height);
     ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(heading);
+    ctx.scale(zoom, zoom);
+    ctx.translate(-position.x, -position.z);
+    this.drawWorld(ctx, zoom, race, false);
+    this.drawRoute(ctx, zoom);
+    for (const vehicle of vehicles) {
+      if (Math.abs(vehicle.position.x - position.x) > 400) continue;
+      if (Math.abs(vehicle.position.z - position.z) > 400) continue;
+      ctx.fillStyle = vehicle.controlled ? '#c1ee80' : vehicle.netId ? '#f0e6ff' : '#d8c5a0';
+      ctx.save();
+      ctx.translate(vehicle.position.x, vehicle.position.z);
+      ctx.rotate(-vehicle.angle);
+      ctx.fillRect(-1.8, -3, 3.6, 6);
+      ctx.restore();
+    }
+    ctx.restore();
+    // Icons stay upright and the same size whatever the zoom or turn.
+    const inset = 11;
+    const pin = (blip: Blip, r: number) => {
+      let { x, y } = toScreen(blip.x, blip.z);
+      const outside = x < inset || y < inset || x > width - inset || y > height - inset;
+      if (outside) {
+        if (!blip.edge) {
+          if (x < -r || y < -r || x > width + r || y > height + r) return;
+        } else {
+          // Slide toward the player until it is on the edge.
+          const dx = x - cx,
+            dy = y - cy;
+          const t = Math.min(
+            dx ? Math.abs((dx > 0 ? width - inset - cx : inset - cx) / dx) : Infinity,
+            dy ? Math.abs((dy > 0 ? height - inset - cy : inset - cy) / dy) : Infinity,
+          );
+          x = cx + dx * t;
+          y = cy + dy * t;
+        }
+      }
+      this.icon(ctx, x, y, blip, r, heading);
+    };
+    for (const blip of this.staticIcons) pin(blip, 7);
+    for (const blip of this.blips) pin(blip, blip.ring ? 8 : 7);
+    if (this.waypoint) pin(this.waypointBlip(), 8);
+    // North, on the edge.
+    const north = { x: cx + sin * 1000, y: cy - cos * 1000 };
+    const t = Math.min(
+      Math.abs((north.x > cx ? width - 12 - cx : 12 - cx) / (north.x - cx || 1e-6)),
+      Math.abs((north.y > cy ? height - 12 - cy : 12 - cy) / (north.y - cy || 1e-6)),
+    );
+    const nx = cx + (north.x - cx) * t,
+      ny = cy + (north.y - cy) * t;
+    ctx.fillStyle = '#0e2029';
+    ctx.beginPath();
+    ctx.arc(nx, ny, 8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#ff8b7a';
+    ctx.font = 'bold 10px Arial';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('N', nx, ny + 0.5);
+    this.arrow(ctx, cx, cy, 0, 9);
+  }
+  // ----- the big map ------------------------------------------------------------------
+
+  private renderFull(position: Position2D, heading: number, vehicles: Vehicle[], race: Race) {
+    const fitted = this.fit(this.fullCanvas);
+    if (!fitted) return;
+    const { ctx, width, height } = fitted;
+    const { zoom } = this.view;
+    const toScreen = (x: number, z: number) => ({
+      x: width / 2 + (x - this.view.x) * zoom,
+      y: height / 2 + (z - this.view.z) * zoom,
+    });
+    ctx.fillStyle = '#112b35';
+    ctx.fillRect(0, 0, width, height);
+    ctx.save();
     ctx.translate(width / 2, height / 2);
-    ctx.scale(scale, scale);
-    ctx.translate(full ? -(WORLD.maxX + WORLD.minX) / 2 : -position.x, full ? 0 : -position.z);
+    ctx.scale(zoom, zoom);
+    ctx.translate(-this.view.x, -this.view.z);
+    this.drawWorld(ctx, zoom, race, true);
+    this.drawRoute(ctx, zoom);
+    if (zoom > 1.2)
+      for (const vehicle of vehicles) {
+        ctx.fillStyle = vehicle.controlled ? '#c1ee80' : vehicle.netId ? '#f0e6ff' : '#d8c5a0';
+        ctx.save();
+        ctx.translate(vehicle.position.x, vehicle.position.z);
+        ctx.rotate(-vehicle.angle);
+        ctx.fillRect(-1.8, -3, 3.6, 6);
+        ctx.restore();
+      }
+    ctx.restore();
+    // Area names.
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = '600 12px Arial';
+    ctx.fillStyle = '#a9c6c2';
+    for (const area of AREAS) {
+      const p = toScreen(area.x, area.z);
+      ctx.fillText(area.name, p.x, p.y);
+    }
+    const ocean = toScreen(-700, 0);
+    ctx.save();
+    ctx.translate(ocean.x, ocean.y);
+    ctx.rotate(-Math.PI / 2);
+    ctx.fillStyle = '#719da9';
+    ctx.fillText('P A C I F I C   O C E A N', 0, 0);
+    ctx.restore();
+    this.icons = [];
+    const r = zoom < 0.2 ? 10 : 13;
+    const draw = (blip: Blip, size: number) => {
+      const p = toScreen(blip.x, blip.z);
+      if (p.x < -20 || p.y < -20 || p.x > width + 20 || p.y > height + 20) return;
+      this.icon(ctx, p.x, p.y, blip, size, 0);
+      if (blip.title)
+        this.icons.push({
+          x: p.x,
+          y: p.y,
+          r: blip.dot ? 6 : size,
+          title: blip.title,
+          detail: blip.detail ?? '',
+        });
+    };
+    for (const blip of this.staticIcons) draw(blip, r);
+    for (const blip of this.blips) draw(blip, blip.ring ? r + 2 : r);
+    if (this.waypoint) draw(this.waypointBlip(), r + 2);
+    const me = toScreen(position.x, position.z);
+    this.arrow(ctx, me.x, me.y, -heading, 13);
+    this.icons.push({ x: me.x, y: me.y, r: 13, title: 'You', detail: 'Where you are now.' });
+  }
+  private waypointBlip(): Blip {
+    return {
+      ...this.waypoint!,
+      color: '#e07dff',
+      label: '⚑',
+      edge: true,
+      title: 'Your marker',
+      detail: 'Follow the purple line. Right-click it again to remove it.',
+    };
+  }
+  /** Terrain, roads, blocks and buildings, in world coordinates. */
+  private drawWorld(ctx: CanvasRenderingContext2D, zoom: number, race: Race, full: boolean) {
+    ctx.imageSmoothingEnabled = true;
     ctx.drawImage(
       this.terrain,
       WORLD.minX,
@@ -70,11 +396,13 @@ export class Minimap {
       WORLD.maxX - WORLD.minX,
       WORLD.maxZ - WORLD.minZ,
     );
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
     for (const road of this.city.countryRoads) {
       ctx.beginPath();
       road.forEach((p, i) => (i ? ctx.lineTo(p.x, p.z) : ctx.moveTo(p.x, p.z)));
       ctx.strokeStyle = '#cfbf94';
-      ctx.lineWidth = full ? 10 : 12;
+      ctx.lineWidth = Math.max(8, 4 / zoom);
       ctx.stroke();
     }
     ctx.fillStyle = '#29404a';
@@ -97,19 +425,26 @@ export class Minimap {
       );
     }
     ctx.strokeStyle = '#779094';
-    ctx.lineWidth = 1.2;
+    ctx.lineWidth = Math.max(1.2, 2 / zoom);
+    ctx.beginPath();
     for (const road of ROADS) {
-      ctx.beginPath();
       ctx.moveTo(-620, road);
       ctx.lineTo(620, road);
       ctx.moveTo(road, -620);
       ctx.lineTo(road, 620);
+    }
+    ctx.stroke();
+    for (const village of VILLAGES) {
+      ctx.strokeStyle = '#d4a6db';
+      ctx.lineWidth = 1.5 / zoom;
+      ctx.beginPath();
+      ctx.arc(village.x, village.z, 135, 0, Math.PI * 2);
       ctx.stroke();
     }
     if (race.active || full) {
       ctx.strokeStyle = race.active ? '#93e7d8' : '#93e7d850';
-      ctx.lineWidth = full ? 3.3 : 2.7;
-      ctx.setLineDash(race.active ? [] : [7, 6]);
+      ctx.lineWidth = 2.5 / zoom;
+      ctx.setLineDash(race.active ? [] : [7 / zoom, 6 / zoom]);
       ctx.beginPath();
       const checkpoints = RACE.checkpoints;
       ctx.moveTo(checkpoints[0].x, checkpoints[0].z);
@@ -121,140 +456,98 @@ export class Minimap {
       }
       ctx.stroke();
       ctx.setLineDash([]);
-      checkpoints.forEach((p, index) => {
-        const current = race.active && index === race.checkpoint;
-        ctx.fillStyle = current ? '#bdff9e' : '#81bfb8';
-        ctx.beginPath();
-        ctx.arc(p.x, p.z, current ? 9 : 5, 0, Math.PI * 2);
-        ctx.fill();
-        if (full) {
-          ctx.fillStyle = '#e5eeea';
-          ctx.font = '15px Arial';
-          ctx.fillText(String(index + 1), p.x + 11, p.z - 9);
-        }
-      });
+      if (race.active)
+        checkpoints.forEach((p, index) => {
+          const current = index === race.checkpoint;
+          ctx.fillStyle = current ? '#bdff9e' : '#81bfb8';
+          ctx.beginPath();
+          ctx.arc(p.x, p.z, (current ? 7 : 4) / zoom, 0, Math.PI * 2);
+          ctx.fill();
+        });
     }
-    if (!full)
-      for (const vehicle of vehicles) {
-        ctx.fillStyle = vehicle.controlled ? '#c1ee80' : '#d8c5a0';
-        ctx.save();
-        ctx.translate(vehicle.position.x, vehicle.position.z);
-        ctx.rotate(vehicle.angle);
-        ctx.fillRect(-1.8, -3, 3.6, 6);
-        ctx.restore();
-      }
-    if (full) {
-      ctx.fillStyle = '#a9c6c2';
-      ctx.font = `${10 / scale}px Arial`;
-      ctx.textAlign = 'center';
-      ctx.fillText('BAY CITY', -100, -370);
-      ctx.fillText('GOLDEN MEADOWS', 300, 1100);
-      ctx.fillText('NORTHRIDGE', 1300, -1900);
-      ctx.fillText('SUNDUST DESERT', 1800, 1700);
-      for (const village of VILLAGES) {
-        ctx.fillStyle = '#e5b9a3';
-        ctx.fillText(village.name + ' · CREATURE HUNT', village.x, village.z - 190);
-        ctx.strokeStyle = '#d4a6db';
-        ctx.lineWidth = 1.2 / scale;
-        ctx.beginPath();
-        ctx.arc(village.x, village.z, 135, 0, Math.PI * 2);
-        ctx.stroke();
-      }
-      ctx.save();
-      ctx.translate(-690, 0);
-      ctx.rotate(-Math.PI / 2);
-      ctx.fillStyle = '#719da9';
-      ctx.font = `${10 / scale}px Arial`;
-      ctx.fillText('P A C I F I C   O C E A N', 0, 0);
-      ctx.restore();
-    }
-    for (const landmark of this.city.landmarks) {
-      ctx.save();
-      ctx.translate(landmark.entrance.x, landmark.entrance.z);
-      ctx.scale(1 / scale, 1 / scale);
-      const style = {
-        hospital: ['#ff9394', 'H'],
-        bank: ['#efce83', '$'],
-        school: ['#96d7fa', 'S'],
-        police: ['#8fb3ff', 'P'],
-      }[landmark.kind];
-      ctx.fillStyle = style[0];
-      ctx.fillRect(-6, -6, 12, 12);
-      ctx.fillStyle = '#152b32';
-      ctx.font = 'bold 10px Arial';
-      ctx.textAlign = 'center';
-      ctx.fillText(style[1], 0, 4);
-      ctx.restore();
-    }
-    for (const venue of this.city.venues) {
-      ctx.save();
-      ctx.translate(venue.door.x, venue.door.z);
-      ctx.scale(1 / scale, 1 / scale);
-      const [color, letter] =
-        venue.kind === 'bank'
-          ? ['#efce83', '$']
-          : venue.kind === 'store'
-            ? ['#89e9df', '◆']
-            : ['#c1ee80', '⌂'];
-      ctx.fillStyle = color;
-      ctx.beginPath();
-      ctx.arc(0, 0, 7, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = '#152b32';
-      ctx.font = 'bold 10px Arial';
-      ctx.textAlign = 'center';
-      ctx.fillText(letter, 0, 4);
-      ctx.restore();
-    }
-    for (const blip of this.blips) {
-      ctx.save();
-      // Off-screen blips cling to the minimap's edge so they still point the way.
-      let { x, z } = blip;
-      if (!full) {
-        const limitX = (width / 2 - 10) / scale,
-          limitZ = (height / 2 - 10) / scale;
-        x = Math.max(position.x - limitX, Math.min(position.x + limitX, x));
-        z = Math.max(position.z - limitZ, Math.min(position.z + limitZ, z));
-      }
-      ctx.translate(x, z);
-      ctx.scale(1 / scale, 1 / scale);
+  }
+  /** The way to the marker (or the mission), as a bright line over the roads. */
+  private drawRoute(ctx: CanvasRenderingContext2D, zoom: number) {
+    const route = this.route;
+    if (!route || route.length < 2) return;
+    ctx.beginPath();
+    route.forEach((p, i) => (i ? ctx.lineTo(p.x, p.z) : ctx.moveTo(p.x, p.z)));
+    ctx.strokeStyle = '#0b1a20';
+    ctx.lineWidth = 7 / zoom;
+    ctx.stroke();
+    ctx.strokeStyle = this.routeColor;
+    ctx.lineWidth = 4 / zoom;
+    ctx.stroke();
+  }
+  /** A round icon with a glyph; dots for police and gangs; arrows for players. */
+  private icon(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    blip: Blip,
+    r: number,
+    mapTurn: number,
+  ) {
+    if (blip.dot) {
       ctx.fillStyle = blip.color;
       ctx.strokeStyle = '#0e2029';
-      ctx.lineWidth = 2;
+      ctx.lineWidth = 1.5;
       ctx.beginPath();
-      ctx.arc(0, 0, blip.ring ? 8 : 5.5, 0, Math.PI * 2);
-      if (blip.ring) {
-        ctx.strokeStyle = blip.color;
-        ctx.lineWidth = 3;
-        ctx.stroke();
-      } else {
-        ctx.fill();
-        ctx.stroke();
-      }
+      ctx.arc(x, y, Math.max(3.5, r * 0.4), 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      return;
+    }
+    if (blip.heading !== undefined) {
+      this.arrow(ctx, x, y, mapTurn - blip.heading, r * 0.85, blip.color);
       if (blip.label) {
-        ctx.fillStyle = blip.ring ? blip.color : '#152b32';
-        ctx.font = 'bold 9px Arial';
+        ctx.fillStyle = '#e8f3ef';
+        ctx.font = `bold ${Math.round(r * 0.85)}px Arial`;
         ctx.textAlign = 'center';
-        ctx.fillText(blip.label, 0, blip.ring ? -12 : 3.5);
+        ctx.textBaseline = 'bottom';
+        ctx.fillText(blip.label, x, y - r);
       }
-      ctx.restore();
+      return;
     }
-    if (full) {
-      for (const car of vehicles.filter((v) => v.parked && v.kind !== 'sports')) {
-        ctx.fillStyle = '#f5e2bc';
-        ctx.font = `${9 / scale}px Arial`;
-        ctx.textAlign = 'center';
-        ctx.fillText('V', car.position.x - 45, car.position.z);
-      }
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    if (blip.ring) {
+      ctx.fillStyle = '#0e2029b0';
+      ctx.fill();
+      ctx.strokeStyle = blip.color;
+      ctx.lineWidth = 3;
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = blip.color;
+      ctx.fill();
+      ctx.strokeStyle = '#0e2029';
+      ctx.stroke();
     }
-    ctx.translate(position.x, position.z);
-    ctx.rotate(-heading);
-    ctx.shadowColor = '#baff82';
-    ctx.shadowBlur = 12;
-    ctx.fillStyle = '#c1ee80';
+    if (blip.label) {
+      ctx.fillStyle = blip.ring ? blip.color : '#13262d';
+      ctx.font = `bold ${Math.round(r * 1.05)}px Arial`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(blip.label, x, y + 1);
+    }
+  }
+  private arrow(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    rotation: number,
+    size: number,
+    color = '#c1ee80',
+  ) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(rotation);
+    ctx.shadowColor = color;
+    ctx.shadowBlur = 10;
+    ctx.fillStyle = color;
     ctx.strokeStyle = '#20382e';
     ctx.lineWidth = 2;
-    const size = full ? 10 / scale : 9;
     ctx.beginPath();
     ctx.moveTo(0, -size);
     ctx.lineTo(size * 0.68, size * 0.65);
@@ -265,4 +558,145 @@ export class Minimap {
     ctx.stroke();
     ctx.restore();
   }
+  // ----- big map controls -------------------------------------------------------------
+
+  private fitZoom() {
+    const width = this.fullCanvas.clientWidth || 800,
+      height = this.fullCanvas.clientHeight || 600;
+    return Math.min(width / (WORLD.maxX - WORLD.minX), height / (WORLD.maxZ - WORLD.minZ));
+  }
+  private clampView() {
+    const min = this.fitZoom() * 0.9;
+    this.view.zoom = Math.min(MAX_ZOOM, Math.max(min, this.view.zoom));
+    this.view.x = Math.min(WORLD.maxX, Math.max(WORLD.minX, this.view.x));
+    this.view.z = Math.min(WORLD.maxZ, Math.max(WORLD.minZ, this.view.z));
+  }
+  /** Screen point in the big map to world coordinates. */
+  private toWorld(event: MouseEvent) {
+    const rect = this.fullCanvas.getBoundingClientRect();
+    return {
+      x: this.view.x + (event.clientX - rect.left - rect.width / 2) / this.view.zoom,
+      z: this.view.z + (event.clientY - rect.top - rect.height / 2) / this.view.zoom,
+    };
+  }
+  zoomBy(factor: number) {
+    this.view.zoom *= factor;
+    this.clampView();
+    this.redraw();
+  }
+  centerOn(position: Position2D) {
+    this.view.x = position.x;
+    this.view.z = position.z;
+    this.clampView();
+    this.redraw();
+  }
+  private wireBigMap() {
+    const canvas = this.fullCanvas;
+    canvas.addEventListener(
+      'wheel',
+      (event) => {
+        event.preventDefault();
+        const before = this.toWorld(event);
+        this.view.zoom *= Math.exp(-event.deltaY * 0.0015);
+        this.clampView();
+        // Keep the point under the pointer still while zooming.
+        const after = this.toWorld(event);
+        this.view.x += before.x - after.x;
+        this.view.z += before.z - after.z;
+        this.clampView();
+        this.redraw();
+      },
+      { passive: false },
+    );
+    canvas.addEventListener('pointerdown', (event) => {
+      if (event.button !== 0) return;
+      this.drag = { x: event.clientX, y: event.clientY, moved: false };
+      canvas.setPointerCapture(event.pointerId);
+    });
+    canvas.addEventListener('pointermove', (event) => {
+      if (this.drag) {
+        const dx = event.clientX - this.drag.x,
+          dy = event.clientY - this.drag.y;
+        if (Math.abs(dx) + Math.abs(dy) > 2) this.drag.moved = true;
+        this.drag.x = event.clientX;
+        this.drag.y = event.clientY;
+        this.view.x -= dx / this.view.zoom;
+        this.view.z -= dy / this.view.zoom;
+        this.clampView();
+        this.redraw();
+        this.hideTooltip();
+        return;
+      }
+      this.hover(event);
+    });
+    const end = (event: PointerEvent) => {
+      if (!this.drag) return;
+      this.drag = null;
+      if (canvas.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId);
+    };
+    canvas.addEventListener('pointerup', end);
+    canvas.addEventListener('pointercancel', end);
+    canvas.addEventListener('pointerleave', () => this.hideTooltip());
+    canvas.addEventListener('contextmenu', (event) => {
+      event.preventDefault();
+      const rect = canvas.getBoundingClientRect();
+      const x = event.clientX - rect.left,
+        y = event.clientY - rect.top;
+      const marker = this.waypoint;
+      if (marker) {
+        const mx = rect.width / 2 + (marker.x - this.view.x) * this.view.zoom,
+          my = rect.height / 2 + (marker.z - this.view.z) * this.view.zoom;
+        if (Math.hypot(mx - x, my - y) < 18) {
+          this.setWaypoint(null);
+          return;
+        }
+      }
+      const point = this.toWorld(event);
+      if (
+        point.x < WORLD.minX ||
+        point.x > WORLD.maxX ||
+        point.z < WORLD.minZ ||
+        point.z > WORLD.maxZ
+      )
+        return;
+      this.setWaypoint(point);
+    });
+  }
+  private hover(event: MouseEvent) {
+    const rect = this.fullCanvas.getBoundingClientRect();
+    const x = event.clientX - rect.left,
+      y = event.clientY - rect.top;
+    let found: Icon | null = null;
+    for (let i = this.icons.length - 1; i >= 0; i--) {
+      const icon = this.icons[i];
+      if (Math.hypot(icon.x - x, icon.y - y) <= icon.r + 3) {
+        found = icon;
+        break;
+      }
+    }
+    if (!found) return this.hideTooltip();
+    this.tooltip.replaceChildren();
+    const title = document.createElement('b');
+    title.textContent = found.title;
+    this.tooltip.append(title);
+    if (found.detail) {
+      const detail = document.createElement('span');
+      detail.textContent = found.detail;
+      this.tooltip.append(detail);
+    }
+    const parent = this.tooltip.offsetParent?.getBoundingClientRect() ?? rect;
+    this.tooltip.style.left = `${event.clientX - parent.left + 16}px`;
+    this.tooltip.style.top = `${event.clientY - parent.top + 12}px`;
+    this.tooltip.classList.remove('hidden');
+  }
+  private hideTooltip() {
+    this.tooltip.classList.add('hidden');
+  }
 }
+
+const titleCase = (text: string) =>
+  text
+    .toLowerCase()
+    .split(' ')
+    .map((word) => (word ? word[0].toUpperCase() + word.slice(1) : word))
+    .join(' ');
