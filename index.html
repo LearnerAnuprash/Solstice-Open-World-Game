@@ -228,7 +228,9 @@
         <p>Follow the turquoise checkpoints.</p>
       </div>
       <div class="minimap-wrap">
-        <div class="map-heading"><span id="district">OCEAN DRIVE</span><span>N ↑</span></div>
+        <div class="map-heading">
+          <span id="district">OCEAN DRIVE</span><span id="compass">N · 000°</span>
+        </div>
         <canvas id="minimap" width="380" height="290" aria-label="Minimap"></canvas>
         <div class="map-footer">
           <span class="live-dot"></span><span id="mode-label">FREE ROAM</span
@@ -295,16 +297,17 @@
           />
         </form>
         <div class="chat-hint">
-          <kbd>Enter</kbd> CHAT <kbd>P</kbd> PLAYERS <kbd>J</kbd> CO-OP JOBS <kbd>V</kbd> TALK
+          <kbd>Enter</kbd> CHAT <kbd>P</kbd> PLAYERS <kbd>J</kbd> CREW MISSIONS <kbd>V</kbd> TALK
           <kbd>G</kbd> EMOTE
         </div>
       </div>
       <div id="voice-indicator" class="voice-indicator hidden" role="status"></div>
       <div id="coop" class="coop hidden" role="status">
-        <span class="eyebrow">CO-OP · <b id="coop-title"></b></span>
+        <span class="eyebrow">CREW MISSION · <b id="coop-title"></b></span>
         <p id="coop-objective"></p>
         <div><strong id="coop-progress"></strong><strong id="coop-timer"></strong></div>
-        <ol id="coop-standings"></ol>
+        <div class="coop-meter"><span id="coop-bar"></span></div>
+        <ol id="coop-phases"></ol>
       </div>
       <div id="checkpoint-label" class="checkpoint-label hidden">
         <span>⌖</span><strong id="checkpoint-distance">250 m</strong><small>CHECKPOINT</small>
@@ -357,9 +360,10 @@
           <div class="setting">
             <label for="voice-chat-mode">Voice chat</label
             ><select id="voice-chat-mode">
-              <option value="off">Off</option>
+              <option value="listen">Listen only · hear players nearby</option>
               <option value="push">Push to talk · hold V</option>
               <option value="open">Open microphone</option>
+              <option value="off">Off</option>
             </select>
           </div>
           <div class="setting">
@@ -387,8 +391,9 @@
           ><span><kbd>Y / N</kbd> Accept / decline a job</span
           ><span><kbd>E</kbd> Buy · drill (hold) · sleep</span
           ><span><kbd>ESC</kbd> Release / pause</span><span><kbd>Enter</kbd> Chat</span
-          ><span><kbd>P</kbd> Players · crew</span><span><kbd>J</kbd> Co-op jobs</span
-          ><span><kbd>V</kbd> Push to talk</span><span><kbd>G</kbd> Emote</span>
+          ><span><kbd>P</kbd> Players · crew</span><span><kbd>J</kbd> Crew missions</span
+          ><span><kbd>V</kbd> Hold to talk</span><span><kbd>Q</kbd> Ride along</span
+          ><span><kbd>G</kbd> Emote</span>
         </div>
         <div class="save-status" id="save-status">Progress saves automatically on this device.</div>
       </div>
@@ -406,15 +411,23 @@
             <div class="eyebrow">MAKE YOUR OWN WAY</div>
             <h2 id="map-title">Bay City & Beyond.</h2>
           </div>
-          <button id="close-map" class="text-button">CLOSE <kbd>Tab</kbd></button>
+          <div class="map-tools">
+            <button id="map-zoom-in" title="Zoom in">+</button
+            ><button id="map-zoom-out" title="Zoom out">−</button
+            ><button id="map-center" title="Center on you">CENTER ON ME</button
+            ><button id="map-clear" class="hidden" title="Remove your marker">CLEAR MARKER</button
+            ><button id="close-map" class="text-button">CLOSE <kbd>Tab</kbd></button>
+          </div>
         </div>
-        <canvas id="city-map" width="1000" height="850" aria-label="Full city map"></canvas>
-        <div class="map-legend">
-          <span><i class="legend-player"></i>YOU</span
-          ><span><i class="legend-race"></i>RACE ROUTE</span
-          ><span>H HOSPITAL · $ BANK · S SCHOOL · P POLICE · ◆ STORE · ⌂ SAFEHOUSE · ! JOB</span
-          ><span>13.6 KM² TO EXPLORE</span>
+        <div class="map-body">
+          <canvas id="city-map" width="1000" height="850" aria-label="Full city map"></canvas>
+          <div id="map-tooltip" class="map-tooltip hidden" role="tooltip"></div>
+          <ul id="map-legend" class="map-legend" aria-label="Map key"></ul>
         </div>
+        <p class="map-hint">
+          Scroll to zoom · drag to move · rest on an icon to see what it is ·
+          <b>right-click to set a marker</b>, right-click it again to remove it
+        </p>
       </div>
     </section>
     <section
@@ -441,13 +454,13 @@
       aria-labelledby="jobs-title"
     >
       <div class="panel social-panel">
-        <div class="eyebrow">CO-OP JOBS</div>
+        <div class="eyebrow">CREW MISSIONS</div>
         <h2 id="jobs-title">Better together.</h2>
         <p id="jobs-note">
-          Invite players into your crew from the player list (P), then start a job.
+          Invite players into your crew from the player list (P), then meet at a ★ marker.
         </p>
         <ul id="job-list" class="job-list"></ul>
-        <button id="quit-job" class="text-button hidden">CALL OFF THE CURRENT JOB</button>
+        <button id="quit-job" class="text-button hidden">CALL OFF THE MISSION</button>
         <button id="close-jobs" class="text-button">CLOSE <kbd>J</kbd></button>
       </div>
     </section>

@@ -78,6 +78,7 @@ import { Pedestrians } from '../src/entities/Pedestrians.js';
 import { City } from '../src/world/City.js';
 import { Combat } from '../src/game/Combat.js';
 import { Character } from '../src/entities/Character.js';
+import { RoadGraph } from '../src/world/RoadGraph.js';
 
 test('health has damage immunity, fatal impacts and full recovery; stamina exhausts and regenerates', () => {
   const vitals = new Vitals();
@@ -190,7 +191,7 @@ test('swept vehicle impacts injure slowly and kill at speed without frame-by-fra
   car.position.z = -9;
   crowd.hitVehicles([car]);
   expect(crowd.walkers[0].health).toBe(0);
-  crowd.update(1 / 60, { x: 100, z: 100 }, 0);
+  crowd.update(1 / 60, { x: 100, z: 100 }, 0, 0);
   const matrix = new THREE.Matrix4();
   crowd.body.getMatrixAt(0, matrix);
   expect(new THREE.Vector3().setFromMatrixPosition(matrix).y).toBeLessThan(1);
@@ -368,6 +369,27 @@ test('the generated region has finite geometry, clear hospital entrances and con
           blocked.push(`${Math.round(road[i].x)},${Math.round(road[i].z)}`);
       }
     expect(blocked, 'country roads must not run through buildings, trees or rocks').toEqual([]);
+    // Map routes follow the roads, from downtown out to both villages.
+    const roads = new RoadGraph(city.countryRoads);
+    const onRoad = (p: { x: number; z: number }) =>
+      roads.snap(p).distance < 2 ||
+      (Math.abs(p.x) <= 620 && Math.abs(p.z) <= 620 && city.blocks.length > 0);
+    for (const goal of [
+      { x: 1050, z: -900 },
+      { x: 1700, z: 1000 },
+      { x: 680, z: 1250 },
+    ]) {
+      const from = { x: -210, z: -150 };
+      const route = roads.route(from, goal);
+      expect(route.length, `route to ${goal.x},${goal.z}`).toBeGreaterThan(4);
+      let length = 0;
+      for (let i = 1; i < route.length; i++)
+        length += Math.hypot(route[i].x - route[i - 1].x, route[i].z - route[i - 1].z);
+      const straight = Math.hypot(goal.x - from.x, goal.z - from.z);
+      expect(length).toBeGreaterThan(straight * 0.99);
+      expect(length, 'no wild detours').toBeLessThan(straight * 1.9);
+      for (const point of route.slice(1, -1)) expect(onRoad(point)).toBe(true);
+    }
     for (const object of scene.children)
       if (object instanceof THREE.Mesh && !(object instanceof THREE.InstancedMesh)) {
         object.geometry.computeBoundingBox();
@@ -392,4 +414,44 @@ test('a close shotgun volley applies all pellets before the pedestrian falls', (
   expect(combat.fire(character, camera, crowd, city)).toBe(1);
   expect(crowd.walkers[0].health).toBe(0);
   expect(combat.lastHit).toBe('DOWN');
+});
+
+test('every player sees the same pedestrians: a shared clock places them, hits are shared, and they drift back', () => {
+  const a = crowdFixture().crowd,
+    b = crowdFixture().crowd;
+  const far = { x: 5000, z: 5000 };
+  for (const crowd of [a, b]) crowd.update(1 / 60, far, 0, 123.4);
+  expect(b.walkers[0].x).toBeCloseTo(a.walkers[0].x, 5);
+  expect(b.walkers[0].z).toBeCloseTo(a.walkers[0].z, 5);
+  // What happens on one screen reaches the other through events.
+  const sent: unknown[] = [];
+  a.onEvent = (event) => sent.push(event);
+  a.hit(0, 40, 1, 0);
+  expect(sent).toEqual([{ kind: 'hit', i: 0, damage: 40, dx: 1, dz: 0 }]);
+  b.apply(sent[0] as never);
+  expect(b.walkers[0].health).toBe(a.walkers[0].health);
+  // A scare sends people running ahead of the clock; calm again, they rejoin it.
+  const c = crowdFixture().crowd;
+  c.update(1 / 60, far, 0, 50);
+  c.scare(c.walkers[0], 10, 3);
+  for (let t = 0; t < 4; t += 1 / 30) c.update(1 / 30, far, 0, 50 + t);
+  const reference = crowdFixture().crowd;
+  reference.update(1 / 60, far, 0, 54);
+  expect(Math.abs(c.walkers[0].progress - reference.walkers[0].progress)).toBeGreaterThan(1);
+  for (let t = 4; t < 120; t += 1 / 30) c.update(1 / 30, far, 0, 50 + t);
+  reference.update(1 / 60, far, 0, 170);
+  expect(c.walkers[0].progress).toBeCloseTo(reference.walkers[0].progress, 1);
+});
+
+test('a car placed from network updates turns with its driver instead of sliding sideways', () => {
+  const scene = new THREE.Scene();
+  const car = new Vehicle(scene, 0, 0xffffff, { x: 0, z: 0 }, 0, 'sedan');
+  car.angle = 1.2;
+  car.orient(() => 0);
+  expect(car.mesh.rotation.y).toBeCloseTo(1.2, 5);
+  expect(car.mesh.rotation.x).toBeCloseTo(0, 5);
+  // Uphill ahead: the nose lifts.
+  car.angle = 0;
+  car.orient((_x, z) => -z * 0.2);
+  expect(car.mesh.rotation.x).toBeGreaterThan(0.1);
 });

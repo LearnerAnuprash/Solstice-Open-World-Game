@@ -140,6 +140,10 @@ export class Vehicle {
   airborne = false;
   /** Downward speed of a landing during the last update, in m/s; 0 when none. */
   landingImpact = 0;
+  /** The shared car's id once it is online: everyone in the world sees it. */
+  netId: string | null = null;
+  /** Online: the car someone else is driving, moved by their updates, not by physics here. */
+  remote = false;
   /** Paint color, exposed for network snapshots of the player's ride. */
   get color() {
     return this.paintColor;
@@ -306,10 +310,13 @@ export class Vehicle {
         if (object instanceof THREE.Mesh && object.material === glass) object.visible = !on;
       });
   }
-  /** World position of the driver's eyes, following the body's pitch and roll. */
-  eye(target: THREE.Vector3) {
+  /** World position of the driver's eyes (or the front passenger's), following the body. */
+  eye(target: THREE.Vector3, passenger = false) {
     this.body.updateWorldMatrix(true, false);
-    return target.copy(EYES[this.cabin]).add(this.eyeOffset).applyMatrix4(this.body.matrixWorld);
+    target.copy(EYES[this.cabin]).add(this.eyeOffset);
+    if (passenger && this.kind !== 'motorcycle') target.x = -target.x;
+    else if (passenger) target.z += 0.55;
+    return target.applyMatrix4(this.body.matrixWorld);
   }
   updateCockpit(dt: number) {
     this.cockpit?.update(dt, this.steering, this.speed, this.specs.speed, this.boosting);
@@ -497,6 +504,22 @@ export class Vehicle {
     const previous = this.position.y;
     this.alignToGround(ground);
     this.verticalSpeed = clamp((this.position.y - previous) / dt, -40, 25);
+  }
+  /**
+   * Turn the body to `angle` and tilt it to the slope under it, keeping its height: for
+   * cars placed from network updates. Without this a remote car keeps the heading it had
+   * when it first appeared, so it slides sideways as its driver turns.
+   */
+  orient(ground: (x: number, z: number) => number = terrainHeight) {
+    const f = forward(this.angle),
+      x = this.position.x,
+      z = this.position.z;
+    const slope = (ground(x + f.x * 2, z + f.z * 2) - ground(x - f.x * 2, z - f.z * 2)) / 4;
+    const roll =
+      (ground(x + Math.cos(this.angle), z - Math.sin(this.angle)) -
+        ground(x - Math.cos(this.angle), z + Math.sin(this.angle))) /
+      2;
+    this.mesh.rotation.set(Math.atan(slope), this.angle, Math.atan(roll), 'YXZ');
   }
   alignToGround(ground: (x: number, z: number) => number = terrainHeight) {
     this.position.y = ground(this.position.x, this.position.z) + 0.05;

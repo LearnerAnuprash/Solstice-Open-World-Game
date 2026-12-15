@@ -7,6 +7,16 @@ import { terrainHeight } from '../world/Terrain.js';
 import { impactDamage } from '../game/Vitals.js';
 import type { Vehicle } from './Vehicle.js';
 import type { Position2D } from '../core/types.js';
+import type { PedEvent } from '../../shared/protocol.js';
+
+/** One lap around a block's pavement, in meters. */
+const LAP = 424;
+const wrap = (v: number) => ((v % LAP) + LAP) % LAP;
+/** The shortest signed way round the lap, in (−LAP/2, LAP/2]. */
+const around = (v: number) => {
+  const w = wrap(v);
+  return w > LAP / 2 ? w - LAP : w;
+};
 
 interface Walker {
   x: number;
@@ -14,6 +24,12 @@ interface Walker {
   cx: number;
   cz: number;
   progress: number;
+  /** Where on the lap this person was when the clock read zero. */
+  base: number;
+  /** Meters ahead of (or behind) where the clock alone would put them. */
+  lag: number;
+  /** Seconds since last hurt; hurt people recover, and the dead are replaced. */
+  hurtTime: number;
   speed: number;
   angle: number;
   phase: number;
@@ -28,9 +44,18 @@ interface Walker {
   /** Seconds left running from gunfire. */
   fear: number;
 }
-/** Instanced crowds animate with a handful of draw calls, regardless of population. */
+/**
+ * Instanced crowds animate with a handful of draw calls, regardless of population. Each
+ * person walks a lap of their block on a clock: online, every player runs the same clock,
+ * so everyone sees the same people in the same places. Scares, hits and chats are shared
+ * through `onEvent`, and people drift back onto the clock once things calm down.
+ */
 export class Pedestrians {
   readonly walkers: Walker[] = [];
+  /** Something happened to the crowd here that other players should see too. */
+  onEvent: ((event: PedEvent) => void) | null = null;
+  private lastScare: { x: number; z: number; at: number } | null = null;
+  private readonly colors: THREE.Color[] = [];
   readonly body: THREE.InstancedMesh;
   readonly head: THREE.InstancedMesh;
   readonly hair: THREE.InstancedMesh;
@@ -83,35 +108,75 @@ export class Pedestrians {
         z: 0,
         cx: block.x,
         cz: block.z,
-        progress: rng() * 424,
+        progress: 0,
+        base: rng() * LAP,
+        lag: 0,
+        hurtTime: 0,
         speed: 1 + rng() * 0.8,
         angle: 0,
         phase: rng() * 7,
       });
       const color = new THREE.Color(colors[i % colors.length]);
+      this.colors.push(color);
       this.body.setColorAt(i, color);
       this.arms.setColorAt(i * 2, color);
       this.arms.setColorAt(i * 2 + 1, color);
       this.head.setColorAt(i, new THREE.Color([0xd9af8e, 0x986849, 0xbb8568, 0xe4c0a3][i % 4]));
     }
-    this.update(0, { x: -555, z: 215 }, 0);
+    this.update(0, { x: -555, z: 215 }, 0, 0);
   }
   useReference(assets: ReferenceAssets) {
     for (const mesh of [this.body, this.head, this.hair, this.legs, this.arms])
       mesh.visible = false;
     this.reference = new ReferenceCrowd(this.scene, assets);
   }
-  hit(index: number, damage: number, dx = 0, dz = 0) {
+  hit(index: number, damage: number, dx = 0, dz = 0, remote = false) {
     const walker = this.walkers[index];
     if (!walker || walker.health <= 0 || damage <= 0) return false;
     walker.health = Math.max(0, walker.health - damage);
     walker.injured = true;
+    walker.hurtTime = 0;
     walker.down = walker.health <= 0 ? 999 : damage >= 60 || walker.health < 40 ? 3 : 0;
     walker.knockX += dx;
     walker.knockZ += dz;
-    this.body.setColorAt(index, new THREE.Color(walker.health <= 0 ? 0x555763 : 0xb7786e));
-    if (this.body.instanceColor) this.body.instanceColor.needsUpdate = true;
+    this.tint(index);
+    if (!remote) this.onEvent?.({ kind: 'hit', i: index, damage, dx, dz });
     return true;
+  }
+  private tint(index: number) {
+    const walker = this.walkers[index];
+    this.body.setColorAt(
+      index,
+      walker.health <= 0
+        ? new THREE.Color(0x555763)
+        : walker.injured
+          ? new THREE.Color(0xb7786e)
+          : this.colors[index],
+    );
+    if (this.body.instanceColor) this.body.instanceColor.needsUpdate = true;
+  }
+  /** Someone joining sees who is already hurt or down. */
+  setHealth(index: number, health: number) {
+    const walker = this.walkers[index];
+    if (!walker) return;
+    walker.health = Math.max(0, Math.min(100, health));
+    walker.injured = walker.health < 100;
+    walker.down = walker.health <= 0 ? 999 : 0;
+    walker.hurtTime = 0;
+    this.tint(index);
+  }
+  /** Stop to talk (to the player, or to another player elsewhere). */
+  talk(index: number, time: number, remote = false) {
+    const walker = this.walkers[index];
+    if (!walker || walker.health <= 0) return;
+    walker.talking = Math.max(walker.talking, time);
+    if (!remote) this.onEvent?.({ kind: 'talk', i: index, time });
+  }
+  /** Apply what another player saw happen. */
+  apply(event: PedEvent) {
+    if (event.kind === 'hit') this.hit(event.i, event.damage, event.dx, event.dz, true);
+    else if (event.kind === 'talk') this.talk(event.i, event.time, true);
+    else this.scare({ x: event.x, z: event.z }, event.radius, event.time, true);
   }
   /** Knock down people in the path of moving cars; returns what the player's car did. */
   hitVehicles(vehicles: readonly Vehicle[], player: Vehicle | null = null) {
@@ -186,12 +251,29 @@ export class Pedestrians {
     mesh.setMatrixAt(index, this.transform.matrix);
   }
   /** Gunfire or a robbery nearby: people in range run. */
-  scare(center: Position2D, radius: number, time = 8) {
+  scare(center: Position2D, radius: number, time = 8, remote = false) {
+    let any = false;
     for (const walker of this.walkers)
       if (walker.health > 0 && distance2D(walker, center) < radius) {
         walker.fear = Math.max(walker.fear, time);
         walker.talking = 0;
+        any = true;
       }
+    // Every shot scares people; others only need to hear about it now and then.
+    const now = performance.now();
+    const last = this.lastScare;
+    const repeat =
+      last && now - last.at < 1500 && Math.hypot(last.x - center.x, last.z - center.z) < 12;
+    if (any && !remote && !repeat) {
+      this.lastScare = { x: center.x, z: center.z, at: now };
+      this.onEvent?.({
+        kind: 'scare',
+        x: Math.round(center.x * 10) / 10,
+        z: Math.round(center.z * 10) / 10,
+        radius,
+        time,
+      });
+    }
   }
   /** Nearest standing pedestrian within `radius`, by index. */
   nearest(center: Position2D, radius: number) {
@@ -208,12 +290,26 @@ export class Pedestrians {
     });
     return best;
   }
-  update(dt: number, player: Position2D, vehicleSpeed: number) {
+  /** `clock`: seconds on the shared world clock (the game's own time when playing solo). */
+  update(dt: number, player: Position2D, vehicleSpeed: number, clock: number) {
     this.walkers.forEach((walker, i) => {
       walker.hitCooldown = Math.max(0, walker.hitCooldown - dt);
       walker.fear = Math.max(0, walker.fear - dt);
+      // Recovery: the hurt heal after a minute, the dead are replaced after two.
+      if (walker.injured) {
+        walker.hurtTime += dt;
+        if (walker.hurtTime > (walker.health > 0 ? 60 : 120)) {
+          walker.health = 100;
+          walker.injured = false;
+          walker.down = 0;
+          walker.knockX = walker.knockZ = 0;
+          walker.lag = 0;
+          this.tint(i);
+        }
+      }
       if (walker.talking > 0 && walker.health > 0 && walker.down <= 0) {
-        // Stand and face the player while talking.
+        // Stand and face the player while talking; the clock runs on without them.
+        walker.lag -= walker.speed * dt;
         walker.talking = Math.max(0, walker.talking - dt);
         walker.angle = Math.atan2(-(player.x - walker.x), -(player.z - walker.z));
         if (!this.reference) {
@@ -224,6 +320,7 @@ export class Pedestrians {
       }
       const fallen = walker.down > 0 || walker.health <= 0;
       if (fallen) {
+        walker.lag -= walker.speed * dt;
         walker.down = Math.max(0, walker.down - dt);
         walker.x += walker.knockX * dt;
         walker.z += walker.knockZ * dt;
@@ -241,7 +338,7 @@ export class Pedestrians {
           const side = distances.indexOf(Math.min(...distances));
           const offsetX = Math.max(0, Math.min(106, walker.x - walker.cx + 53));
           const offsetZ = Math.max(0, Math.min(106, walker.z - walker.cz + 53));
-          walker.progress =
+          const progress =
             side === 0
               ? 424 - offsetZ
               : side === 1
@@ -249,12 +346,24 @@ export class Pedestrians {
                 : side === 2
                   ? offsetX
                   : 318 - offsetX;
+          walker.lag = around(progress - walker.base - walker.speed * clock);
         }
       }
-      const fleeing =
-        walker.fear > 0 || (distance2D(walker, player) < 10 && Math.abs(vehicleSpeed) > 5);
-      const speed = fallen ? 0 : walker.speed * (walker.injured ? 0.45 : fleeing ? 3 : 1);
-      walker.progress = (walker.progress + dt * speed) % 424;
+      // Dodging a car only steps aside; running from gunfire also gets them ahead.
+      const afraid = walker.fear > 0;
+      const dodging = afraid || (distance2D(walker, player) < 10 && Math.abs(vehicleSpeed) > 5);
+      const pace = fallen ? 0 : walker.injured ? 0.45 : afraid ? 3 : 1;
+      if (!fallen) {
+        walker.lag += walker.speed * (pace - 1) * dt;
+        // Calm again: drift back onto the shared clock at up to half walking pace.
+        if (!afraid && !walker.injured) {
+          const back = around(walker.lag);
+          const step = Math.min(Math.abs(back), walker.speed * 0.5 * dt);
+          walker.lag = back - Math.sign(back) * step;
+        }
+      }
+      const speed = walker.speed * pace;
+      walker.progress = wrap(walker.base + walker.speed * clock + walker.lag);
       walker.phase += speed * dt * 4;
       const segment = Math.floor(walker.progress / 106),
         offset = walker.progress % 106;
@@ -277,11 +386,11 @@ export class Pedestrians {
           walker.angle = 0;
         }
       }
-      if (fleeing && !fallen) {
+      if (dodging && !fallen) {
         walker.x += Math.sign(walker.cx - walker.x) * 2.6;
         walker.z += Math.sign(walker.cz - walker.z) * 2.6;
       }
-      const swing = Math.sin(walker.phase) * (fleeing ? 0.8 : 0.4);
+      const swing = Math.sin(walker.phase) * (dodging ? 0.8 : 0.4);
       if (!this.reference) {
         this.pose(this.body, i, walker, 0, 1.15, 0);
         this.pose(this.head, i, walker, 0, 1.65, 0);
