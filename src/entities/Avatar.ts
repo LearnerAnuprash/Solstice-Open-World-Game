@@ -13,6 +13,48 @@ interface Joint {
 }
 const X = new THREE.Vector3(1, 0, 0),
   Z = new THREE.Vector3(0, 0, 1);
+
+export type SeatPose = 'driver' | 'passenger' | 'bike' | 'pillion';
+/** A joint turned about the avatar's own side-to-side axis: negative tips it forward. */
+type Turn = [joint: string, angle: number];
+const pair = (joint: string, angle: number): Turn[] => [
+  [`${joint}_l`, angle],
+  [`${joint}_r`, angle],
+];
+/** Legs out into a car's footwell rather than down as if on a chair. */
+const footwell = [...pair('thigh', 0.2), ...pair('calf', 0.7)];
+const SEATED: Record<SeatPose, { clip: string; turns: Turn[] }> = {
+  driver: { clip: 'Driving_Loop', turns: footwell },
+  passenger: { clip: 'Sitting_Idle_Loop', turns: footwell },
+  // A sports bike: chest down over the tank, head up, arms out to the bars, feet back on the pegs.
+  bike: {
+    clip: 'Driving_Loop',
+    turns: [
+      ['spine_01', -0.55],
+      ['spine_02', -0.45],
+      ['spine_03', -0.25],
+      ['neck_01', 0.7],
+      ['Head', 0.45],
+      ...pair('thigh', 0.35),
+      ...pair('calf', -0.8),
+      ...pair('upperarm', 0.8),
+      ...pair('lowerarm', -0.3),
+    ],
+  },
+  // Behind the rider, leaning in, hands back on the grab rail.
+  pillion: {
+    clip: 'Sitting_Idle_Loop',
+    turns: [
+      ['spine_01', -0.25],
+      ['spine_02', -0.2],
+      ['neck_01', 0.25],
+      ['Head', 0.15],
+      ...pair('thigh', 0.3),
+      ...pair('calf', -0.6),
+      ...pair('upperarm', -0.45),
+    ],
+  },
+};
 /** The supplied Quaternius skeleton, posed without replacing its meshes. */
 export class Avatar {
   readonly root = new THREE.Group();
@@ -28,8 +70,9 @@ export class Avatar {
   private readonly aimAxis = new THREE.Vector3();
   private readonly aimParent = new THREE.Quaternion();
   private readonly aimWorld = new THREE.Quaternion();
-  private readonly unpitched = new THREE.Quaternion();
-  private pitchedSpine: THREE.Bone | null = null;
+  /** Joints turned on top of this frame's animation, and what the animation had set. */
+  private readonly turned = new Set<THREE.Bone>();
+  private readonly untouched = new Map<THREE.Bone, THREE.Quaternion>();
   private body: THREE.MeshStandardMaterial | null = null;
   private bodyHeight = 1.8;
   private hat: THREE.Group | null = null;
@@ -90,7 +133,8 @@ export class Avatar {
     this.hat = anchor;
   }
   private releaseModel() {
-    this.pitchedSpine = null;
+    this.turned.clear();
+    this.untouched.clear();
     this.body = null;
     this.hat = null;
     this.animator?.dispose();
@@ -222,21 +266,11 @@ export class Avatar {
     extra: Partial<RigState> = {},
   ) {
     if (this.animator) {
-      // Mixers skip unchanged tracks. Remove last frame's additive aim before sampling.
-      if (this.pitchedSpine) this.pitchedSpine.quaternion.copy(this.unpitched);
-      this.pitchedSpine = null;
+      // Mixers skip unchanged tracks. Remove last frame's turns before sampling.
+      for (const bone of this.turned) bone.quaternion.copy(this.untouched.get(bone)!);
+      this.turned.clear();
       this.animator.update(dt, { speed, armed, attack, airborne, ...extra });
-      if (armed && (extra.aiming || attack) && extra.pitch) {
-        const spine = this.joints.get('spine_02')!.bone;
-        this.unpitched.copy(spine.quaternion);
-        this.pitchedSpine = spine;
-        this.root.getWorldQuaternion(this.aimWorld);
-        this.aimAxis.set(1, 0, 0).applyQuaternion(this.aimWorld);
-        spine.parent!.getWorldQuaternion(this.aimParent);
-        this.delta.setFromAxisAngle(this.aimAxis, -extra.pitch);
-        this.rotation.copy(this.aimParent).invert().multiply(this.delta).multiply(this.aimParent);
-        spine.quaternion.premultiply(this.rotation);
-      }
+      if (armed && (extra.aiming || attack) && extra.pitch) this.turn('spine_02', -extra.pitch);
       return;
     }
     const stride = Math.min(0.75, speed * 0.09),
@@ -251,6 +285,36 @@ export class Avatar {
     this.rotate('lowerarm_l', armed ? -0.35 : -0.12);
     this.rotate('lowerarm_r', armed ? -0.25 : -0.12);
     this.rotate('spine_02', speed > 8 ? 0.08 : Math.sin(phase * 0.25) * 0.012);
+  }
+  /** Turn a joint about the avatar's own side-to-side axis, on top of the animation. */
+  private turn(name: string, angle: number) {
+    const bone = this.joints.get(name)?.bone;
+    if (!bone || !angle) return;
+    if (!this.turned.has(bone)) {
+      let saved = this.untouched.get(bone);
+      if (!saved) this.untouched.set(bone, (saved = new THREE.Quaternion()));
+      saved.copy(bone.quaternion);
+      this.turned.add(bone);
+    }
+    this.root.getWorldQuaternion(this.aimWorld);
+    this.aimAxis.set(1, 0, 0).applyQuaternion(this.aimWorld);
+    bone.parent!.getWorldQuaternion(this.aimParent);
+    this.delta.setFromAxisAngle(this.aimAxis, angle);
+    this.rotation.copy(this.aimParent).invert().multiply(this.delta).multiply(this.aimParent);
+    bone.quaternion.premultiply(this.rotation);
+  }
+  /** Sit still in a vehicle seat. */
+  seat(pose: SeatPose, dt: number) {
+    const seated = SEATED[pose];
+    this.pose(0, 0, false, 0, false, dt, { clip: seated.clip, still: true });
+    if (this.animator) for (const [joint, angle] of seated.turns) this.turn(joint, angle);
+  }
+  /** A joint's position in the avatar's own frame, as posed this frame. */
+  jointPosition(name: string, target: THREE.Vector3) {
+    const bone = this.joints.get(name)?.bone;
+    if (!bone) return target.set(0, 0, 0);
+    bone.updateWorldMatrix(true, false);
+    return this.root.worldToLocal(target.setFromMatrixPosition(bone.matrixWorld));
   }
   dispose() {
     this.releaseModel();

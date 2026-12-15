@@ -3,7 +3,7 @@
  * free of imports, so Node and Vite load it unchanged. Everything that arrives from the
  * network is validated with the parsers at the bottom before use.
  */
-export const PROTOCOL_VERSION = 3;
+export const PROTOCOL_VERSION = 4;
 
 /** Limits both sides enforce. */
 export const LIMITS = Object.freeze({
@@ -30,7 +30,15 @@ export const LIMITS = Object.freeze({
   /** Police in one snapshot: cruisers and officers. */
   copCars: 6,
   copOfficers: 12,
+  /** Cars a player can keep in their garage at home. */
+  garage: 3,
+  /** Hits on creatures a player can land in a second. */
+  creatureHits: 25,
 });
+
+/** The times of day, in the order a night's sleep moves through them. */
+export const TIMES_OF_DAY = ['sunset', 'night', 'day'] as const;
+export type TimeOfDay = (typeof TIMES_OF_DAY)[number];
 
 /** Passenger seats besides the driver's. */
 export const passengerSeats = (kind: string) => (kind === 'motorcycle' ? 1 : 3);
@@ -94,7 +102,19 @@ export interface CarInfo extends CarPose {
    * every player's city): other players remove their own copy so it is not seen twice.
    */
   source?: number;
+  /** A garage car: the player it belongs to. Only they and their crew can drive it. */
+  keeper?: string;
+  /** Its bay in the keeper's garage. */
+  bay?: number;
 }
+
+/** A car kept in a garage, saved with the account. */
+export interface GarageCar {
+  kind: string;
+  color: number;
+}
+/** A garage's bays, each holding a car or empty. */
+export type Garage = (GarageCar | null)[];
 
 /** Things that happen to the shared street crowd. */
 export type PedEvent =
@@ -247,6 +267,9 @@ export type ServerMessage =
       cars: CarInfo[];
       /** Pedestrians who are hurt or down right now. */
       peds: { i: number; health: number }[];
+      garage: Garage;
+      /** The world's time of day: everyone's, so it moves on only when everyone sleeps. */
+      time: TimeOfDay;
     }
   | { type: 'join'; player: PlayerInfo }
   | { type: 'leave'; id: string }
@@ -273,6 +296,20 @@ export type ServerMessage =
   | { type: 'car'; car: CarInfo }
   | { type: 'car-gone'; id: string }
   | { type: 'ped'; id: string; event: PedEvent }
+  /**
+   * The traffic and creatures near this player, a few times a second, as flat numbers
+   * (TRAFFIC_FIELDS and CREATURE_FIELDS per entry, in shared/npcs.ts).
+   */
+  | { type: 'npcs'; traffic: number[]; creatures: number[] }
+  /** A creature fell; `by` landed the last blow and earns its xp. */
+  | { type: 'creature-down'; i: number; by: string }
+  /** A creature struck this player. */
+  | { type: 'bitten'; i: number; damage: number }
+  | { type: 'garage'; garage: Garage }
+  /** The time of day changed; `slept` when it was everyone sleeping that moved it on. */
+  | { type: 'time'; time: TimeOfDay; slept: boolean }
+  /** Who is in bed now (player ids); the time moves on when that is everyone. */
+  | { type: 'sleepers'; asleep: string[] }
   | { type: 'error'; reason: string };
 
 export type RtcSignal =
@@ -299,6 +336,15 @@ export type ClientMessage =
   | { type: 'car-enter'; id: string; seat: 'driver' | 'passenger' }
   | { type: 'car-exit'; id: string; pose: CarPose }
   | { type: 'ped'; event: PedEvent }
+  /** This player hurt creature `i`. */
+  | { type: 'creature-hit'; i: number; damage: number }
+  /** Keep the car parked in this player's garage. */
+  | { type: 'garage-store'; id: string }
+  /** Bring a garage car back to its bay, or let it go for good. */
+  | { type: 'garage-recall'; slot: number }
+  | { type: 'garage-scrap'; slot: number }
+  /** Into bed (at home or the safehouse), or up again. */
+  | { type: 'sleep'; on: boolean }
   | { type: 'pay'; to: string; amount: number }
   | { type: 'passive'; on: boolean }
   | { type: 'event'; text: string };
@@ -311,10 +357,15 @@ export const finite = (v: unknown): v is number => typeof v === 'number' && Numb
 const str = (v: unknown, max: number): v is string => typeof v === 'string' && v.length <= max;
 const vec3 = (v: unknown) => Array.isArray(v) && v.length === 3 && v.every(finite);
 const within = (v: number, limit: number) => Math.max(-limit, Math.min(limit, v));
-/** Car ids: the claiming player's id and a counter, or `m.` and a counter for missions. */
-export const CAR_ID = /^[\w-]{1,24}\.\d{1,6}$/;
+/**
+ * Car ids: the claiming player's id and a counter, `m.` and a counter for missions, or the
+ * keeper's id, `g` and the bay for garage cars (only the server makes those).
+ */
+export const CAR_ID = /^[\w-]{1,24}\.g?\d{1,6}$/;
 const carId = (v: unknown): v is string => typeof v === 'string' && CAR_ID.test(v);
 const KIND = /^[a-z0-9]{1,24}$/;
+const slot = (v: unknown): v is number =>
+  finite(v) && Number.isInteger(v) && v >= 0 && v < LIMITS.garage;
 
 /** Letters, digits, spaces and a little punctuation; trimmed and capped. */
 export function cleanName(name: unknown): string {
@@ -432,6 +483,8 @@ export function parseCar(v: unknown): CarInfo | null {
     ...(finite(v.source) && Number.isInteger(v.source) && v.source >= 0 && v.source < 200
       ? { source: v.source }
       : {}),
+    ...(str(v.keeper, 64) ? { keeper: v.keeper } : {}),
+    ...(slot(v.bay) ? { bay: v.bay } : {}),
   };
 }
 
@@ -569,12 +622,23 @@ export function parseClientMessage(raw: unknown): ClientMessage | null {
       const event = parsePedEvent(m.event);
       return event ? { type: 'ped', event } : null;
     }
+    case 'creature-hit':
+      return finite(m.i) && Number.isInteger(m.i) && m.i >= 0 && m.i < 64 && finite(m.damage)
+        ? { type: 'creature-hit', i: m.i, damage: Math.max(0, Math.min(500, m.damage)) }
+        : null;
+    case 'garage-store':
+      return carId(m.id) ? { type: 'garage-store', id: m.id } : null;
+    case 'garage-recall':
+    case 'garage-scrap':
+      return slot(m.slot) ? { type: m.type, slot: m.slot } : null;
     case 'pay':
       return str(m.to, 64) && finite(m.amount) && m.amount >= 1
         ? { type: 'pay', to: m.to, amount: Math.min(LIMITS.maxPayment, Math.floor(m.amount)) }
         : null;
     case 'passive':
       return typeof m.on === 'boolean' ? { type: 'passive', on: m.on } : null;
+    case 'sleep':
+      return typeof m.on === 'boolean' ? { type: 'sleep', on: m.on } : null;
     case 'event': {
       const text = cleanText(m.text, 140);
       return text ? { type: 'event', text } : null;

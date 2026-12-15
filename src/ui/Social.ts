@@ -1,6 +1,7 @@
 import type { Multiplayer } from '../net/Multiplayer.js';
-import type { ChatLine, CoopState } from '../../shared/protocol.js';
-import { HOME_PLOTS } from '../../shared/homes.js';
+import { LIMITS, type ChatLine, type CoopState } from '../../shared/protocol.js';
+import { HOME_PLOTS, garageBay } from '../../shared/homes.js';
+import { VEHICLE_TYPES, isVehicleKind } from '../entities/VehicleTypes.js';
 import { api } from '../net/Api.js';
 import { element } from './HUD.js';
 
@@ -24,7 +25,9 @@ export interface SocialHooks {
 /** Chat box, player list, crew invitations, the crew mission board and the mission card. */
 export class Social {
   chatOpen = false;
-  panel: 'players' | 'jobs' | null = null;
+  panel: 'players' | 'jobs' | 'garage' | null = null;
+  /** A bay whose SCRAP was pressed once: the second press confirms. */
+  private scrapping = -1;
   private invite: { from: string; name: string } | null = null;
   private coopEnds = 0;
   private readonly lines: { item: HTMLLIElement; at: number }[] = [];
@@ -57,6 +60,7 @@ export class Social {
     });
     element('close-players').addEventListener('click', () => this.toggle('players'));
     element('close-jobs').addEventListener('click', () => this.toggle('jobs'));
+    element('close-garage').addEventListener('click', () => this.toggle('garage'));
     element('quit-job').addEventListener('click', () => {
       this.net.send({ type: 'coop-quit' });
       this.toggle('jobs');
@@ -178,15 +182,16 @@ export class Social {
     this.render();
     return true;
   }
-  toggle(panel: 'players' | 'jobs') {
+  toggle(panel: 'players' | 'jobs' | 'garage') {
     const next = this.panel === panel ? null : panel;
     if (this.panel) element(this.panel).classList.add('hidden');
     this.panel = next;
+    this.scrapping = -1;
     if (next) {
       element(next).classList.remove('hidden');
       this.render();
       if (next === 'players') void this.loadLeaderboard();
-      element(next === 'players' ? 'close-players' : 'close-jobs').focus();
+      element(`close-${next}`).focus();
     }
     this.hooks.focusChanged(!!next);
   }
@@ -328,6 +333,75 @@ export class Social {
         list.append(item);
       }
       element('quit-job').classList.toggle('hidden', !net.coop || !leader);
+    }
+    if (this.panel === 'garage') this.renderGarage();
+  }
+  /** Each bay: the car kept there, where it is now, and what can be done with it. */
+  private renderGarage() {
+    const net = this.net;
+    const self = net.self;
+    const plot = self ? HOME_PLOTS[self.home] : undefined;
+    const list = element('garage-list');
+    list.replaceChildren();
+    if (!self || !plot) return;
+    for (let slot = 0; slot < LIMITS.garage; slot++) {
+      const kept = net.garage[slot] ?? null;
+      const item = document.createElement('li');
+      const info = document.createElement('span');
+      const title = document.createElement('b');
+      const where = document.createElement('em');
+      info.append(title, where);
+      item.append(info);
+      list.append(item);
+      if (!kept) {
+        item.className = 'empty';
+        title.textContent = `Bay ${slot + 1} · empty`;
+        where.textContent = 'DRIVE A CAR IN AND PRESS E TO KEEP IT';
+        continue;
+      }
+      const swatch = document.createElement('i');
+      swatch.className = 'swatch';
+      swatch.style.background = `#${kept.color.toString(16).padStart(6, '0')}`;
+      title.append(
+        swatch,
+        `Bay ${slot + 1} · ${isVehicleKind(kept.kind) ? VEHICLE_TYPES[kept.kind].name : kept.kind}`,
+      );
+      const car = net.cars.get(`${self.id}.g${slot}`);
+      const bay = garageBay(plot, slot);
+      const away = car ? Math.hypot(car.info.x - bay.x, car.info.z - bay.z) : 0;
+      const busy = !!car && (!!car.info.driver || car.info.passengers.length > 0);
+      where.textContent = !car
+        ? 'ON ITS WAY'
+        : car.info.driver
+          ? `OUT ON THE ROAD WITH ${net.occupants(car).driver?.toUpperCase()}`
+          : busy
+            ? 'SOMEONE IS SITTING IN IT'
+            : away < 4
+              ? 'IN ITS BAY'
+              : `PARKED ${Math.round(away).toLocaleString('en-US')} M AWAY`;
+      const actions = document.createElement('div');
+      actions.className = 'actions';
+      if (car && !busy && away >= 4)
+        actions.append(
+          this.button('BRING IT BACK', () => net.send({ type: 'garage-recall', slot })),
+        );
+      const confirm = this.scrapping === slot;
+      const scrap = this.button(
+        confirm ? 'SURE? SCRAP IT' : 'SCRAP',
+        () => {
+          if (!confirm) {
+            this.scrapping = slot;
+            this.render();
+            return;
+          }
+          this.scrapping = -1;
+          net.send({ type: 'garage-scrap', slot });
+        },
+        busy,
+      );
+      scrap.classList.add('danger');
+      actions.append(scrap);
+      item.append(actions);
     }
   }
   private showCoop(coop: CoopState | null) {
