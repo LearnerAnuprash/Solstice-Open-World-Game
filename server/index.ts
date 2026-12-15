@@ -1,6 +1,7 @@
 // SOLSTICE server: accounts and saves over HTTP, the shared world over WebSocket, and the
 // built game from dist/. Run with `npm run server` (Node 24 runs the TypeScript directly).
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { createHmac } from 'node:crypto';
 import { createReadStream, existsSync, statSync } from 'node:fs';
 import { extname, join, normalize, resolve, sep } from 'node:path';
 import { Store } from './db.ts';
@@ -15,7 +16,7 @@ import {
   verifyPassword,
 } from './auth.ts';
 import { accept, reject } from './websocket.ts';
-import { Hub, type IceServer } from './world.ts';
+import { Hub, type IceProvider, type IceServer } from './world.ts';
 import { cleanName, parseAppearance } from '../shared/protocol.ts';
 
 export interface ServerOptions {
@@ -27,11 +28,36 @@ export interface ServerOptions {
   origins: string[];
   /** Send cookies with `Secure` (set when served over HTTPS, directly or via a proxy). */
   secureCookies: boolean;
+  /**
+   * Behind one reverse proxy (CloudFront, nginx): take the client address from the last
+   * X-Forwarded-For entry, the one the proxy appended. Earlier entries are client-supplied.
+   */
   trustProxy: boolean;
   ice: IceServer[];
+  /** A TURN relay using the TURN REST API (coturn `use-auth-secret`), for voice behind strict NATs. */
+  turn?: TurnOptions | null;
   staticDir: string | null;
-  /** New accounts allowed per address per hour. */
+  /**
+   * New accounts per address per hour, and sign-in attempts per address per 15 minutes.
+   * Generous because players behind carrier-grade NAT or one Wi-Fi share an address;
+   * the per-email limit is what stops password guessing.
+   */
   registrations?: number;
+  logins?: number;
+}
+
+export interface TurnOptions {
+  urls: string[];
+  secret: string;
+  /** Credential lifetime in seconds. */
+  ttl?: number;
+}
+
+/** Time-limited TURN credentials: username `expiry:account`, password HMAC-SHA1 of it. */
+export function turnCredentials(turn: TurnOptions, userId: number, now = Date.now()): IceServer {
+  const username = `${Math.floor(now / 1000) + (turn.ttl ?? 86_400)}:${userId}`;
+  const credential = createHmac('sha1', turn.secret).update(username).digest('base64');
+  return { urls: turn.urls, username, credential };
 }
 
 const SESSION_COOKIE = 'solstice_session';
@@ -123,17 +149,21 @@ function readBody(request: IncomingMessage): Promise<unknown> {
 
 export function startServer(options: ServerOptions) {
   const store = new Store(options.database);
-  const hub = new Hub(store, options.ice);
-  const loginLimit = new RateLimiter(10, 15 * 60_000);
+  const turn = options.turn ?? null;
+  const ice: IceProvider = (userId) =>
+    turn ? [...options.ice, turnCredentials(turn, userId)] : options.ice;
+  const hub = new Hub(store, ice);
+  const loginLimit = new RateLimiter(options.logins ?? 30, 15 * 60_000);
   const emailLimit = new RateLimiter(8, 15 * 60_000);
-  const registerLimit = new RateLimiter(options.registrations ?? 6, 60 * 60_000);
+  const registerLimit = new RateLimiter(options.registrations ?? 20, 60 * 60_000);
   const staticRoot = options.staticDir ? resolve(options.staticDir) : null;
   const purge = setInterval(() => store.purgeSessions(), 3600_000);
   purge.unref();
 
   const clientIp = (request: IncomingMessage) => {
     const forwarded = request.headers['x-forwarded-for'];
-    if (options.trustProxy && typeof forwarded === 'string') return forwarded.split(',')[0].trim();
+    if (options.trustProxy && typeof forwarded === 'string')
+      return forwarded.split(',').at(-1)!.trim() || 'unknown';
     return request.socket.remoteAddress ?? 'unknown';
   };
   const secure = (request: IncomingMessage) =>
@@ -305,10 +335,29 @@ export function startServer(options: ServerOptions) {
       file = join(staticRoot, 'index.html');
     }
     const hashed = file.includes(`${sep}assets${sep}`) && /-[\w-]{8,}\.\w+$/.test(file);
+    const stat = statSync(file);
+    const etag = `"${stat.size.toString(36)}-${Math.floor(stat.mtimeMs).toString(36)}"`;
+    // Build output is fingerprinted and never changes. Models and textures keep their names,
+    // so caches (the browser, a CDN) hold them for a day and revalidate; the page itself
+    // is always revalidated so a deploy shows up on the next load.
+    const cache = hashed
+      ? 'public, max-age=31536000, immutable'
+      : extname(file) === '.html'
+        ? 'no-cache'
+        : 'public, max-age=86400';
+    const headers = {
+      'Cache-Control': cache,
+      ETag: etag,
+      'Last-Modified': stat.mtime.toUTCString(),
+    };
+    if (request.headers['if-none-match'] === etag) {
+      response.writeHead(304, headers);
+      return response.end();
+    }
     response.writeHead(200, {
+      ...headers,
       'Content-Type': MIME[extname(file).toLowerCase()] ?? 'application/octet-stream',
-      'Content-Length': statSync(file).size,
-      'Cache-Control': hashed ? 'public, max-age=31536000, immutable' : 'no-cache',
+      'Content-Length': stat.size,
     });
     if (request.method === 'HEAD') return response.end();
     createReadStream(file).pipe(response);
@@ -358,6 +407,22 @@ export function startServer(options: ServerOptions) {
   };
 }
 
+function positive(value: string | undefined) {
+  const number = Number(value);
+  return Number.isInteger(number) && number > 0 ? number : undefined;
+}
+
+function turnFromEnv(): TurnOptions | null {
+  const urls = (process.env.TURN_URLS ?? '').split(',').filter(Boolean);
+  const secret = process.env.TURN_SECRET ?? '';
+  if (!urls.length) return null;
+  if (secret.length < 16) {
+    console.warn('TURN_URLS is set but TURN_SECRET is missing or short; voice relay is off.');
+    return null;
+  }
+  return { urls, secret };
+}
+
 function iceFromEnv(): IceServer[] {
   try {
     const value = process.env.ICE_SERVERS;
@@ -378,6 +443,9 @@ if (import.meta.main) {
     secureCookies: process.env.COOKIE_SECURE === '1',
     trustProxy: process.env.TRUST_PROXY === '1',
     ice: iceFromEnv(),
+    turn: turnFromEnv(),
+    registrations: positive(process.env.REGISTRATIONS_PER_HOUR),
+    logins: positive(process.env.LOGINS_PER_15_MIN),
     staticDir: existsSync('dist/index.html') ? 'dist' : null,
   };
   const { close } = startServer(options);

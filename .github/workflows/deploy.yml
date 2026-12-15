@@ -1,0 +1,52 @@
+# Every push to production (a merged pull request) is checked, built and released to the
+# AWS server, the same as `npm run deploy`. Sign-in uses the DeployRole of
+# deploy/aws/solstice.yaml; see README "Deploying to AWS".
+name: Deploy
+
+on:
+  push:
+    branches: [production]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Releases go out one at a time, in order. A newer push waits instead of cancelling a
+# release halfway through switching the server.
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  check:
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    name: Release to AWS
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment:
+      name: production
+      url: ${{ steps.release.outputs.url }}
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          role-session-name: solstice-release-${{ github.run_id }}
+          aws-region: ap-southeast-2
+      - id: release
+        run: npm run deploy
+        env:
+          SOLSTICE_REGION: ap-southeast-2
+          # Optional. Empty keeps the server's current setting.
+          GOOGLE_CLIENT_ID: ${{ vars.GOOGLE_CLIENT_ID }}

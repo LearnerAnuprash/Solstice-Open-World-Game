@@ -1,7 +1,11 @@
 // End-to-end checks of the server: run with `npm run test:server`.
 import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { startServer } from '../index.ts';
 import { HOME_PLOTS, homeDoor, homeSpawn } from '../../shared/homes.ts';
 import type { ServerMessage } from '../../shared/protocol.ts';
@@ -73,6 +77,7 @@ class Client {
     done: (m: ServerMessage) => void;
   }[] = [];
   socket!: WebSocket;
+  welcome!: Extract<ServerMessage, { type: 'welcome' }>;
   static async open(cookie: string) {
     const client = new Client();
     const url = base.replace('http', 'ws') + '/ws';
@@ -87,7 +92,7 @@ class Client {
           waiter.done(message);
         }
     };
-    await client.next('welcome');
+    client.welcome = await client.next('welcome');
     return client;
   }
   next<T extends ServerMessage['type']>(
@@ -327,5 +332,89 @@ describe('shared world', () => {
     await new Promise((r) => setTimeout(r, 200));
     assert.equal(maya.socket.readyState, WebSocket.CLOSED);
     again.close();
+  });
+});
+
+describe('deployed behind a proxy, with a voice relay', () => {
+  const secret = 'relay-secret-for-tests';
+  let proxied: ReturnType<typeof startServer>;
+  let dir = '';
+  let saved = { base: '', origin: '' };
+
+  before(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'solstice-static-'));
+    mkdirSync(join(dir, 'assets', 'models'), { recursive: true });
+    writeFileSync(join(dir, 'index.html'), '<!doctype html><title>Solstice</title>');
+    writeFileSync(join(dir, 'assets', 'index-Bx12abCD.js'), 'console.log(1)');
+    writeFileSync(join(dir, 'assets', 'models', 'car.glb'), 'glb');
+    proxied = startServer({
+      port: 0,
+      host: '127.0.0.1',
+      database: ':memory:',
+      googleClientId: null,
+      origins: [],
+      secureCookies: true,
+      trustProxy: true,
+      ice: [{ urls: 'stun:stun.example.org:3478' }],
+      turn: { urls: ['turn:203.0.113.5:3478?transport=udp'], secret },
+      staticDir: dir,
+      registrations: 100,
+      logins: 10,
+    });
+    await new Promise<void>((done) => proxied.server.once('listening', () => done()));
+    saved = { base, origin };
+    base = origin = `http://127.0.0.1:${(proxied.server.address() as AddressInfo).port}`;
+  });
+  after(async () => {
+    ({ base, origin } = saved);
+    await proxied.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  test('each player gets their own short-lived relay credentials', async () => {
+    const tara = await Client.open(await account('tara@example.com', 'Tara'));
+    const [stun, relay] = tara.welcome.ice as {
+      urls: unknown;
+      username: string;
+      credential: string;
+    }[];
+    assert.deepEqual(stun, { urls: 'stun:stun.example.org:3478' });
+    const [expiry, userId] = relay.username.split(':').map(Number);
+    assert.ok(userId > 0);
+    assert.ok(expiry > Date.now() / 1000 + 23 * 3600 && expiry < Date.now() / 1000 + 25 * 3600);
+    // The relay (coturn with use-auth-secret) recomputes exactly this.
+    const expected = createHmac('sha1', secret).update(relay.username).digest('base64');
+    assert.equal(relay.credential, expected);
+    tara.close();
+  });
+
+  test('rate limits use the address the proxy appended, not one the client made up', async () => {
+    let status = 0;
+    for (let i = 0; i < 12; i++)
+      status = (
+        await post(
+          '/api/auth/login',
+          { email: `spoof${i}@example.com`, password: 'nope-nope-1' },
+          '',
+          { 'X-Forwarded-For': `10.0.0.${i}, 198.51.100.7` },
+        )
+      ).status;
+    assert.equal(status, 429);
+  });
+
+  test('build files are cached forever, models for a day, the page always revalidates', async () => {
+    const script = await fetch(base + '/assets/index-Bx12abCD.js');
+    assert.equal(script.headers.get('cache-control'), 'public, max-age=31536000, immutable');
+    const model = await fetch(base + '/assets/models/car.glb');
+    assert.equal(model.headers.get('cache-control'), 'public, max-age=86400');
+    const etag = model.headers.get('etag')!;
+    assert.ok(etag);
+    const again = await fetch(base + '/assets/models/car.glb', {
+      headers: { 'If-None-Match': etag },
+    });
+    assert.equal(again.status, 304);
+    const page = await fetch(base + '/');
+    assert.equal(page.headers.get('cache-control'), 'no-cache');
+    assert.match(await page.text(), /Solstice/);
   });
 });

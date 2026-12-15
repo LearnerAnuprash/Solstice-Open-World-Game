@@ -1,0 +1,322 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  SOLSTICE online: one ARM server (Node game server, SQLite saves, coturn voice relay)
+  behind CloudFront for HTTPS, WebSockets and edge-cached game files. Managed by
+  scripts/deploy-aws.mjs; see README "Deploying to AWS".
+
+Parameters:
+  InstanceType:
+    Type: String
+    Default: t4g.small
+    AllowedValues: [t4g.micro, t4g.small, t4g.medium, t4g.large, t4g.xlarge]
+    Description: Change to resize; the server stops and starts again (about a minute).
+  ImageId:
+    Type: AWS::EC2::Image::Id
+    Description: >-
+      Ubuntu 24.04 arm64. Pinned at creation so that later updates never replace the server.
+  AvailabilityZone:
+    Type: AWS::EC2::AvailabilityZone::Name
+  SubnetId:
+    Type: AWS::EC2::Subnet::Id
+    Description: A public subnet in AvailabilityZone.
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+  CloudFrontPrefixList:
+    Type: String
+    Description: The com.amazonaws.global.cloudfront.origin-facing managed prefix list.
+  GitHubRepository:
+    Type: String
+    Default: LearnerAnuprash/Solstice-Open-World-Game
+    Description: >-
+      owner/name of the GitHub repository whose "production" environment deploys releases
+      (.github/workflows/deploy.yml). Empty turns deploys from GitHub off.
+
+Conditions:
+  DeployFromGitHub: !Not [!Equals [!Ref GitHubRepository, '']]
+
+Resources:
+  ReleaseBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules: [{ ObjectOwnership: BucketOwnerEnforced }]
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }
+      LifecycleConfiguration:
+        Rules:
+          - Id: expire-old-releases
+            Status: Enabled
+            Prefix: releases/
+            ExpirationInDays: 30
+      Tags: [{ Key: Project, Value: solstice }]
+
+  # Managed through Systems Manager: no SSH port, no keys.
+  InstanceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ec2.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+      Tags: [{ Key: Project, Value: solstice }]
+
+  InstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [!Ref InstanceRole]
+
+  OriginSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: SOLSTICE game server, reachable only from CloudFront
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 8787
+          ToPort: 8787
+          SourcePrefixListId: !Ref CloudFrontPrefixList
+          Description: CloudFront to the game server
+      Tags: [{ Key: Project, Value: solstice }]
+
+  RelaySecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: SOLSTICE voice relay (STUN/TURN)
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: udp
+          FromPort: 3478
+          ToPort: 3478
+          CidrIp: 0.0.0.0/0
+          Description: STUN and TURN
+        - IpProtocol: tcp
+          FromPort: 3478
+          ToPort: 3478
+          CidrIp: 0.0.0.0/0
+          Description: TURN over TCP
+        - IpProtocol: udp
+          FromPort: 49160
+          ToPort: 49400
+          CidrIp: 0.0.0.0/0
+          Description: TURN relay ports
+      Tags: [{ Key: Project, Value: solstice }]
+
+  Address:
+    Type: AWS::EC2::EIP
+    Properties:
+      Domain: vpc
+      Tags: [{ Key: Name, Value: solstice }, { Key: Project, Value: solstice }]
+
+  # Accounts and saves live here, apart from the system disk: kept as a snapshot if the
+  # stack is deleted or the server replaced, and backed up nightly by BackupPolicy.
+  DataVolume:
+    Type: AWS::EC2::Volume
+    DeletionPolicy: Snapshot
+    UpdateReplacePolicy: Snapshot
+    Properties:
+      AvailabilityZone: !Ref AvailabilityZone
+      Size: 2
+      VolumeType: gp3
+      Encrypted: true
+      Tags:
+        - { Key: Name, Value: solstice-saves }
+        - { Key: Backup, Value: solstice-daily }
+        - { Key: Project, Value: solstice }
+
+  LaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateData:
+        MetadataOptions:
+          HttpTokens: required
+          HttpEndpoint: enabled
+          HttpPutResponseHopLimit: 1
+        # Standard credits: a busy spell slows the CPU instead of adding charges.
+        CreditSpecification: { CpuCredits: standard }
+        BlockDeviceMappings:
+          - DeviceName: /dev/sda1
+            Ebs: { VolumeSize: 10, VolumeType: gp3, Encrypted: true, DeleteOnTermination: true }
+
+  Instance:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref ImageId
+      InstanceType: !Ref InstanceType
+      LaunchTemplate:
+        LaunchTemplateId: !Ref LaunchTemplate
+        Version: !GetAtt LaunchTemplate.LatestVersionNumber
+      IamInstanceProfile: !Ref InstanceProfile
+      SubnetId: !Ref SubnetId
+      SecurityGroupIds: [!Ref OriginSecurityGroup, !Ref RelaySecurityGroup]
+      Volumes:
+        - { Device: /dev/sdf, VolumeId: !Ref DataVolume }
+      Tags: [{ Key: Name, Value: solstice }, { Key: Project, Value: solstice }]
+
+  AddressAssociation:
+    Type: AWS::EC2::EIPAssociation
+    Properties:
+      AllocationId: !GetAtt Address.AllocationId
+      InstanceId: !Ref Instance
+
+  BackupRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: dlm.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSDataLifecycleManagerServiceRole
+      Tags: [{ Key: Project, Value: solstice }]
+
+  BackupPolicy:
+    Type: AWS::DLM::LifecyclePolicy
+    Properties:
+      # Letters, digits, spaces, hyphens and underscores only.
+      Description: Nightly SOLSTICE save disk snapshots - 7 kept
+      State: ENABLED
+      ExecutionRoleArn: !GetAtt BackupRole.Arn
+      PolicyDetails:
+        ResourceTypes: [VOLUME]
+        TargetTags: [{ Key: Backup, Value: solstice-daily }]
+        Schedules:
+          - Name: nightly
+            # 20:30 UTC is 02:00 in India.
+            CreateRule: { Interval: 24, IntervalUnit: HOURS, Times: ['20:30'] }
+            RetainRule: { Count: 7 }
+            CopyTags: true
+
+  Distribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        Comment: SOLSTICE
+        HttpVersion: http2and3
+        IPV6Enabled: true
+        PriceClass: PriceClass_All
+        Origins:
+          - Id: game
+            # The public DNS name of the Elastic IP, e.g. ec2-3-25-1-2.ap-southeast-2.compute.amazonaws.com
+            DomainName: !Sub
+              - ec2-${Dashed}.${AWS::Region}.compute.amazonaws.com
+              - Dashed: !Join ['-', !Split ['.', !Ref Address]]
+            CustomOriginConfig:
+              HTTPPort: 8787
+              OriginProtocolPolicy: http-only
+              OriginReadTimeout: 60
+              OriginKeepaliveTimeout: 60
+        # Game files: cached at the edge as the server's Cache-Control headers allow.
+        DefaultCacheBehavior:
+          TargetOriginId: game
+          ViewerProtocolPolicy: redirect-to-https
+          AllowedMethods: [GET, HEAD]
+          CachedMethods: [GET, HEAD]
+          Compress: true
+          CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6 # Managed-CachingOptimized
+        # Accounts and the live world: never cached, all headers and cookies forwarded.
+        CacheBehaviors:
+          - PathPattern: /api/*
+            TargetOriginId: game
+            ViewerProtocolPolicy: https-only
+            AllowedMethods: [GET, HEAD, OPTIONS, PUT, POST, PATCH, DELETE]
+            CachedMethods: [GET, HEAD]
+            CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad # Managed-CachingDisabled
+            OriginRequestPolicyId: 216adef6-5c7f-47e4-b989-5492eafa07d3 # Managed-AllViewer
+          - PathPattern: /ws
+            TargetOriginId: game
+            ViewerProtocolPolicy: https-only
+            AllowedMethods: [GET, HEAD, OPTIONS, PUT, POST, PATCH, DELETE]
+            CachedMethods: [GET, HEAD]
+            CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
+            OriginRequestPolicyId: 216adef6-5c7f-47e4-b989-5492eafa07d3
+          - PathPattern: /health
+            TargetOriginId: game
+            ViewerProtocolPolicy: https-only
+            AllowedMethods: [GET, HEAD]
+            CachedMethods: [GET, HEAD]
+            CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
+            OriginRequestPolicyId: 216adef6-5c7f-47e4-b989-5492eafa07d3
+      Tags: [{ Key: Project, Value: solstice }]
+
+  # Lets GitHub Actions sign in without stored keys. IAM allows one per URL per account.
+  GitHubOidcProvider:
+    Type: AWS::IAM::OIDCProvider
+    Condition: DeployFromGitHub
+    Properties:
+      Url: https://token.actions.githubusercontent.com
+      ClientIdList: [sts.amazonaws.com]
+      Tags: [{ Key: Project, Value: solstice }]
+
+  # Only jobs in the repository's "production" environment, which GitHub limits to the
+  # production branch, can use this role: upload a release, run it on this server, refresh
+  # CloudFront. Nothing else in the account.
+  DeployRole:
+    Type: AWS::IAM::Role
+    Condition: DeployFromGitHub
+    Properties:
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Federated: !Ref GitHubOidcProvider }
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: !Sub repo:${GitHubRepository}:environment:production
+      Policies:
+        - PolicyName: release
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: cloudformation:DescribeStacks
+                Resource: !Ref AWS::StackId
+              - Effect: Allow
+                Action: [s3:PutObject, s3:GetObject]
+                Resource: !Sub ${ReleaseBucket.Arn}/releases/*
+              - Effect: Allow
+                Action: ssm:SendCommand
+                Resource:
+                  - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/${Instance}
+                  - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}::document/AWS-RunShellScript
+              - Effect: Allow
+                Action: [ssm:DescribeInstanceInformation, ssm:GetCommandInvocation]
+                Resource: '*'
+              - Effect: Allow
+                Action: cloudfront:CreateInvalidation
+                Resource: !Sub arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${Distribution}
+      Tags: [{ Key: Project, Value: solstice }]
+
+Outputs:
+  Url:
+    Description: The game
+    Value: !Sub https://${Distribution.DomainName}
+  DistributionId:
+    Value: !Ref Distribution
+  InstanceId:
+    Value: !Ref Instance
+  PublicIp:
+    Value: !Ref Address
+  DataVolumeId:
+    Value: !Ref DataVolume
+  ReleaseBucket:
+    Value: !Ref ReleaseBucket
+  DeployRoleArn:
+    Condition: DeployFromGitHub
+    Description: The AWS_DEPLOY_ROLE_ARN variable of the GitHub "production" environment
+    Value: !GetAtt DeployRole.Arn
