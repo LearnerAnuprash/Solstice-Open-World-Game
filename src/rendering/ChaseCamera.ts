@@ -17,6 +17,8 @@ export class ChaseCamera {
   private readonly ray = new THREE.Ray();
   private readonly eye = new THREE.Vector3();
   private readonly headOffset = new THREE.Vector3();
+  /** Camera position relative to the car, eased so it never trails further at speed. */
+  private readonly offset = new THREE.Vector3();
   private readonly bodyTurn = new THREE.Quaternion();
   private readonly lookTurn = new THREE.Quaternion();
   private readonly euler = new THREE.Euler(0, 0, 0, 'YXZ');
@@ -138,7 +140,8 @@ export class ChaseCamera {
       character.mesh.visible = !scoped && !character.vitals.dead;
       return;
     }
-    const speedFov = Math.min(12, Math.abs(vehicle.speed) * 0.18) + (vehicle.boosting ? 6 : 0);
+    // A little extra field of view sells speed; much more makes the car shrink away.
+    const speedFov = Math.min(7, Math.abs(vehicle.speed) * 0.1) + (vehicle.boosting ? 3 : 0);
     if (this.firstPerson) {
       // The driver's seat: locked to the body (so it pitches and rolls with the car), with
       // the mouse free to look around until the car picks up speed again.
@@ -172,10 +175,14 @@ export class ChaseCamera {
       focus.y + (van ? 1.7 : 1.15),
       focus.z - Math.cos(viewAngle) * 4,
     );
+    // Ease the camera's offset from the car, not its world position: a world-space lag grows
+    // with speed (v / rate meters behind), which made fast cars look tiny and far away.
+    this.desired.sub(focus);
     if (!this.initialized) {
-      this.camera.position.copy(this.desired);
+      this.offset.copy(this.desired);
       this.initialized = true;
-    } else this.camera.position.lerp(this.desired, 1 - Math.exp(-dt * 7));
+    } else this.offset.lerp(this.desired, 1 - Math.exp(-dt * 7));
+    this.camera.position.copy(focus).add(this.offset);
     this.camera.lookAt(this.target);
     this.camera.fov = damp(this.camera.fov, 58 + speedFov, 3, dt);
     this.camera.updateProjectionMatrix();

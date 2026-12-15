@@ -23,6 +23,7 @@
       <div class="world-status">
         <span class="live-dot"></span> BAY CITY <span class="slash">/</span>
         <span id="clock">18:42</span> <span class="weather-icon">☀</span> 26°
+        <span id="net-status" class="net-status hidden"></span>
       </div>
       <button
         id="menu-button"
@@ -33,11 +34,70 @@
         <span></span><span></span>
       </button>
     </header>
+    <main id="auth" class="welcome auth hidden" aria-labelledby="auth-title">
+      <div class="welcome-copy auth-copy">
+        <div class="eyebrow"><span></span> SHARED WORLD · <b id="auth-online">BAY CITY</b></div>
+        <h1 id="auth-title">ONE CITY.<br /><em>EVERYONE IN IT.</em></h1>
+        <p id="auth-lede">
+          Sign in to get your own house, play with friends and keep your progress.
+        </p>
+        <div class="auth-tabs" role="tablist">
+          <button id="auth-tab-login" role="tab" aria-selected="true" class="active">SIGN IN</button
+          ><button id="auth-tab-register" role="tab" aria-selected="false">CREATE ACCOUNT</button>
+        </div>
+        <form id="auth-form" class="auth-form" novalidate>
+          <label for="auth-email"
+            >Email<input
+              id="auth-email"
+              name="email"
+              type="email"
+              autocomplete="username"
+              maxlength="254"
+              required
+          /></label>
+          <label for="auth-password"
+            >Password<input
+              id="auth-password"
+              name="password"
+              type="password"
+              autocomplete="current-password"
+              minlength="8"
+              maxlength="128"
+              required
+          /></label>
+          <small id="auth-hint" class="hidden"
+            >At least 8 characters, with letters and a number or symbol.</small
+          >
+          <div id="auth-error" class="form-error" role="alert"></div>
+          <button id="auth-submit" class="primary-button" type="submit">
+            SIGN IN <span>↗</span>
+          </button>
+        </form>
+        <div class="auth-divider"><span>OR</span></div>
+        <div id="google-button" class="google-slot"></div>
+        <p id="google-off" class="auth-note hidden">
+          Google sign-in is not set up on this server yet (set GOOGLE_CLIENT_ID).
+        </p>
+        <button id="auth-offline" class="text-button">PLAY SOLO ON THIS DEVICE ↗</button>
+      </div>
+    </main>
     <main id="welcome" class="welcome appearance-welcome" aria-labelledby="appearance-title">
       <div class="welcome-copy">
         <div class="eyebrow"><span></span> BEFORE YOU HIT THE STREETS</div>
         <h1 id="appearance-title">YOUR CITY.<br /><em>YOUR STORY.</em></h1>
         <p>Choose your look. Make yourself at home.</p>
+        <div id="account-line" class="account-line hidden">
+          <span id="account-email"></span
+          ><button id="sign-out" class="text-button" type="button">SIGN OUT</button>
+        </div>
+        <p id="offline-note" class="offline-note hidden" role="status"></p>
+        <label id="player-name-row" class="player-name hidden" for="player-name"
+          >Player name · shown on your house<input
+            id="player-name"
+            maxlength="16"
+            autocomplete="nickname"
+            spellcheck="false"
+        /></label>
         <div class="appearance-options">
           <label for="appearance-body"
             >Body<select id="appearance-body">
@@ -75,7 +135,10 @@
         <button id="play-button" class="primary-button" disabled>
           ENTER BAY CITY <span>↗</span>
         </button>
-        <div class="appearance-save-note">Your appearance is saved on this device.</div>
+        <div id="welcome-error" class="form-error" role="alert"></div>
+        <div class="appearance-save-note" id="appearance-save-note">
+          Your appearance is saved on this device.
+        </div>
       </div>
       <div
         id="appearance-stage"
@@ -89,8 +152,9 @@
         /></label>
       </div>
       <div class="welcome-bottom">
-        <span>01 / MAKE IT YOURS</span><span>YOUR AUDI R8 IS WAITING ON OCEAN DRIVE.</span
-        ><span class="outlined-badge">LOCAL PLAY</span>
+        <span>01 / MAKE IT YOURS</span
+        ><span id="welcome-tagline">YOUR AUDI R8 IS WAITING ON OCEAN DRIVE.</span
+        ><span class="outlined-badge" id="play-mode-badge">LOCAL PLAY</span>
       </div>
     </main>
     <section id="hud" class="hud hidden" aria-label="Game dashboard">
@@ -217,6 +281,31 @@
       <div id="banner" class="banner hidden" role="status">
         <strong id="banner-title"></strong><span id="banner-detail"></span>
       </div>
+      <div id="chat" class="chat hidden" aria-label="Chat">
+        <ol id="chat-log" class="chat-log" aria-live="polite"></ol>
+        <form id="chat-form" class="chat-form hidden">
+          <span id="chat-channel">ALL</span
+          ><input
+            id="chat-input"
+            maxlength="200"
+            autocomplete="off"
+            spellcheck="false"
+            aria-label="Chat message"
+            placeholder="Message · /c crew · /w name whisper · /help"
+          />
+        </form>
+        <div class="chat-hint">
+          <kbd>Enter</kbd> CHAT <kbd>P</kbd> PLAYERS <kbd>J</kbd> CO-OP JOBS <kbd>V</kbd> TALK
+          <kbd>G</kbd> EMOTE
+        </div>
+      </div>
+      <div id="voice-indicator" class="voice-indicator hidden" role="status"></div>
+      <div id="coop" class="coop hidden" role="status">
+        <span class="eyebrow">CO-OP · <b id="coop-title"></b></span>
+        <p id="coop-objective"></p>
+        <div><strong id="coop-progress"></strong><strong id="coop-timer"></strong></div>
+        <ol id="coop-standings"></ol>
+      </div>
       <div id="checkpoint-label" class="checkpoint-label hidden">
         <span>⌖</span><strong id="checkpoint-distance">250 m</strong><small>CHECKPOINT</small>
       </div>
@@ -263,29 +352,23 @@
           <label for="sound">Engine & ambience</label
           ><button id="sound" class="text-button">SOUND ON</button>
         </div>
-        <fieldset class="multiplayer">
-          <legend>MULTIPLAYER · EARLY ACCESS</legend>
+        <fieldset class="multiplayer" id="online-settings">
+          <legend>ONLINE</legend>
           <div class="setting">
-            <label for="mp-mode">Mode</label
-            ><select id="mp-mode">
-              <option value="off">Offline</option>
-              <option value="local">This device · other browser tabs</option>
-              <option value="server">Relay server</option>
+            <label for="voice-chat-mode">Voice chat</label
+            ><select id="voice-chat-mode">
+              <option value="off">Off</option>
+              <option value="push">Push to talk · hold V</option>
+              <option value="open">Open microphone</option>
             </select>
           </div>
-          <div class="setting" id="mp-server-row">
-            <label for="mp-server">Server</label
-            ><input id="mp-server" value="ws://localhost:8787" spellcheck="false" />
-          </div>
           <div class="setting">
-            <label for="mp-room">Room</label><input id="mp-room" value="bay-city" maxlength="32" />
-          </div>
-          <div class="setting">
-            <label for="mp-name">Your name</label><input id="mp-name" maxlength="16" />
+            <label for="passive-mode">Passive mode · no player damage</label
+            ><input type="checkbox" id="passive-mode" />
           </div>
           <div class="mp-footer">
             <span id="mp-status">Offline</span
-            ><button id="mp-connect" class="text-button">CONNECT ↗</button>
+            ><button id="mp-sign-out" class="text-button">SIGN OUT ↗</button>
           </div>
         </fieldset>
         <div class="pause-actions">
@@ -303,9 +386,11 @@
           ><span><kbd>H</kbd> Horn / emergency lights</span><span><kbd>R</kbd> Recover vehicle</span
           ><span><kbd>Y / N</kbd> Accept / decline a job</span
           ><span><kbd>E</kbd> Buy · drill (hold) · sleep</span
-          ><span><kbd>ESC</kbd> Release / pause</span>
+          ><span><kbd>ESC</kbd> Release / pause</span><span><kbd>Enter</kbd> Chat</span
+          ><span><kbd>P</kbd> Players · crew</span><span><kbd>J</kbd> Co-op jobs</span
+          ><span><kbd>V</kbd> Push to talk</span><span><kbd>G</kbd> Emote</span>
         </div>
-        <div class="save-status">Progress saves automatically on this device.</div>
+        <div class="save-status" id="save-status">Progress saves automatically on this device.</div>
       </div>
     </section>
     <section
@@ -332,6 +417,40 @@
         </div>
       </div>
     </section>
+    <section
+      id="players"
+      class="overlay hidden"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="players-title"
+    >
+      <div class="panel social-panel">
+        <div class="eyebrow" id="players-world">BAY CITY</div>
+        <h2 id="players-title">Who’s in town.</h2>
+        <div id="crew-line" class="crew-line"></div>
+        <ul id="player-list" class="player-list"></ul>
+        <div id="leaderboard" class="leaderboard"></div>
+        <button id="close-players" class="text-button">CLOSE <kbd>P</kbd></button>
+      </div>
+    </section>
+    <section
+      id="jobs"
+      class="overlay hidden"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="jobs-title"
+    >
+      <div class="panel social-panel">
+        <div class="eyebrow">CO-OP JOBS</div>
+        <h2 id="jobs-title">Better together.</h2>
+        <p id="jobs-note">
+          Invite players into your crew from the player list (P), then start a job.
+        </p>
+        <ul id="job-list" class="job-list"></ul>
+        <button id="quit-job" class="text-button hidden">CALL OFF THE CURRENT JOB</button>
+        <button id="close-jobs" class="text-button">CLOSE <kbd>J</kbd></button>
+      </div>
+    </section>
     <div id="loading">
       <div class="loading-logo">SOLSTICE<span>BUILDING YOUR LITTLE ESCAPE</span></div>
       <div class="loading-track"><div></div></div>
@@ -341,7 +460,7 @@
       <div class="panel">
         <h2>Let’s get you moving.</h2>
         <p id="error-message"></p>
-        <button class="primary-button" onclick="location.reload()">TRY AGAIN ↗</button>
+        <button id="reload-button" class="primary-button">TRY AGAIN ↗</button>
       </div>
     </div>
     <script type="module" src="/src/main.ts"></script>

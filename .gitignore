@@ -9,7 +9,11 @@ playwright-report/
 # Environment and local overrides (never commit secrets)
 .env
 .env.*
+!.env.example
 *.local
+
+# Server database (accounts, sessions, saves)
+data/
 
 # Original third-party archives (large; prepared runtime copies live in public/assets/)
 Assets_Reference/

@@ -134,16 +134,19 @@ test('regional terrain keeps the city flat, changes elevation and grounds every 
   expect((WORLD.maxX - WORLD.minX) * (WORLD.maxZ - WORLD.minZ)).toBeGreaterThan(13e6);
   const world = new CollisionWorld([]),
     scene = new THREE.Scene();
-  const speeds = [];
+  const speeds = new Map<VehicleKind, number>();
   for (const kind of Object.keys(VEHICLE_TYPES) as VehicleKind[]) {
     const car = new Vehicle(scene, 0, 0xffffff, { x: 1150, z: -1250 }, 0, kind);
     for (let i = 0; i < 120; i++) car.update(1 / 60, drive, world);
     expect(car.position.y).toBeCloseTo(terrainHeight(car.position.x, car.position.z) + 0.05);
     expect(Math.abs(car.mesh.rotation.x)).toBeGreaterThan(0.001);
     expect(car.wheels.length).toBe(kind === 'motorcycle' ? 2 : 4);
-    speeds.push(car.speed);
+    speeds.set(kind, car.speed);
   }
-  expect(speeds[1]).toBeGreaterThan(speeds[3]);
+  // Supercars out-climb service vehicles, which out-climb the delivery van.
+  expect(speeds.get('ferrari')!).toBeGreaterThan(speeds.get('police')!);
+  expect(speeds.get('police')!).toBeGreaterThan(speeds.get('ambulance')!);
+  expect(speeds.get('f40')!).toBeGreaterThan(speeds.get('van')!);
 });
 
 test('street props block pedestrians and slow cars, then topple once after a fast impact', () => {

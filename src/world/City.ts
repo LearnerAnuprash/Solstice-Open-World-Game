@@ -6,6 +6,8 @@ import { seededRandom } from '../core/math.js';
 import { StaticBatch, type WorldUV, type ShadowCaster } from './StaticBatch.js';
 import { StreetProps } from './StreetProps.js';
 import { terrainHeight, biomeAt, WORLD } from './Terrain.js';
+import { SUBURB } from '../../shared/homes.js';
+import type { Neighborhood } from './Homes.js';
 import { createRegion } from './Region.js';
 import { CollisionWorld } from './CollisionWorld.js';
 import { SurfaceWorld } from './Surfaces.js';
@@ -126,6 +128,8 @@ export class City {
   })[] = [];
   /** Areas kept clear of random trees and rocks (farmyards and the like). */
   readonly reserved: (Position2D & { radius: number })[] = [];
+  /** Solstice Heights, built with the region. */
+  neighborhood!: Neighborhood;
   /** Wind turbine rotors, spun by `update`. */
   readonly turbines: THREE.Object3D[] = [];
   /** Terrain material, given photographed ground textures once they load. */
@@ -866,6 +870,7 @@ export class City {
    * goods, apply surface photos, and place furniture. Geometry is already built.
    */
   dress(assets: WorldAssets) {
+    this.neighborhood.paint();
     const image = (name: SurfaceName, map: 'diff' | 'nor_gl' = 'diff') =>
       (assets.texture(name, map)?.image as CanvasImageSource | undefined) ?? null;
     const photos: Record<FacadeName, SurfaceName> = {
@@ -955,6 +960,8 @@ export class City {
     if (this.terrainMaterial) dressTerrain(this.terrainMaterial, assets);
   }
   district(position: Position2D) {
+    if (Math.hypot(position.x - SUBURB.x, position.z - SUBURB.z) < SUBURB.radius)
+      return SUBURB.name;
     const biome = biomeAt(position);
     if (biome !== 'city')
       return {
