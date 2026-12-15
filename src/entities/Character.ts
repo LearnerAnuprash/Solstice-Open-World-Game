@@ -1,3 +1,4 @@
+import { EMOTES, type Emote } from './Emotes.js';
 import * as THREE from 'three';
 import { weaponModel, releaseWeapon } from './WeaponModel.js';
 import { Avatar } from './Avatar.js';
@@ -39,6 +40,8 @@ export class Character {
   /** Impact speed of the most recent hard landing, 0 when the last landing was soft. */
   lastLanding = 0;
   phase = 0;
+  /** A looping emote while standing still; moving cancels it. */
+  emote: Emote | null = null;
   constructor(scene: THREE.Scene) {
     const part = (
       geometry: THREE.BufferGeometry,
@@ -193,8 +196,10 @@ export class Character {
         pitch: input.pitch - this.recoil,
         reload: this.arsenal.reloading > 0,
         dead: this.vitals.dead,
+        clip: this.emote && this.speed < 0.15 ? EMOTES[this.emote] : undefined,
       },
     );
+    if (this.speed > 0.5) this.emote = null;
     if (!this.avatar) this.weaponMesh.position.set(0.3, 1, -0.2);
   }
   equip(slot: number) {

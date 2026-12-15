@@ -42,12 +42,21 @@ export class Input {
       Digit7: 'weapon7',
       Digit8: 'weapon8',
       Digit9: 'weapon9',
+      Enter: 'chat',
+      KeyP: 'players',
+      KeyJ: 'jobs',
+      KeyG: 'emote',
     };
     window.addEventListener('keydown', (event) => {
       if (['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement?.tagName ?? '')) return;
       // Browsers may deliver Escape after their own pointer-unlock event.
       if (event.code === 'Escape' && performance.now() - this.lastUnlock < 200) return;
-      if (['Space', 'Tab', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(event.code))
+      // Enter opens chat; its default action would submit the chat box it just focused.
+      if (
+        ['Space', 'Tab', 'Enter', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(
+          event.code,
+        )
+      )
         event.preventDefault();
       this.keys.add(event.code);
       if (!event.repeat && actions[event.code]) onAction(actions[event.code]!);

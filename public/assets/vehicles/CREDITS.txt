@@ -1,0 +1,77 @@
+Vehicle models converted by scripts/prepare-vehicles.mjs. Each file was rotated, scaled,
+merged by surface and given wheel pivots; the shapes are the authors' work.
+CC-BY licenses require this attribution: https://creativecommons.org/licenses/by/3.0/
+and https://creativecommons.org/licenses/by/4.0/. Kenney models are CC0 (public domain).
+
+audi-r8.glb
+  PP SuperCar01 Audi R8, Pink Planet Studios (user-supplied; see ASSETS.md)
+
+ferrari.glb
+  "Ferrari 458 Italia" by vicent091036
+  License: CC-BY 4.0, as credited in the three.js examples
+  Source: https://sketchfab.com/3d-models/ferrari-458-italia-57bf6cc56931426e87494f554df1dab6
+
+f40.glb
+  "Ferrari F40" by PuKkBuMXDD
+  License: CC-BY 3.0
+  Source: https://poly.pizza/m/RTwim9bhNd
+
+gtr.glb
+  "Nissan GTR" by David Sirera
+  License: CC-BY 3.0
+  Source: https://poly.pizza/m/a_HKCtYAv2W
+
+rx7.glb
+  "Mazda RX-7" by IvOfficial
+  License: CC-BY 3.0
+  Source: https://poly.pizza/m/SnIoWlh7S2
+
+muscle.glb
+  "2015 Dodge Challenger" by Grzybek
+  License: CC-BY 3.0
+  Source: https://poly.pizza/m/1jB8I4t5w4
+
+delorean.glb
+  "DeLorean DMC-12" by David Sirera
+  License: CC-BY 3.0
+  Source: https://poly.pizza/m/1uZKezeldGG
+
+luxury.glb
+  "Rolls Royce" by David Sirera
+  License: CC-BY 3.0
+  Source: https://poly.pizza/m/3DtJTlxgO_U
+
+police.glb
+  "Policecar" by Poly by Google
+  License: CC-BY 3.0
+  Source: https://poly.pizza/m/fNV37KgzlMC
+
+ambulance.glb
+  "Ambulance" by Poly by Google
+  License: CC-BY 3.0
+  Source: https://poly.pizza/m/8NOFImgkI5N
+
+motorcycle.glb
+  "Motorcycle" by jeremy
+  License: CC-BY 3.0
+  Source: https://poly.pizza/m/0lBe-ApqJs4
+
+taxi.glb
+  "Car Kit · taxi" by Kenney (kenney.nl)
+  License: CC0 1.0
+  Source: https://kenney.nl/assets/car-kit
+
+sedan.glb
+  "Car Kit · sedan" by Kenney (kenney.nl)
+  License: CC0 1.0
+  Source: https://kenney.nl/assets/car-kit
+
+suv.glb
+  "Car Kit · suv-luxury" by Kenney (kenney.nl)
+  License: CC0 1.0
+  Source: https://kenney.nl/assets/car-kit
+
+van.glb
+  "Car Kit · van" by Kenney (kenney.nl)
+  License: CC0 1.0
+  Source: https://kenney.nl/assets/car-kit

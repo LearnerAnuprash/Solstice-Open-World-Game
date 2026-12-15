@@ -57,7 +57,11 @@ export type Action =
   | 'weaponNext'
   | 'weaponPrevious'
   | 'accept'
-  | 'decline';
+  | 'decline'
+  | 'chat'
+  | 'players'
+  | 'jobs'
+  | 'emote';
 export interface Controls {
   throttle: number;
   steer: number;

@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { City } from '../world/City.js';
-import { VEHICLE_TYPES, type VehicleKind } from './VehicleTypes.js';
+import { TRAFFIC_KINDS, type VehicleKind } from './VehicleTypes.js';
 import { Vehicle } from './Vehicle.js';
 import { ROADS, VEHICLE_COLORS } from '../core/config.js';
 import { angleDelta, damp, distance2D, seededRandom } from '../core/math.js';
@@ -40,7 +40,7 @@ export class Traffic {
         VEHICLE_COLORS[i % VEHICLE_COLORS.length],
         point,
         angle,
-        (Object.keys(VEHICLE_TYPES) as VehicleKind[])[i % 6],
+        TRAFFIC_KINDS[i % TRAFFIC_KINDS.length],
       );
       this.drivers.push({ vehicle, route, target, cruise: 10 + rng() * 7 });
       this.vehicles.push(vehicle);
@@ -54,15 +54,7 @@ export class Traffic {
         { x: -570, z: 190 - i * 65 },
         0,
         (
-          [
-            'sports',
-            'ferrari',
-            'ambulance',
-            'police',
-            'motorcycle',
-            'lamborghini',
-            'motorcycle',
-          ] as VehicleKind[]
+          ['sports', 'ferrari', 'f40', 'police', 'motorcycle', 'gtr', 'motorcycle'] as VehicleKind[]
         )[i],
       );
       vehicle.parked = true;
