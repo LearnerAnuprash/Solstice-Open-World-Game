@@ -105,9 +105,29 @@ npm run test:server      # accounts, saves, homes, chat, voice pairing, crews an
 - **Saving happens only at home:** use the laptop on your desk. Cash, XP, missions, records, your look and the car parked in your driveway are saved to your account. Progress since your last save is lost if you leave without saving. The server rejects saves made outside your house and caps money a modified client could invent.
 - **Shared world:** up to 16 players per world; more open new worlds. Everyone sees each other's characters, cars, gunfire and emotes. Player damage is off in Solstice Heights and for anyone in passive mode (pause menu). Each client still runs its own traffic, pedestrians and police.
 - **Chat:** press Enter. Messages go to the whole world, `/c` to your crew, `/w name` to one player. Chat is rate limited and stripped of markup.
-- **Proximity voice:** turn it on in the pause menu (push to talk on V, or open microphone). The server only pairs players within 45 m and drops them beyond 55 m; voices are positioned in 3D and fade out with distance, so far-away players are never heard. Audio flows peer to peer over WebRTC; set `ICE_SERVERS` with a TURN server for players behind strict networks. Mute anyone from the player list.
+- **Proximity voice:** turn it on in the pause menu (push to talk on V, or open microphone). The server only pairs players within 45 m and drops them beyond 55 m; voices are positioned in 3D and fade out with distance, so far-away players are never heard. Audio flows peer to peer over WebRTC; for players behind strict networks (common on mobile data), set `TURN_URLS` and `TURN_SECRET` for a coturn relay and the server hands each player short-lived relay credentials. The AWS deployment below sets this up. Mute anyone from the player list.
 - **Crews and co-op jobs:** invite players from the player list (P), accept with Y, then the crew leader starts a job (J): _Convoy to Pine Hollow_ (every checkpoint needs the whole crew), _Supply Run_ (split up across six drops), _Creature Cull_ (defeat creatures around the villages together) and _Crew Street Race_ (winner earns double). The server checks progress from players' positions and pays everyone who completes it.
 - **Also:** send money to other players, a leaderboard of saved progress, join/leave notices, name tags that show who is speaking, and crewmates highlighted on the map.
+
+## Deploying to AWS
+
+`deploy/aws/solstice.yaml` is a CloudFormation stack sized for about 15–30 players at once, and `scripts/deploy-aws.mjs` drives it with the AWS CLI:
+
+- **One ARM server** (EC2 t4g.small: 2 vCPUs, 2 GB) runs the game server and the coturn voice relay. It has no SSH port. It is managed through Systems Manager, takes security updates automatically, and uses standard CPU credits, so a busy spell slows it down instead of adding charges.
+- **CloudFront** in front gives a free HTTPS address (`https://d….cloudfront.net`). Browsers only allow the microphone on HTTPS. CloudFront also carries the WebSocket and caches the game's models at locations near players. The server accepts traffic only from CloudFront.
+- **Saves** live on a separate encrypted disk with nightly snapshots (the last 7 are kept). The disk is snapshotted again if the stack is ever deleted.
+
+```sh
+aws login --profile solstice --region <region>   # sign in (any profile name; see AWS_PROFILE)
+npm run deploy:infra    # create the stack (CloudFront takes 5–15 min)
+npm run deploy          # build, upload and switch the server to this release
+npm run deploy:status   # address and health
+npm run deploy:infra -- --instance-type t4g.medium   # resize later (about a minute of downtime)
+```
+
+`SOLSTICE_REGION` picks the region (default `ap-southeast-2`). Set `GOOGLE_CLIENT_ID` when running `npm run deploy` to turn on Google sign-in, and add the CloudFront address to the OAuth client's authorized JavaScript origins. Every deploy re-applies `deploy/aws/bootstrap.sh` on the server, which installs Node and coturn, writes the configuration and keeps the last three releases. The voice relay's secret is generated on the server and never leaves it.
+
+Cost in Sydney is about $0.68 a day: the server about $0.51, its public IP $0.12, disks and backups about $0.05. CloudFront and data transfer at this scale stay within AWS's always-free allowances. Each 16-player world needs little CPU, so `t4g.medium` comfortably holds several worlds. Running more than one server would need a shared database instead of SQLite.
 
 ## Assets
 

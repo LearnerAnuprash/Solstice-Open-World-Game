@@ -17,7 +17,10 @@
     "server": "node --env-file-if-exists=.env server/index.ts",
     "start": "node --env-file-if-exists=.env server/index.ts",
     "dev:online": "node scripts/dev-online.mjs",
-    "test:server": "node --test 'server/test/*.test.ts'"
+    "test:server": "node --test 'server/test/*.test.ts'",
+    "deploy:infra": "node scripts/deploy-aws.mjs infra",
+    "deploy": "node scripts/deploy-aws.mjs release",
+    "deploy:status": "node scripts/deploy-aws.mjs status"
   },
   "license": "UNLICENSED",
   "type": "module",

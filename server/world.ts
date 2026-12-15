@@ -25,6 +25,8 @@ export interface IceServer {
   username?: string;
   credential?: string;
 }
+/** The STUN/TURN servers for one account; TURN credentials are minted per player. */
+export type IceProvider = (userId: number) => IceServer[];
 
 export class Player {
   readonly id = randomBytes(9).toString('base64url');
@@ -130,8 +132,8 @@ export class World {
   readonly homes = new Map<number, Player>();
   readonly name: string;
   private readonly store: Store;
-  private readonly ice: IceServer[];
-  constructor(name: string, store: Store, ice: IceServer[]) {
+  private readonly ice: IceProvider;
+  constructor(name: string, store: Store, ice: IceProvider) {
     this.name = name;
     this.store = store;
     this.ice = ice;
@@ -188,7 +190,7 @@ export class World {
       homes: this.homeList(),
       chat: this.chat,
       jobs: JOBS.map(({ kind: _kind, ...job }) => job),
-      ice: this.ice,
+      ice: this.ice(player.userId),
     });
     this.broadcast({ type: 'join', player: player.info() }, player);
     this.broadcast({ type: 'homes', homes: this.homeList() });
@@ -511,8 +513,8 @@ export class Hub {
   private readonly online = new Map<number, Player>();
   private readonly timer: NodeJS.Timeout;
   private readonly store: Store;
-  private readonly ice: IceServer[];
-  constructor(store: Store, ice: IceServer[]) {
+  private readonly ice: IceProvider;
+  constructor(store: Store, ice: IceProvider) {
     this.store = store;
     this.ice = ice;
     this.timer = setInterval(() => {
