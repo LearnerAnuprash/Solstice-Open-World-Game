@@ -286,8 +286,12 @@ export class Avatar {
     this.rotate('lowerarm_r', armed ? -0.25 : -0.12);
     this.rotate('spine_02', speed > 8 ? 0.08 : Math.sin(phase * 0.25) * 0.012);
   }
-  /** Turn a joint about the avatar's own side-to-side axis, on top of the animation. */
-  private turn(name: string, angle: number) {
+  /**
+   * Turn a joint on top of the animation, about one of the avatar's own axes: side to side
+   * (x, tips it forward or back), up (y, swings it left or right) or front to back (z, raises
+   * it out to the side; positive toward the avatar's right).
+   */
+  private turn(name: string, angle: number, axis: 'x' | 'y' | 'z' = 'x') {
     const bone = this.joints.get(name)?.bone;
     if (!bone || !angle) return;
     if (!this.turned.has(bone)) {
@@ -297,7 +301,9 @@ export class Avatar {
       this.turned.add(bone);
     }
     this.root.getWorldQuaternion(this.aimWorld);
-    this.aimAxis.set(1, 0, 0).applyQuaternion(this.aimWorld);
+    this.aimAxis
+      .set(+(axis === 'x'), +(axis === 'y'), +(axis === 'z'))
+      .applyQuaternion(this.aimWorld);
     bone.parent!.getWorldQuaternion(this.aimParent);
     this.delta.setFromAxisAngle(this.aimAxis, angle);
     this.rotation.copy(this.aimParent).invert().multiply(this.delta).multiply(this.aimParent);
@@ -308,6 +314,50 @@ export class Avatar {
     const seated = SEATED[pose];
     this.pose(0, 0, false, 0, false, dt, { clip: seated.clip, still: true });
     if (this.animator) for (const [joint, angle] of seated.turns) this.turn(joint, angle);
+  }
+  /**
+   * Holding on to a trunk or a branch: knees out around the wood and drawn up against it,
+   * hands up the bark, head back to look up. Each hand reaches in turn with the opposite
+   * knee, as `phase` goes round.
+   */
+  climb(phase: number, dt: number) {
+    this.pose(0, 0, false, 0, false, dt, { clip: 'Idle_Loop', still: true });
+    if (!this.animator) return;
+    const reach = Math.sin(phase);
+    for (const [side, sign] of [
+      ['l', -1],
+      ['r', 1],
+    ] as const) {
+      const hand = 0.5 + 0.5 * reach * (side === 'l' ? 1 : -1);
+      const knee = 1 - hand;
+      this.turn(`thigh_${side}`, sign * 0.5, 'z');
+      this.turn(`thigh_${side}`, 0.9 + 0.55 * knee);
+      this.turn(`calf_${side}`, -1.35 - 0.35 * knee);
+      this.turn(`calf_${side}`, -sign * 0.55, 'z');
+      this.turn(`foot_${side}`, 0.35);
+      this.turn(`upperarm_${side}`, -sign * 0.15, 'z');
+      this.turn(`upperarm_${side}`, 2.1 + 0.55 * hand);
+      this.turn(`lowerarm_${side}`, -0.45 - 0.6 * (1 - hand));
+    }
+    this.turn('spine_01', 0.06);
+    this.turn('neck_01', 0.3);
+    this.turn('Head', 0.2);
+  }
+  /** Astride a branch: legs down either side of it; the arms free to hold a weapon. */
+  perch(dt: number, extra: Partial<RigState>) {
+    this.pose(0, 0, !!extra.armed, extra.attack ?? 0, false, dt, {
+      ...extra,
+      clip: 'Sitting_Idle_Loop',
+    });
+    if (!this.animator) return;
+    for (const [side, sign] of [
+      ['l', 1],
+      ['r', -1],
+    ] as const) {
+      this.turn(`thigh_${side}`, -0.45);
+      this.turn(`thigh_${side}`, sign * 0.3, 'y');
+      this.turn(`calf_${side}`, 0.25);
+    }
   }
   /** A joint's position in the avatar's own frame, as posed this frame. */
   jointPosition(name: string, target: THREE.Vector3) {

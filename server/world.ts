@@ -897,6 +897,8 @@ export class World {
       x: p.state.x,
       z: p.state.z,
       dead: p.state.dead,
+      // Feet higher than a creature can lunge.
+      aloft: (p.state.climb?.height ?? 0) > 1.4,
     }));
     this.traffic.step(dt, clock, people, [...this.cars.values()]);
     for (const bite of this.creatures.step(dt, clock, people, this.siege()))

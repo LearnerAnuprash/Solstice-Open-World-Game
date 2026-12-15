@@ -26,6 +26,8 @@ const round = (n: number, places = 1) => {
 export interface Walker extends Point {
   id: string;
   dead: boolean;
+  /** Up a tree, out of a creature's reach: it can only wait below. */
+  aloft?: boolean;
 }
 
 // ----- traffic --------------------------------------------------------------------------
@@ -311,7 +313,13 @@ export class CreatureSim {
       creature.target = target?.id ?? null;
       if (creature.windup > 0) {
         creature.windup = Math.max(0, creature.windup - dt);
-        if (!creature.windup && target && distanceTo(target) < 2.7 && lineOfSight(creature, target))
+        if (
+          !creature.windup &&
+          target &&
+          !target.aloft &&
+          distanceTo(target) < 2.7 &&
+          lineOfSight(creature, target)
+        )
           bites.push({ player: target.id, creature: creature.i, damage: stats.damage });
       } else if (
         target &&

@@ -34,8 +34,8 @@ For a solo-only deployment, serve the complete `dist/` directory with a static H
 | ---------------- | --------------------------------------------------------------- |
 | W A S D / arrows | Drive or move on foot                                           |
 | Shift            | Nitro while driving; sprint on foot                             |
-| Space            | Handbrake in a car; jump on foot                                |
-| E                | Enter/exit a vehicle; buy, rob, drill the vault, sleep          |
+| Space            | Handbrake in a car; jump on foot; leap at or push off a tree    |
+| E                | Enter/exit a vehicle; climb a tree; buy, rob, drill, sleep      |
 | Y / N            | Accept or decline a job someone offers you                      |
 | Mouse movement   | Look around with pointer capture; drag fallback if unavailable  |
 | Right mouse held | Aim on foot; use the sniper scope when equipped                 |
@@ -63,6 +63,7 @@ The game pauses when its window loses focus. Pause and the map clear firing/aim 
 
 - The playable character and nearby pedestrians use the supplied Quaternius meshes and independently cloned skeletons. The 43-clip Universal Animation Library provides idle, walk, jog, sprint, jump, pistol, reload, punch, sword and death poses. Clips are retargeted to retain body proportions; weapons attach to the animated right hand.
 - Health and stamina use thicker, fixed bars in the top-left corner. Walking is 6.5 m/s, sprinting 11 m/s, and aiming 3.2 m/s. Sprinting and jumping consume stamina.
+- **Climbing trees:** walk up to a trunk and press E, or run and jump at it to catch hold higher up. W and S climb, A and D move around the trunk. Climbing follows each tree's real trunk and branches. At a broadleaf's fork you climb out along the branch on your side, on hands and knees, until it gets too thin to hold you. E sits you down on the branch (or in a palm's crown), where you rest and can aim and shoot. A pine's whorls work like a ladder and you can rest on them anywhere. A smooth palm is a hard, inchworm climb all the way to the fronds. Hand-over-hand costs stamina, and on a bare trunk your grip gives out when it runs out. E lets go and Space pushes off, and falls hurt as usual. Cacti only prick. Creatures can't reach you up a tree; they wait below. Leaves between the camera and you fade so you can see yourself in the crown, but to everyone else the tree looks the same: a good place to hide.
 - Long falls, gunfire, explosions, hostile creatures and being run over cause damage; crashing your own car does not. Death returns you to the nearest hospital after three simulation seconds with health, stamina and ammunition restored. Hospital entrances heal injuries.
 - Pine Hollow and Sundust Village use the medieval kit's actual walls, windows, doors, tiled roofs, chimneys, wagons, crates and fences. Repeated surfaces are instanced and share materials/textures.
 - Sixteen Imps and Puglins keep to dens around the two villages. Creatures wander, pursue nearby players, telegraph melee attacks, respect building cover and take firearm, melee, rocket and player-vehicle damage. Defeated creatures respawn after at least 45 seconds, only when nobody is within 110 m. Online, the server runs them, so every player meets the same creatures.

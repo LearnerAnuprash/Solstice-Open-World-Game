@@ -71,6 +71,20 @@ export interface PlayerState {
   emote?: string;
   /** The police after this player, a few times a second while wanted. */
   cops?: CopSnapshot;
+  /** Up a tree. */
+  climb?: ClimbPose;
+}
+
+/**
+ * A player up a tree: sitting on a branch or holding on, how the body is tipped (radians),
+ * how high the feet are above the ground, and the pace of the hands (m/s, negative going down).
+ */
+export interface ClimbPose {
+  perch: boolean;
+  pitch: number;
+  roll: number;
+  height: number;
+  rate: number;
 }
 
 /**
@@ -440,6 +454,22 @@ export function parseState(m: Obj): PlayerState | null {
   if (str(m.emote, 24) && /^[a-z]+$/.test(m.emote)) state.emote = m.emote;
   const cops = parseCops(m.cops);
   if (cops) state.cops = cops;
+  const climb = m.climb;
+  if (
+    isObj(climb) &&
+    typeof climb.perch === 'boolean' &&
+    finite(climb.pitch) &&
+    finite(climb.roll) &&
+    finite(climb.height) &&
+    finite(climb.rate)
+  )
+    state.climb = {
+      perch: climb.perch,
+      pitch: Math.max(-Math.PI, Math.min(Math.PI, climb.pitch)),
+      roll: Math.max(-Math.PI, Math.min(Math.PI, climb.roll)),
+      height: Math.max(0, Math.min(80, climb.height)),
+      rate: Math.max(-5, Math.min(5, climb.rate)),
+    };
   return state;
 }
 

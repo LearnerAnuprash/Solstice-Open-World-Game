@@ -9,6 +9,7 @@ import { Arsenal } from '../game/Weapons.js';
 import { damp, angleDelta } from '../core/math.js';
 import type { City } from '../world/City.js';
 import type { Input } from '../core/Input.js';
+import type { ClimbPose } from '../../shared/protocol.js';
 
 const skin = new THREE.MeshStandardMaterial({ color: 0xc99d7c, roughness: 0.9 });
 const shirt = new THREE.MeshStandardMaterial({ color: 0xc3e5cd, roughness: 0.85 });
@@ -42,6 +43,10 @@ export class Character {
   phase = 0;
   /** A looping emote while standing still; moving cancels it. */
   emote: Emote | null = null;
+  /** Up a tree, as the climb holds the body; null on the ground. */
+  climbing: (ClimbPose & { phase: number }) | null = null;
+  /** Sideways speed carried through the air, such as a push off a tree trunk. */
+  readonly drift = new THREE.Vector3();
   constructor(scene: THREE.Scene) {
     const part = (
       geometry: THREE.BufferGeometry,
@@ -87,7 +92,18 @@ export class Character {
   }
   /** What other players need to draw this character. */
   snapshot() {
-    return {
+    const state: {
+      x: number;
+      y: number;
+      z: number;
+      angle: number;
+      speed: number;
+      weapon: number;
+      aiming: boolean;
+      dead: boolean;
+      health: number;
+      climb?: ClimbPose;
+    } = {
       x: this.position.x,
       y: this.position.y,
       z: this.position.z,
@@ -98,6 +114,11 @@ export class Character {
       dead: this.vitals.dead,
       health: this.vitals.health,
     };
+    if (this.climbing) {
+      const { phase: _phase, ...climb } = this.climbing;
+      state.climb = climb;
+    }
+    return state;
   }
   useReference(assets: ReferenceAssets, appearance: Appearance) {
     this.weaponMesh.removeFromParent();
@@ -154,6 +175,10 @@ export class Character {
       this.position.x -= Math.sin(desired) * this.speed * dt;
       this.position.z -= Math.cos(desired) * this.speed * dt;
     }
+    if (!this.grounded) {
+      this.position.x += this.drift.x * dt;
+      this.position.z += this.drift.z * dt;
+    }
     city.resolve(this.position, 0.4, 0, 0, this.position.y - 0.3);
     const wasGrounded = this.grounded;
     this.verticalSpeed -= 19 * dt;
@@ -169,6 +194,7 @@ export class Character {
       if (this.lastLanding) this.vitals.damage((this.lastLanding - 14) * 5.5, 'fall');
       this.position.y = ground;
       this.verticalSpeed = 0;
+      this.drift.set(0, 0, 0);
     }
     this.attackPose = Math.max(0, this.attackPose - dt);
     if (this.aiming || this.firstPerson || input.firing || input.has('KeyF') || this.attackPose > 0)
@@ -201,6 +227,33 @@ export class Character {
     );
     if (this.speed > 0.5) this.emote = null;
     if (!this.avatar) this.weaponMesh.position.set(0.3, 1, -0.2);
+  }
+  /**
+   * Up a tree, where the climb has already placed the body: hands on the wood while
+   * climbing, and a weapon to hand once sitting on a branch.
+   */
+  climbFrame(dt: number, input: Input, pose: ClimbPose & { phase: number }) {
+    this.climbing = pose;
+    this.emote = null;
+    this.aiming =
+      pose.perch &&
+      !!input.aiming &&
+      !!this.arsenal.weapon.magazine &&
+      !this.vitals.dead &&
+      !this.arsenal.reloading;
+    this.recoil = damp(this.recoil, 0, 12, dt);
+    this.attackPose = Math.max(0, this.attackPose - dt);
+    this.weaponMesh.visible = pose.perch && !this.vitals.dead;
+    if (pose.perch)
+      this.avatar?.perch(dt, {
+        armed: !!this.arsenal.weapon.magazine,
+        attack: this.attackPose,
+        sword: this.arsenal.weapon.kind === 'sword',
+        aiming: this.aiming || input.firing,
+        pitch: input.pitch - this.recoil,
+        reload: this.arsenal.reloading > 0,
+      });
+    else this.avatar?.climb(pose.phase, dt);
   }
   equip(slot: number) {
     this.arsenal.equip(slot);
