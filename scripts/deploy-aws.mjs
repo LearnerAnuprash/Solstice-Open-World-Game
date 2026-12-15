@@ -4,22 +4,23 @@
 //   npm run deploy                                           build and ship a release
 //   npm run deploy:status                                    show the address and health
 //
-// Uses the AWS CLI with AWS_PROFILE (default "solstice") and SOLSTICE_REGION (default
-// ap-southeast-2). Set GOOGLE_CLIENT_ID when deploying to turn on Google sign-in.
+// Uses the AWS CLI with AWS_PROFILE (default "solstice", or the AWS_ACCESS_KEY_ID credentials
+// when those are set, as in GitHub Actions) and SOLSTICE_REGION (default ap-southeast-2).
+// Set GOOGLE_CLIENT_ID when deploying to turn on Google sign-in.
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const STACK = process.env.SOLSTICE_STACK ?? 'solstice';
 const REGION = process.env.SOLSTICE_REGION ?? 'ap-southeast-2';
-const PROFILE = process.env.AWS_PROFILE ?? 'solstice';
+const PROFILE = process.env.AWS_PROFILE ?? (process.env.AWS_ACCESS_KEY_ID ? '' : 'solstice');
 const TEMPLATE = 'deploy/aws/solstice.yaml';
 const UBUNTU = '/aws/service/canonical/ubuntu/server/24.04/stable/current/arm64/hvm/ebs-gp3/ami-id';
 
 function aws(args, { json = true, quiet = false, stream = false } = {}) {
-  const full = [...args, '--region', REGION, '--profile', PROFILE];
+  const full = [...args, '--region', REGION, ...(PROFILE ? ['--profile', PROFILE] : [])];
   if (json) full.push('--output', 'json');
   const result = spawnSync('aws', full, {
     encoding: 'utf8',
@@ -232,6 +233,8 @@ async function waitForCommand(command, instance) {
 function status() {
   const out = outputs();
   console.log(`\nGame:     ${out.Url}`);
+  // The game's address for the GitHub deployment record.
+  if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `url=${out.Url}\n`);
   console.log(`Server:   ${out.InstanceId} at ${out.PublicIp}`);
   try {
     const health = execFileSync('curl', ['-fsS', '--max-time', '10', `${out.Url}/health`], {

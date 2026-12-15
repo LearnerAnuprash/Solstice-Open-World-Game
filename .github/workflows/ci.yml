@@ -1,0 +1,31 @@
+# Checks every pull request and every push to staging. deploy.yml runs the same checks
+# before releasing production.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [staging]
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Format, types, build and tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run format:check
+      - run: npm run build
+      - name: Server tests (accounts, saves, world, voice relay)
+        run: npm run test:server
+      - name: Simulation tests (no browser)
+        run: npm run test:systems

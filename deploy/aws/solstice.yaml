@@ -24,6 +24,15 @@ Parameters:
   CloudFrontPrefixList:
     Type: String
     Description: The com.amazonaws.global.cloudfront.origin-facing managed prefix list.
+  GitHubRepository:
+    Type: String
+    Default: LearnerAnuprash/Solstice-Open-World-Game
+    Description: >-
+      owner/name of the GitHub repository whose "production" environment deploys releases
+      (.github/workflows/deploy.yml). Empty turns deploys from GitHub off.
+
+Conditions:
+  DeployFromGitHub: !Not [!Equals [!Ref GitHubRepository, '']]
 
 Resources:
   ReleaseBucket:
@@ -242,6 +251,57 @@ Resources:
             OriginRequestPolicyId: 216adef6-5c7f-47e4-b989-5492eafa07d3
       Tags: [{ Key: Project, Value: solstice }]
 
+  # Lets GitHub Actions sign in without stored keys. IAM allows one per URL per account.
+  GitHubOidcProvider:
+    Type: AWS::IAM::OIDCProvider
+    Condition: DeployFromGitHub
+    Properties:
+      Url: https://token.actions.githubusercontent.com
+      ClientIdList: [sts.amazonaws.com]
+      Tags: [{ Key: Project, Value: solstice }]
+
+  # Only jobs in the repository's "production" environment, which GitHub limits to the
+  # production branch, can use this role: upload a release, run it on this server, refresh
+  # CloudFront. Nothing else in the account.
+  DeployRole:
+    Type: AWS::IAM::Role
+    Condition: DeployFromGitHub
+    Properties:
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Federated: !Ref GitHubOidcProvider }
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: !Sub repo:${GitHubRepository}:environment:production
+      Policies:
+        - PolicyName: release
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: cloudformation:DescribeStacks
+                Resource: !Ref AWS::StackId
+              - Effect: Allow
+                Action: [s3:PutObject, s3:GetObject]
+                Resource: !Sub ${ReleaseBucket.Arn}/releases/*
+              - Effect: Allow
+                Action: ssm:SendCommand
+                Resource:
+                  - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/${Instance}
+                  - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}::document/AWS-RunShellScript
+              - Effect: Allow
+                Action: [ssm:DescribeInstanceInformation, ssm:GetCommandInvocation]
+                Resource: '*'
+              - Effect: Allow
+                Action: cloudfront:CreateInvalidation
+                Resource: !Sub arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${Distribution}
+      Tags: [{ Key: Project, Value: solstice }]
+
 Outputs:
   Url:
     Description: The game
@@ -256,3 +316,7 @@ Outputs:
     Value: !Ref DataVolume
   ReleaseBucket:
     Value: !Ref ReleaseBucket
+  DeployRoleArn:
+    Condition: DeployFromGitHub
+    Description: The AWS_DEPLOY_ROLE_ARN variable of the GitHub "production" environment
+    Value: !GetAtt DeployRole.Arn

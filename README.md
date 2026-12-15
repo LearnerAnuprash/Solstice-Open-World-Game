@@ -129,6 +129,16 @@ npm run deploy:infra -- --instance-type t4g.medium   # resize later (about a min
 
 Cost in Sydney is about $0.68 a day: the server about $0.51, its public IP $0.12, disks and backups about $0.05. CloudFront and data transfer at this scale stay within AWS's always-free allowances. Each 16-player world needs little CPU, so `t4g.medium` comfortably holds several worlds. Running more than one server would need a shared database instead of SQLite.
 
+### CI and automatic deploys
+
+- **Checks** (`.github/workflows/ci.yml`) run on every pull request and every push to `staging`: formatting, types, the build, `npm run test:server` and `npm run test:systems`. The browser tests (`npm test`) drive the full game in Chrome and stay a local step.
+- **Deploys** (`.github/workflows/deploy.yml`) run on every push to `production`: the same checks, then the same release as `npm run deploy`. Merging `staging` into `production` ships the game. A release can also be re-run from the Actions tab.
+
+GitHub Actions signs in to AWS without stored keys. The stack's `DeployRole` trusts only jobs in this repository's `production` environment, and it can only upload a release, run it on this server and refresh CloudFront. Setup, done once:
+
+1. `npm run deploy:infra` creates the role. For a fork, change `GitHubRepository` in `deploy/aws/solstice.yaml` first.
+2. In the GitHub repository settings, create the `production` environment, allow only the `production` branch to deploy to it, and add the environment variable `AWS_DEPLOY_ROLE_ARN` set to the stack's `DeployRoleArn` output. Add `GOOGLE_CLIENT_ID` there too if you use Google sign-in; without it the server keeps its current setting.
+
 ## Assets
 
 See [ASSETS.md](ASSETS.md) for model sources and included license texts. The original archives are not committed; to reproduce the prepared runtime content, place them in `Assets_Reference/` and run:
