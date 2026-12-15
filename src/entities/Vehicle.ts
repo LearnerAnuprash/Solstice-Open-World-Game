@@ -278,7 +278,7 @@ export class Vehicle {
   get inSeatView() {
     return this.seatView;
   }
-  /** Where a motorcycle rider's avatar sits, in the vehicle's own frame. */
+  /** Where a motorcycle rider's avatar sits, in the body's own frame. */
   static readonly SADDLE = Object.freeze({ x: 0, y: 0.3, z: 0.3 });
   /** Where a model's driver sits, relative to the cabin's default eye; zero until loaded. */
   private readonly eyeOffset = new THREE.Vector3();
@@ -313,10 +313,24 @@ export class Vehicle {
   /** World position of the driver's eyes (or the front passenger's), following the body. */
   eye(target: THREE.Vector3, passenger = false) {
     this.body.updateWorldMatrix(true, false);
+    return this.seatEye(passenger ? 1 : 0, target).applyMatrix4(this.body.matrixWorld);
+  }
+  /**
+   * Where a seat's eyes are in the body's own frame: 0 is the driver's, 1 the front
+   * passenger's (a motorcycle's pillion), 2 and 3 the back seats.
+   */
+  seatEye(seat: number, target: THREE.Vector3) {
     target.copy(EYES[this.cabin]).add(this.eyeOffset);
-    if (passenger && this.kind !== 'motorcycle') target.x = -target.x;
-    else if (passenger) target.z += 0.55;
-    return target.applyMatrix4(this.body.matrixWorld);
+    if (this.kind === 'motorcycle') {
+      if (seat) target.z += 0.55;
+      return target;
+    }
+    if (seat % 2) target.x = -target.x;
+    if (seat >= 2) {
+      target.y -= 0.04;
+      target.z += 0.7;
+    }
+    return target;
   }
   updateCockpit(dt: number) {
     this.cockpit?.update(dt, this.steering, this.speed, this.specs.speed, this.boosting);

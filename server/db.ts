@@ -2,7 +2,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
-import type { Appearance, Progress } from '../shared/protocol.ts';
+import type { Appearance, Garage, Progress } from '../shared/protocol.ts';
 
 export interface UserRow {
   id: number;
@@ -19,6 +19,8 @@ export interface ProfileRow {
   home_plot: number | null;
   saved_at: number | null;
   created_at: number;
+  /** Cars kept in the garage at home; null until the first visit after garages arrived. */
+  garage: Garage | null;
 }
 
 export const DEFAULT_PROGRESS: Progress = Object.freeze({
@@ -63,6 +65,10 @@ export class Store {
         created_at INTEGER NOT NULL
       );
     `);
+    // Added with garages: databases from before get the column in place.
+    const columns = this.db.prepare('PRAGMA table_info(profiles)').all() as { name: string }[];
+    if (!columns.some((c) => c.name === 'garage'))
+      this.db.exec('ALTER TABLE profiles ADD COLUMN garage TEXT');
   }
   close() {
     this.db.close();
@@ -113,13 +119,18 @@ export class Store {
   }
   profile(userId: number): ProfileRow | null {
     const row = this.db.prepare('SELECT * FROM profiles WHERE user_id = ?').get(userId) as
-      | (Omit<ProfileRow, 'appearance' | 'progress'> & { appearance: string; progress: string })
+      | (Omit<ProfileRow, 'appearance' | 'progress' | 'garage'> & {
+          appearance: string;
+          progress: string;
+          garage: string | null;
+        })
       | undefined;
     if (!row) return null;
     return {
       ...row,
       appearance: JSON.parse(row.appearance),
       progress: { ...DEFAULT_PROGRESS, ...JSON.parse(row.progress) },
+      garage: row.garage ? JSON.parse(row.garage) : null,
     };
   }
   nameTaken(name: string, exceptUser: number) {
@@ -141,6 +152,12 @@ export class Store {
   }
   setHome(userId: number, plot: number) {
     this.db.prepare('UPDATE profiles SET home_plot = ? WHERE user_id = ?').run(plot, userId);
+  }
+  /** The garage is saved the moment it changes, not at the laptop: kept cars are never lost. */
+  saveGarage(userId: number, garage: Garage) {
+    this.db
+      .prepare('UPDATE profiles SET garage = ? WHERE user_id = ?')
+      .run(JSON.stringify(garage), userId);
   }
   saveProgress(userId: number, progress: Progress, appearance: Appearance) {
     const at = Date.now();

@@ -3,46 +3,49 @@ import type { City } from '../world/City.js';
 import { TRAFFIC_KINDS, type VehicleKind } from './VehicleTypes.js';
 import { Vehicle } from './Vehicle.js';
 import { ROADS, VEHICLE_COLORS } from '../core/config.js';
-import { angleDelta, damp, distance2D, seededRandom } from '../core/math.js';
+import { angleDelta, damp, distance2D, forward } from '../core/math.js';
 import type { Position2D } from '../core/types.js';
+import { PATROL_CARS, TRAFFIC_FIELDS, trafficPlan } from '../../shared/npcs.js';
 interface Driver {
   vehicle: Vehicle;
   route: Position2D[];
   target: number;
   cruise: number;
 }
+/** Where the server last said a traffic car was, and when (performance.now()). */
+interface Sighting {
+  x: number;
+  z: number;
+  angle: number;
+  speed: number;
+  at: number;
+}
 
+/**
+ * The city's traffic: cars looping around blocks, braking for what is ahead and taking
+ * turns at the lights. Offline this game drives them; online the server does, so every
+ * player sees the same cars in the same places, and this only draws what it reports.
+ */
 export class Traffic {
   readonly drivers: Driver[] = [];
   readonly vehicles: Vehicle[] = [];
+  private readonly sightings = new Map<Vehicle, Sighting>();
+  /** Where each parked street car belongs. */
+  private readonly spots = new Map<Vehicle, { x: number; z: number; angle: number }>();
+  /** When the server last reported traffic (performance.now()); 0 before it ever has. */
+  private reportedAt = 0;
   constructor(scene: THREE.Scene, count = 36) {
-    const rng = seededRandom(241);
-    for (let i = 0; i < count; i++) {
-      const left = Math.floor(rng() * 7),
-        top = Math.floor(rng() * 7);
-      const right = Math.min(8, left + 1 + Math.floor(rng() * 3)),
-        bottom = Math.min(8, top + 1 + Math.floor(rng() * 3));
-      const route = [
-        { x: ROADS[left] + 5, z: ROADS[bottom] - 5 },
-        { x: ROADS[left] + 5, z: ROADS[top] + 5 },
-        { x: ROADS[right] - 5, z: ROADS[top] + 5 },
-        { x: ROADS[right] - 5, z: ROADS[bottom] - 5 },
-      ];
-      const target = i % 4,
-        start = route[(target + 3) % 4],
-        end = route[target],
-        mix = rng();
-      const point = { x: start.x + (end.x - start.x) * mix, z: start.z + (end.z - start.z) * mix };
-      const angle = Math.atan2(-(end.x - start.x), -(end.z - start.z));
+    for (const lane of trafficPlan(count)) {
+      const patrol = PATROL_CARS.includes(lane.id);
       const vehicle = new Vehicle(
         scene,
-        i + 1,
-        VEHICLE_COLORS[i % VEHICLE_COLORS.length],
-        point,
-        angle,
-        TRAFFIC_KINDS[i % TRAFFIC_KINDS.length],
+        lane.id,
+        patrol ? 0xffffff : VEHICLE_COLORS[(lane.id - 1) % VEHICLE_COLORS.length],
+        lane,
+        lane.angle,
+        patrol ? 'police' : TRAFFIC_KINDS[(lane.id - 1) % TRAFFIC_KINDS.length],
       );
-      this.drivers.push({ vehicle, route, target, cruise: 10 + rng() * 7 });
+      this.drivers.push({ vehicle, route: lane.route, target: lane.target, cruise: lane.cruise });
       this.vehicles.push(vehicle);
     }
     // Parked cars make the coastal promenade an easy place to switch rides.
@@ -59,6 +62,7 @@ export class Traffic {
       );
       vehicle.parked = true;
       this.vehicles.push(vehicle);
+      this.spots.set(vehicle, { x: vehicle.position.x, z: vehicle.position.z, angle: 0 });
     }
     for (const [x, z, kind] of [
       [-520, 258, 'ambulance'],
@@ -76,6 +80,86 @@ export class Traffic {
       );
       car.parked = true;
       this.vehicles.push(car);
+      this.spots.set(car, { x, z, angle: 0 });
+    }
+  }
+  /**
+   * A street car someone had taken is the city's again: a parked one goes back to its spot,
+   * a traffic car back onto its loop (the server's next report says exactly where). False
+   * for cars that are not the city's.
+   */
+  restore(vehicle: Vehicle) {
+    const spot = this.spots.get(vehicle);
+    if (spot) {
+      vehicle.teleport(spot, spot.angle);
+      vehicle.parked = true;
+      return true;
+    }
+    const driver = this.drivers.find((d) => d.vehicle === vehicle);
+    if (!driver) return false;
+    this.sightings.delete(vehicle);
+    // The corner farthest from where it was left, heading for the next one.
+    const from = driver.route.reduce((best, corner) =>
+      distance2D(corner, vehicle.position) > distance2D(best, vehicle.position) ? corner : best,
+    );
+    const index = driver.route.indexOf(from);
+    const to = driver.route[(index + 1) % driver.route.length];
+    vehicle.teleport(from, Math.atan2(-(to.x - from.x), -(to.z - from.z)));
+    driver.target = (index + 1) % driver.route.length;
+    vehicle.parked = false;
+    vehicle.controlled = false;
+    return true;
+  }
+  /** Police cruisers out on patrol: in traffic, not taken by anyone. */
+  get patrols() {
+    return this.drivers
+      .map((driver) => driver.vehicle)
+      .filter((car) => car.kind === 'police' && car.mesh.parent && !car.controlled && !car.netId);
+  }
+  /** Online: the server is driving, and reported within the last few seconds. */
+  get remote() {
+    return this.reportedAt > 0 && performance.now() - this.reportedAt < 3000;
+  }
+  /** The server's traffic near this player (TRAFFIC_FIELDS numbers per car). */
+  report(numbers: number[], now = performance.now()) {
+    this.reportedAt = now;
+    for (let i = 0; i + TRAFFIC_FIELDS <= numbers.length; i += TRAFFIC_FIELDS) {
+      const [id, x, z, angle, speed, target] = numbers.slice(i, i + TRAFFIC_FIELDS);
+      const driver = this.drivers[id - 1];
+      if (!driver) continue;
+      // Kept in step, so the game can drive on smoothly if the server goes quiet.
+      driver.target = target % driver.route.length;
+      this.sightings.set(driver.vehicle, { x, z, angle, speed, at: now });
+    }
+  }
+  private followedAt = 0;
+  /** Follow the server's cars: glide toward where each one should be by now. */
+  private follow(dt: number, now: number) {
+    // At least the real time since last: a slow frame rate mustn't leave the cars trailing.
+    const glide = Math.max(dt, this.followedAt ? Math.min(1, (now - this.followedAt) / 1000) : 0);
+    this.followedAt = now;
+    for (const driver of this.drivers) {
+      const car = driver.vehicle;
+      const seen = this.sightings.get(car);
+      if (!seen || car.controlled || car.netId || !car.mesh.parent) continue;
+      car.previousPosition.copy(car.position);
+      // Carry on along its heading for the moments since the report, but not for long.
+      const ahead = Math.min(0.6, (now - seen.at) / 1000) * seen.speed;
+      const step = forward(seen.angle);
+      const x = seen.x + step.x * ahead,
+        z = seen.z + step.z * ahead;
+      if (Math.hypot(x - car.position.x, z - car.position.z) > 25) {
+        car.position.x = x;
+        car.position.z = z;
+        car.angle = seen.angle;
+      } else {
+        car.position.x = damp(car.position.x, x, 8, glide);
+        car.position.z = damp(car.position.z, z, 8, glide);
+        car.angle += angleDelta(car.angle, seen.angle) * Math.min(1, glide * 8);
+      }
+      car.speed = seen.speed;
+      car.alignToGround();
+      car.animate(dt);
     }
   }
   update(
@@ -88,6 +172,14 @@ export class Traffic {
     // Shared cars (online) are moved by whoever drives them, not by traffic.
     for (const car of this.vehicles)
       if (car.parked && !car.controlled && !car.netId) car.animate(dt);
+    const now = performance.now();
+    if (this.remote) return this.follow(dt, now);
+    // The server went quiet: drive on from where its cars were.
+    if (this.sightings.size) {
+      for (const driver of this.drivers)
+        driver.vehicle.speed = this.sightings.get(driver.vehicle)?.speed ?? 0;
+      this.sightings.clear();
+    }
     for (const driver of this.drivers) {
       const car = driver.vehicle;
       if (car.controlled || car.netId || !car.mesh.parent) continue;

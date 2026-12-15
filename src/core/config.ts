@@ -1,12 +1,15 @@
+import { GRID, STREETS } from '../../shared/npcs.js';
+
+/** Downtown; its street grid is shared with the server, which drives the traffic online. */
 export const CITY = Object.freeze({
-  spacing: 140,
+  spacing: GRID.spacing,
   roadWidth: 26,
   edge: 620,
-  roadMin: -560,
-  roadMax: 560,
+  roadMin: GRID.min,
+  roadMax: GRID.min + GRID.spacing * (GRID.count - 1),
   seed: 1937,
 });
-export const ROADS = Array.from({ length: 9 }, (_, i) => CITY.roadMin + i * CITY.spacing);
+export const ROADS = STREETS;
 export const SPAWN = Object.freeze({ x: -555, z: 215, angle: 0 });
 export const RACE = Object.freeze({
   duration: 150,

@@ -8,7 +8,10 @@ import {
   SUBURB,
   homeDesk,
   homeDoor,
-  homeDriveway,
+  GARAGE,
+  garageFront,
+  garageKeypad,
+  garageRect,
   homeInterior,
   homeWardrobe,
   type HomePlot,
@@ -62,7 +65,9 @@ export class Neighborhood {
   private readonly plateMaterials: THREE.MeshStandardMaterial[] = [];
   /** Plates are painted once the page can draw text (like the city's other signs). */
   private painted = false;
+  private readonly city: City;
   constructor(city: City) {
+    this.city = city;
     const b = new InteriorBuilder(city),
       m = city.materials;
     const material = (
@@ -80,6 +85,7 @@ export class Neighborhood {
     const screen = material(0x0f1b22, 0.3, { emissive: 0x6fd0ff, emissiveIntensity: 1.4 });
     const counter = material(0xd9d4c7, 0.4);
     const rug = material(0xb98f5c, 1);
+    const keypad = material(0x0f1b22, 0.3, { emissive: 0xffb347, emissiveIntensity: 1.6 });
     city.reserved.push({ x: SUBURB.x, z: SUBURB.z, radius: SUBURB.radius });
     // Entrance arch where the avenue leaves the city.
     city.addSign(
@@ -125,11 +131,10 @@ export class Neighborhood {
       const windowSide = [
         { from: plot.z - 1.2, to: plot.z + 1.2, bottom: floor + 1, top: floor + 2.4 },
       ];
-      // Lot: lawn, a path to the street and a driveway beside the house.
+      // Lot: lawn, a path to the street, and the garage with its driveway.
       city.box(plot.x + 2, SUBURB.elevation + 0.02, plot.z + f * 3, 30, 0.04, 22, lawn);
       city.box(door.x, SUBURB.elevation + 0.05, front + f * 5.5, 1.6, 0.05, 11, m.pavement);
-      const drive = homeDriveway(plot);
-      city.box(drive.x, SUBURB.elevation + 0.05, drive.z + f * 2, 4.4, 0.06, 16, m.concreteFloor);
+      this.garage(plot, b, siding, roofs[plot.id % roofs.length], trim, keypad);
       b.slab(
         { minX: x0, maxX: x1, minZ: zMin, maxZ: zMax },
         floor,
@@ -307,6 +312,62 @@ export class Neighborhood {
       this.houses.push(house);
       this.setOwner(plot.id, null);
     }
+  }
+  /**
+   * Three open bays beside the house, a driveway out to the avenue and a keypad post. The
+   * walls collide; the floor is flush so cars roll straight in.
+   */
+  private garage(
+    plot: HomePlot,
+    b: InteriorBuilder,
+    siding: THREE.Material,
+    roof: THREE.Material,
+    trim: THREE.Material,
+    keypad: THREE.Material,
+  ) {
+    const m = this.city.materials;
+    const f = plot.facing;
+    const r = garageRect(plot);
+    const front = garageFront(plot),
+      back = front - f * GARAGE.depth;
+    const ground = SUBURB.elevation,
+      top = ground + GARAGE.height;
+    const cx = (r.minX + r.maxX) / 2,
+      cz = (r.minZ + r.maxZ) / 2,
+      width = r.maxX - r.minX;
+    this.city.box(cx, ground + 0.03, cz, width, 0.04, GARAGE.depth, m.concreteFloor);
+    // Driveway from the open front to the avenue.
+    const apron = 14 - 3.8;
+    this.city.box(cx, ground + 0.05, front + (f * apron) / 2, width, 0.06, apron, m.concreteFloor);
+    for (let bay = 1; bay < GARAGE.bays; bay++)
+      this.city.box(
+        r.minX + bay * GARAGE.bay,
+        ground + 0.06,
+        cz,
+        0.12,
+        0.01,
+        GARAGE.depth - 0.8,
+        trim,
+      );
+    b.wallX(back, r.minX, r.maxX, ground, top, m.plaster, siding, -f as 1 | -1, [], GARAGE.wall);
+    b.wallZ(r.minX, r.minZ, r.maxZ, ground, top, m.plaster, siding, -1, [], GARAGE.wall);
+    b.wallZ(r.maxX, r.minZ, r.maxZ, ground, top, m.plaster, siding, 1, [], GARAGE.wall);
+    // The rolled-up door over the opening: high enough for every car, so it does not collide.
+    b.block(r.minX, r.maxX, top - 0.5, top, front - 0.2, front + 0.2, trim, false);
+    b.slab(
+      { minX: r.minX - 0.35, maxX: r.maxX + 0.35, minZ: r.minZ - 0.35, maxZ: r.maxZ + 0.35 },
+      top + 0.2,
+      roof,
+      m.ceiling,
+      [],
+      0.2,
+    );
+    b.light(cx, top, cz, 1.4, 1.4, m.lightPanel);
+    // The keypad post: walk up to it to manage the garage.
+    const pad = garageKeypad(plot);
+    b.block(pad.x - 0.08, pad.x + 0.08, ground, ground + 1.05, pad.z - 0.08, pad.z + 0.08, m.metal);
+    this.city.box(pad.x, ground + 1.15, pad.z, 0.34, 0.26, 0.12, m.metal);
+    this.city.box(pad.x, ground + 1.15, pad.z + f * 0.065, 0.26, 0.18, 0.01, keypad);
   }
   /** Repaint a house's name plate: "MAYA'S HOUSE", or "AVAILABLE" when nobody lives there. */
   setOwner(plotId: number, name: string | null) {

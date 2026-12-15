@@ -32,6 +32,63 @@ export const GUN_MODELS = [
 const base = `${import.meta.env?.BASE_URL ?? '/'}assets/`;
 export class ReferenceAssetError extends Error {}
 /** One download and one shared geometry/texture allocation per source asset. */
+const windowGlass = new THREE.MeshStandardMaterial({
+  name: 'glass',
+  color: 0x1b2530,
+  roughness: 0.15,
+  metalness: 0.3,
+  transparent: true,
+  opacity: 0.45,
+  depthWrite: false,
+  side: THREE.DoubleSide,
+});
+/**
+ * The low-poly cars paint their windows with one swatch of a shared color map, and the
+ * police cruiser's windows share a material with its tires. Split those triangles off as
+ * tinted glass, so whoever sits inside can be seen.
+ */
+function glaze(kind: VehicleKind, model: THREE.Group) {
+  const meshes: THREE.Mesh[] = [];
+  model.traverse((object) => {
+    if (object instanceof THREE.Mesh) meshes.push(object);
+  });
+  for (const mesh of meshes) {
+    const { geometry } = mesh;
+    const name = (mesh.material as THREE.Material).name;
+    const index = geometry.index,
+      uv = geometry.getAttribute('uv'),
+      position = geometry.getAttribute('position');
+    if (!index) continue;
+    let pane: ((a: number, b: number, c: number) => boolean) | null = null;
+    // The swatch in the second column of the bottom row, light blue fading to white.
+    if (name === 'colormap' && uv)
+      pane = (a, b, c) =>
+        Math.floor(((uv.getX(a) + uv.getX(b) + uv.getX(c)) / 3) * 16) === 1 &&
+        Math.floor(((uv.getY(a) + uv.getY(b) + uv.getY(c)) / 3) * 4) === 3;
+    // Above the belt line, the cruiser's dark parts are its windows.
+    else if (kind === 'police' && name === '02___Default')
+      pane = (a, b, c) => (position.getY(a) + position.getY(b) + position.getY(c)) / 3 > 0.95;
+    if (!pane) continue;
+    const solid: number[] = [],
+      glass: number[] = [];
+    for (let i = 0; i < index.count; i += 3) {
+      const a = index.getX(i),
+        b = index.getX(i + 1),
+        c = index.getX(i + 2);
+      (pane(a, b, c) ? glass : solid).push(a, b, c);
+    }
+    if (!glass.length) continue;
+    geometry.setIndex(solid);
+    const windows = new THREE.BufferGeometry();
+    for (const [attribute, data] of Object.entries(geometry.attributes))
+      windows.setAttribute(attribute, data);
+    windows.setIndex(glass);
+    const panes = new THREE.Mesh(windows, windowGlass);
+    panes.name = 'glass';
+    mesh.add(panes);
+  }
+}
+
 export class ReferenceAssets {
   readonly characters = new Map<Appearance['body'], THREE.Group>();
   readonly hairstyles = new Map<string, THREE.Group>();
@@ -171,6 +228,7 @@ export class ReferenceAssets {
       ),
       ...VEHICLE_KINDS.map((kind) =>
         model(`${VEHICLE_TYPES[kind].model}.glb`, true).then((scene) => {
+          glaze(kind, scene);
           this.vehicles.set(kind, scene);
         }),
       ),

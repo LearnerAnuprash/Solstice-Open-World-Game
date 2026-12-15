@@ -6,6 +6,9 @@ import { Race } from '../src/game/Race.js';
 import { RACE } from '../src/core/config.js';
 import type { Controls } from '../src/core/types.js';
 import { fakeCity } from './helpers/city.js';
+import { Traffic } from '../src/entities/Traffic.js';
+import { CREATURE_DENS, PATROL_CARS, VILLAGE_WALLS, trafficPlan } from '../shared/npcs.js';
+import { HOME_PLOTS, garageBay, garageFront, garageKeypad, garageRect } from '../shared/homes.js';
 
 const drive: Controls = { throttle: 1, steer: 0, boost: false, brake: false };
 
@@ -390,6 +393,42 @@ test('the generated region has finite geometry, clear hospital entrances and con
       expect(length, 'no wild detours').toBeLessThan(straight * 1.9);
       for (const point of route.slice(1, -1)) expect(onRoad(point)).toBe(true);
     }
+    // Online the server runs the creatures with the dens and village walls in
+    // shared/npcs.ts: they must match this world. (If the villages change, regenerate both
+    // from these colliders.)
+    const villages = [
+      { x: 1050, z: -900 },
+      { x: 1700, z: 1000 },
+    ];
+    const within = (r: (typeof city.colliders)[number], v: { x: number; z: number }) =>
+      Math.max(r.minX - v.x, v.x - r.maxX, 0) ** 2 + Math.max(r.minZ - v.z, v.z - r.maxZ, 0) ** 2 <
+      250 ** 2;
+    const tenth = (n: number) => Math.round(n * 10) / 10;
+    const walls = city.colliders
+      .filter((r) => villages.some((v) => within(r, v)))
+      .filter((r) => (r.maxX - r.minX) * (r.maxZ - r.minZ) > 2.5)
+      .map((r) => [r.minX, r.maxX, r.minZ, r.maxZ].map(tenth));
+    expect(walls, 'shared/npcs.ts VILLAGE_WALLS').toEqual(VILLAGE_WALLS.map((w) => [...w]));
+    for (const den of CREATURE_DENS) {
+      expect(city.resolve({ x: den.x, z: den.z }, 3), `den at ${den.x},${den.z}`).toBe(false);
+      const onRoad = city.countryRoads.some((road) =>
+        road.some((q) => Math.hypot(q.x - den.x, q.z - den.z) < 10),
+      );
+      expect(onRoad, `den at ${den.x},${den.z} sits on a road`).toBe(false);
+    }
+    // Every garage: bays and the way in are clear, its back wall is solid, the keypad free.
+    for (const plot of HOME_PLOTS) {
+      const front = garageFront(plot),
+        back = front - plot.facing * (garageRect(plot).maxZ - garageRect(plot).minZ);
+      for (let slot = 0; slot < 3; slot++) {
+        const bay = garageBay(plot, slot);
+        expect(city.resolve({ ...bay }, 1.2), `plot ${plot.id} bay ${slot}`).toBe(false);
+        expect(city.resolve({ x: bay.x, z: front + plot.facing * 4 }, 1.2)).toBe(false);
+        expect(city.resolve({ x: bay.x, z: back }, 0.5), 'back wall').toBe(true);
+      }
+      const pad = garageKeypad(plot);
+      expect(city.resolve({ x: pad.x, z: pad.z + plot.facing * 0.9 }, 0.4)).toBe(false);
+    }
     for (const object of scene.children)
       if (object instanceof THREE.Mesh && !(object instanceof THREE.InstancedMesh)) {
         object.geometry.computeBoundingBox();
@@ -441,6 +480,74 @@ test('every player sees the same pedestrians: a shared clock places them, hits a
   for (let t = 4; t < 120; t += 1 / 30) c.update(1 / 30, far, 0, 50 + t);
   reference.update(1 / 60, far, 0, 170);
   expect(c.walkers[0].progress).toBeCloseTo(reference.walkers[0].progress, 1);
+});
+
+test('online, traffic follows the server, and a car someone took goes back to its loop', () => {
+  const traffic = new Traffic(new THREE.Scene());
+  const plan = trafficPlan();
+  const car = traffic.vehicles[0];
+  // Offline and online alike, every city starts its traffic in the same places.
+  expect(car.position.x).toBeCloseTo(plan[0].x, 5);
+  expect(car.position.z).toBeCloseTo(plan[0].z, 5);
+  const away = { x: 5000, z: 5000 };
+  traffic.report([1, plan[0].x + 10, plan[0].z, 0.5, 0, 2]);
+  expect(traffic.remote).toBe(true);
+  for (let i = 0; i < 90; i++) traffic.update(1 / 30, away, null, 0);
+  expect(car.position.x).toBeCloseTo(plan[0].x + 10, 1);
+  expect(car.angle).toBeCloseTo(0.5, 2);
+  expect(traffic.drivers[0].target).toBe(2);
+  // A long way from where it was drawn: it jumps there rather than sliding across town.
+  traffic.report([1, plan[0].x + 300, plan[0].z, 0.5, 0, 2]);
+  traffic.update(1 / 30, away, null, 0);
+  expect(car.position.x).toBeCloseTo(plan[0].x + 300, 3);
+  // Taken, then let go: back on its loop at a corner, heading for the next one.
+  traffic.restore(car);
+  const corner = traffic.drivers[0].route.findIndex(
+    (p) => Math.hypot(p.x - car.position.x, p.z - car.position.z) < 0.01,
+  );
+  expect(corner).toBeGreaterThanOrEqual(0);
+  expect(traffic.drivers[0].target).toBe((corner + 1) % 4);
+  // A parked street car goes back to its own spot.
+  const parked = traffic.vehicles.find((v) => v.parked)!;
+  const spot = { x: parked.position.x, z: parked.position.z };
+  parked.teleport({ x: 0, z: 0 });
+  traffic.restore(parked);
+  expect(parked.position.x).toBeCloseTo(spot.x, 5);
+  expect(parked.position.z).toBeCloseTo(spot.z, 5);
+});
+
+test('police cruisers patrol in traffic, and one taken off its loop is no longer on patrol', () => {
+  const traffic = new Traffic(new THREE.Scene());
+  const patrols = traffic.patrols;
+  expect(patrols.map((car) => car.id).sort((a, b) => a - b)).toEqual([...PATROL_CARS]);
+  expect(patrols.every((car) => car.kind === 'police')).toBe(true);
+  expect(traffic.vehicles.filter((car) => car.kind === 'police' && !car.parked)).toHaveLength(3);
+  patrols[0].controlled = true;
+  expect(traffic.patrols).toHaveLength(2);
+});
+
+test('seats: driver on the left, passenger mirrored, the back seats behind, a pillion behind the rider', () => {
+  const scene = new THREE.Scene();
+  const car = new Vehicle(scene, 0, 0xffffff, { x: 0, z: 0 }, 0, 'sedan');
+  const [driver, passenger, left, right] = [0, 1, 2, 3].map((seat) =>
+    car.seatEye(seat, new THREE.Vector3()),
+  );
+  expect(driver.x).toBeLessThan(0);
+  expect(passenger.x).toBeCloseTo(-driver.x, 5);
+  expect(passenger.z).toBeCloseTo(driver.z, 5);
+  expect(left.x).toBeCloseTo(driver.x, 5);
+  expect(right.x).toBeCloseTo(-driver.x, 5);
+  expect(left.z).toBeGreaterThan(driver.z + 0.5);
+  // The world eye still follows the body.
+  car.teleport({ x: 10, z: 20 });
+  car.body.updateWorldMatrix(true, false);
+  const eye = car.eye(new THREE.Vector3(), true);
+  expect(eye.x).toBeCloseTo(10 + passenger.x, 3);
+  const bike = new Vehicle(scene, 1, 0xffffff, { x: 0, z: 0 }, 0, 'motorcycle');
+  const rider = bike.seatEye(0, new THREE.Vector3()),
+    pillion = bike.seatEye(1, new THREE.Vector3());
+  expect(pillion.x).toBeCloseTo(rider.x, 5);
+  expect(pillion.z).toBeCloseTo(rider.z + 0.55, 5);
 });
 
 test('a car placed from network updates turns with its driver instead of sliding sideways', () => {

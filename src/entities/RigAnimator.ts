@@ -71,6 +71,8 @@ export interface RigState {
   pitch?: number;
   /** Full-body loop to play while standing still, such as talking or cowering. */
   clip?: string;
+  /** Hold the clip on its first frame, as a still pose (seated in a vehicle). */
+  still?: boolean;
 }
 
 export class RigAnimator {
@@ -143,7 +145,8 @@ export class RigAnimator {
       this.action(name, engaged && !state.dead ? 'lower' : 'full'),
       !!state.dead,
     );
-    if (!state.dead && state.speed > 0.15 && !state.airborne)
+    if (state.still) this.base!.timeScale = 0;
+    else if (!state.dead && state.speed > 0.15 && !state.airborne)
       this.base!.timeScale = THREE.MathUtils.clamp(
         state.speed / (state.speed > 8 ? 10 : state.speed > 3 ? 6 : 1.5),
         0.65,
