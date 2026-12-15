@@ -11,6 +11,7 @@ import { DrivingEffects } from '../rendering/DrivingEffects.js';
 import { City } from '../world/City.js';
 import { Vehicle } from '../entities/Vehicle.js';
 import { Avatar } from '../entities/Avatar.js';
+import { seatOccupant } from '../entities/Seats.js';
 import { Character } from '../entities/Character.js';
 import { Traffic } from '../entities/Traffic.js';
 import { Pedestrians } from '../entities/Pedestrians.js';
@@ -34,7 +35,6 @@ import { Social } from '../ui/Social.js';
 import { signOut, type Session } from '../ui/Login.js';
 import { api, ApiError } from '../net/Api.js';
 import { EMOTE_ORDER, isEmote } from '../entities/Emotes.js';
-import { isVehicleKind } from '../entities/VehicleTypes.js';
 import {
   LIMITS,
   cleanName,
@@ -48,15 +48,16 @@ import { RoadGraph } from '../world/RoadGraph.js';
 import { CrewPlay, CREW_COLOR } from './CrewPlay.js';
 import {
   HOME_PLOTS,
+  garageKeypad,
   homeDesk,
-  homeDriveway,
   homeSpawn,
   homeWardrobe,
+  inGarage,
   insideHome,
 } from '../../shared/homes.js';
 import { WORLD } from '../world/Terrain.js';
 import { Race } from './Race.js';
-import { SPAWN, RACE } from '../core/config.js';
+import { ATMOSPHERES, SPAWN, RACE } from '../core/config.js';
 import { distance2D } from '../core/math.js';
 import { crowdAppearance, HAIRSTYLES, HAIR_COLORS } from '../core/Appearance.js';
 import type { Action, Atmosphere, Position2D } from '../core/types.js';
@@ -122,11 +123,12 @@ export class Game implements MissionWorld {
   readonly social: Social;
   /** The local player's house in Solstice Heights; solo players get the first one. */
   home = 0;
-  /** The car kept in the driveway, from the last save at home. */
-  private homeCar: Vehicle | null = null;
+  /** The first car in the garage, saved with progress for older servers. */
   private savedCar: Progress['car'] = { kind: 'sports', color: 0x7ac9bb };
   private stats: Progress['stats'] = { coop: 0, races: 0, kills: 0 };
   private panelFrozen = false;
+  /** The car just driven into the garage, until the server keeps it (or says why not). */
+  private storing: Vehicle | null = null;
   private defeatedSeen = 0;
   /** Online: the car this player rides in as a passenger (someone else may drive). */
   riding: Vehicle | null = null;
@@ -225,7 +227,7 @@ export class Game implements MissionWorld {
           this.graphics.setQuality(quality);
           this.save.write({ quality });
         },
-        atmosphere: (atmosphere) => this.setAtmosphere(atmosphere),
+        atmosphere: (atmosphere) => this.chooseAtmosphere(atmosphere),
         sound: () => {
           this.audio.enabled = !this.audio.enabled;
           this.hud.setSound(this.audio.enabled);
@@ -412,6 +414,42 @@ export class Game implements MissionWorld {
       for (const ped of peds) this.crowd.setHealth(ped.i, ped.health);
     };
     this.net.ground = (x, z, y) => this.city.groundAt(x, z, y);
+    // Online, the server drives the traffic and runs the creatures for everyone.
+    this.net.onNpcs = (traffic, creatures) => {
+      this.traffic.report(traffic);
+      this.monsters.report(creatures);
+    };
+    this.monsters.onHit = (i, damage) => {
+      if (this.net.online) this.net.send({ type: 'creature-hit', i, damage });
+    };
+    this.net.onCreatureDown = (i, mine) => this.monsters.down(i, mine);
+    this.net.onBitten = (i, damage) => {
+      const creature = this.monsters.creatures[i];
+      // Only if it is really at this player on this screen too.
+      if (!creature || this.character.vitals.dead) return;
+      if (Math.hypot(creature.position.x - this.focus.x, creature.position.z - this.focus.z) > 6)
+        return;
+      this.character.vitals.damage(damage);
+    };
+    this.net.onTime = (time, slept) => {
+      this.setAtmosphere(time, false);
+      if (!slept) return;
+      this.sleeping = null;
+      this.hud.banner('RESTED', `Everyone slept · It's ${ATMOSPHERES[time].time} now`, 'good');
+    };
+    this.net.onSleepers = (fresh) => {
+      const self = this.net.self?.id;
+      const others = fresh.filter((id) => id !== self).map((id) => this.net.nameOf(id));
+      if (others.length && !this.sleeping)
+        this.hud.toast(
+          `${others.join(' and ')} went to bed · The time moves on once everyone sleeps`,
+        );
+    };
+    this.net.onGarage = (garage) => {
+      const first = garage.find((car) => car);
+      if (first) this.savedCar = { ...first };
+      if (this.social?.panel === 'garage') this.social.render();
+    };
     this.net.onCarAdded = (vehicle, info) => {
       this.addVehicle(vehicle);
       // Our own copy of the same street car goes, so it is not there twice.
@@ -430,13 +468,25 @@ export class Game implements MissionWorld {
       this.removeVehicle(vehicle);
     };
     this.net.onCarGone = (id, vehicle) => {
+      // Someone's garage car went home with them: whoever was in it gets out.
+      if (/\.g\d+$/.test(id) && (vehicle === this.vehicle || vehicle === this.riding)) {
+        if (vehicle === this.riding) this.leaveRide(false);
+        else this.leaveDriverSeat(false);
+        vehicle.mesh.removeFromParent();
+        this.removeVehicle(vehicle);
+        this.hud.toast('Its owner went offline · the car went back to their garage.');
+      }
       // Still driving it: share it again so the others keep seeing it.
-      if (vehicle === this.vehicle && this.net.online)
+      else if (vehicle === this.vehicle && this.net.online)
         this.net.claim(vehicle, 'driver', this.sourceOf(vehicle));
       else if (vehicle === this.riding) this.leaveRide(false);
+      // One of this game's own cars that nobody shares any more (kept in the garage, or
+      // forgotten as an old car): it leaves this screen too, as it did everyone else's.
+      else if (vehicle.mesh.parent) this.returnCar(vehicle);
       const copy = this.hiddenCopies.get(id);
       if (!copy) return;
       this.hiddenCopies.delete(id);
+      this.traffic.restore(copy);
       this.graphics.scene.add(copy.mesh);
       this.addVehicle(copy);
     };
@@ -658,14 +708,8 @@ export class Game implements MissionWorld {
     this.hud.toast(this.character.emote ? `Emote · ${this.character.emote}` : 'Emote stopped');
     return true;
   }
-  /** What is saved at home: money, experience, missions, records and the driveway car. */
+  /** What is saved at home: money, experience, missions and records (the garage saves itself). */
   private progressSnapshot(): Progress {
-    const drive = homeDriveway(HOME_PLOTS[this.home]);
-    const parked = this.vehicles.find(
-      (car) =>
-        car !== this.vehicle && distance2D(car.position, drive) < 9 && Math.abs(car.speed) < 1,
-    );
-    if (parked) this.savedCar = { kind: parked.kind, color: parked.color };
     return {
       cash: Math.floor(this.cash),
       xp: this.progression.xp,
@@ -713,7 +757,13 @@ export class Game implements MissionWorld {
   private homePrompt(): Prompt | null {
     const spot = this.homeSpot();
     if (spot === 'desk') return { key: 'E', text: 'Save your progress on the laptop' };
-    if (spot === 'bed') return { key: 'E', text: 'Sleep · restore health and pass the time' };
+    if (spot === 'bed')
+      return {
+        key: 'E',
+        text: this.net.online
+          ? 'Sleep · restore health · the time passes once everyone sleeps'
+          : 'Sleep · restore health and pass the time',
+      };
     if (spot === 'wardrobe') return { key: 'E', text: 'Change your hairstyle' };
     if (this.vehicle) return null;
     const p = this.character.position;
@@ -725,6 +775,47 @@ export class Game implements MissionWorld {
           : 'Locked · Nobody lives here yet',
       };
     return null;
+  }
+  /** The garage: keep the car driven into it, or open the keypad on foot. */
+  private garageSpot(): 'keep' | 'full' | 'keypad' | null {
+    const plot = HOME_PLOTS[this.home];
+    if (!plot || !this.net.online || !this.session) return null;
+    const car = this.vehicle;
+    if (car) {
+      const shared = this.net.carOf(car);
+      if (shared?.info.keeper || shared?.info.mission) return null;
+      if (!inGarage(plot, car.position.x, car.position.z, 0.5) || Math.abs(car.speed) > 3)
+        return null;
+      return this.net.garage.some((kept) => !kept) ? 'keep' : 'full';
+    }
+    if (this.riding) return null;
+    const pad = garageKeypad(plot);
+    const p = this.character.position;
+    return Math.hypot(p.x - pad.x, p.z - pad.z) < 1.8 ? 'keypad' : null;
+  }
+  private garagePrompt(): Prompt | null {
+    const spot = this.garageSpot();
+    if (spot === 'keep')
+      return { key: 'E', text: `Keep the ${this.vehicle?.name ?? 'car'} in your garage for good` };
+    if (spot === 'full') return { text: 'Garage full · scrap a car at the keypad to make room' };
+    if (spot === 'keypad') return { key: 'E', text: 'Garage keypad · your kept cars' };
+    return null;
+  }
+  private useGarage() {
+    const spot = this.garageSpot();
+    if (spot === 'keypad') {
+      this.social.toggle('garage');
+      return true;
+    }
+    if (spot !== 'keep' || !this.vehicle) return false;
+    const car = this.vehicle;
+    const id = car.netId;
+    this.leaveDriverSeat();
+    if (!id) return true;
+    this.storing = car;
+    this.net.send({ type: 'garage-store', id });
+    this.input.clear();
+    return true;
   }
   private useHome() {
     const spot = this.homeSpot();
@@ -744,7 +835,7 @@ export class Game implements MissionWorld {
     }
     return true;
   }
-  /** Online players start inside their own house with their car in the driveway. */
+  /** Online players start inside their own house; their kept cars wait in the garage. */
   private spawnAtHome() {
     const plot = HOME_PLOTS[this.home];
     const spawn = homeSpawn(plot);
@@ -761,21 +852,6 @@ export class Game implements MissionWorld {
     this.camera.angle = spawn.angle;
     this.input.orbit = 0;
     this.hud.setWalking(true);
-    const drive = homeDriveway(plot);
-    if (this.homeCar) this.removeVehicle(this.homeCar);
-    const kind = isVehicleKind(this.savedCar.kind) ? this.savedCar.kind : 'sports';
-    this.homeCar = new Vehicle(
-      this.graphics.scene,
-      900 + this.home,
-      this.savedCar.color,
-      drive,
-      drive.angle,
-      kind,
-    );
-    this.homeCar.parked = true;
-    this.addVehicle(this.homeCar);
-    // Everyone sees it in the driveway, and can ride along in it.
-    this.net.claim(this.homeCar, null);
     this.camera.snap();
   }
   async initialize() {
@@ -888,6 +964,10 @@ export class Game implements MissionWorld {
       this.social.toggle(action === 'pause' ? this.social.panel : action);
       return;
     }
+    if (this.social.panel === 'garage' && action === 'interact') {
+      this.social.toggle('garage');
+      return;
+    }
     if (action === 'chat' || action === 'players' || action === 'jobs') {
       if (this.paused || this.mapOpen) return;
       if (!this.session || !this.net.online) {
@@ -956,6 +1036,10 @@ export class Game implements MissionWorld {
   setPause(value: boolean) {
     this.paused = value;
     if (value) this.input.releaseMouse();
+    // Online the time of day is everyone's: it only moves on when everyone sleeps.
+    const time = element<HTMLSelectElement>('time-setting');
+    time.disabled = this.net.online;
+    time.title = this.net.online ? "Online it's everyone's time · Sleep to pass it" : '';
     this.input.clear();
     this.character.aiming = false;
     this.hud.pause(value);
@@ -977,12 +1061,22 @@ export class Game implements MissionWorld {
     this.character.aiming = false;
     this.hud.map(this.mapOpen);
   }
-  setAtmosphere(atmosphere: Atmosphere) {
+  /** Change the time of day; `remember` keeps it for the next offline game. */
+  setAtmosphere(atmosphere: Atmosphere, remember = true) {
     this.graphics.setAtmosphere(atmosphere);
     this.city.setAtmosphere(atmosphere);
     this.hud.setAtmosphere(atmosphere);
-    this.save.write({ atmosphere });
+    if (remember) this.save.write({ atmosphere });
     (element('time-setting') as HTMLSelectElement).value = atmosphere;
+  }
+  /** The pause menu's choice: offline only, since online the time is the world's. */
+  private chooseAtmosphere(atmosphere: Atmosphere) {
+    if (this.net.online && this.net.time) {
+      (element('time-setting') as HTMLSelectElement).value = this.net.time;
+      this.hud.toast("Online it's everyone's time · Sleep in your bed to pass it");
+      return;
+    }
+    this.setAtmosphere(atmosphere);
   }
   private findNearby() {
     this.nearby = null;
@@ -1039,12 +1133,9 @@ export class Game implements MissionWorld {
   }
   /** Crimes the player commits, as witnessed by the city. */
   private crime(kind: HitKind, killed: boolean, agent?: Agent) {
-    const inCity = Math.abs(this.focus.x) < 640 && Math.abs(this.focus.z) < 640;
     if (kind === 'creature') return;
     if (kind === 'pedestrian') {
-      if (!inCity) return;
-      if (killed) this.wanted.report(Math.max(2, this.wanted.level));
-      else this.wanted.report(1);
+      this.streetCrime(killed ? 1 : 0);
       return;
     }
     if (!agent) return;
@@ -1059,13 +1150,84 @@ export class Game implements MissionWorld {
     else this.wanted.report(killed ? 3 : 2);
     this.agents.alarm(agent.tag);
   }
+  /** When this player killed people the police didn't see (elapsed seconds). */
+  private unseenKills: number[] = [];
+  /**
+   * Hurting someone on the street is a police matter only if the police see it: a patrol
+   * or a chasing cruiser, or an officer, close by. Out of their sight, a spree of killings
+   * still gets called in.
+   */
+  private streetCrime(kills: number) {
+    if (Math.abs(this.focus.x) > 640 || Math.abs(this.focus.z) > 640) return;
+    if (this.policeSee(kills ? 70 : 35)) {
+      this.wanted.report(kills ? 2 : 1);
+      return;
+    }
+    this.unseenKills = this.unseenKills.filter((at) => this.elapsed - at < 120);
+    for (let i = 0; i < kills; i++) this.unseenKills.push(this.elapsed);
+    if (this.unseenKills.length < 3) return;
+    this.unseenKills = [];
+    if (this.wanted.report(1)) this.hud.toast('Someone called the police');
+  }
+  /** Police cars about: patrols in traffic, this player's chasers, and other players'. */
+  private policeCars() {
+    return [
+      ...this.traffic.patrols,
+      ...this.police.units
+        .filter((unit) => !unit.leaving && !unit.car.controlled)
+        .map((unit) => unit.car),
+      ...this.net.copCars,
+    ];
+  }
+  private readonly witnessEye = new THREE.Vector3();
+  private readonly witnessLook = new THREE.Vector3();
+  /** Is a police car or an officer within `range` of the player, with a clear view? */
+  private policeSee(range: number) {
+    const target = this.focus;
+    if (this.police.sees(target)) return true;
+    const eye = this.witnessEye,
+      look = this.witnessLook;
+    const sees = (x: number, y: number, z: number) => {
+      eye.set(x, y + 1.4, z);
+      look.set(target.x - eye.x, target.y + 1.2 - eye.y, target.z - eye.z);
+      const distance = look.length();
+      if (distance > range) return false;
+      if (distance < 12) return true;
+      look.divideScalar(distance);
+      return this.city.rayDistance(eye, look, distance) >= distance - 0.5;
+    };
+    for (const car of this.policeCars())
+      if (sees(car.position.x, car.position.y, car.position.z)) return true;
+    for (const cop of this.net.copBlips)
+      if (!cop.car && sees(cop.x, this.city.groundAt(cop.x, cop.z, 0.5), cop.z)) return true;
+    return false;
+  }
+  /** When this player last rammed a police car (elapsed seconds). */
+  private rammedAt = -Infinity;
+  /** Driving into a police car, on patrol or on a chase, is a one-star offense. */
+  private ramPolice(car: Vehicle) {
+    if (this.elapsed - this.rammedAt < 3 || Math.abs(car.speed) < 3) return;
+    for (const cruiser of this.policeCars()) {
+      if (cruiser === car || Math.abs(cruiser.position.y - car.position.y) > 2) continue;
+      if (distance2D(car.position, cruiser.position) > car.radius + cruiser.radius + 0.45) continue;
+      this.rammedAt = this.elapsed;
+      if (this.wanted.report(1)) this.hud.toast('You hit a police car');
+      return;
+    }
+  }
   interact() {
     if (this.character.vitals.dead) return;
     if (this.riding) {
       this.leaveRide();
       return;
     }
+    if (this.sleeping) {
+      this.wake();
+      this.hud.toast('Up again');
+      return;
+    }
     if (this.useHome()) return;
+    if (this.useGarage()) return;
     if (!this.vehicle && this.crewPlay.interact()) return;
     const context = this.heistContext();
     if (
@@ -1095,6 +1257,18 @@ export class Game implements MissionWorld {
     this.character.aiming = false;
     this.findNearby();
   }
+  /**
+   * A car of this game's own that is no longer shared: street cars go back to the street,
+   * and a car just kept in the garage goes (its garage twin is parked in the bay).
+   */
+  private returnCar(car: Vehicle) {
+    if (car === this.starter) car.teleport(SPAWN, SPAWN.angle);
+    else if (!this.traffic.restore(car) && car === this.storing) {
+      car.mesh.removeFromParent();
+      this.removeVehicle(car);
+    }
+    if (car === this.storing) this.storing = null;
+  }
   /** The street car's id that every player's city shares, if it is one. */
   private sourceOf(car: Vehicle) {
     return car === this.starter || this.traffic.vehicles.includes(car) ? car.id : undefined;
@@ -1104,10 +1278,16 @@ export class Game implements MissionWorld {
   }
   /** Get behind the wheel. Online the car becomes shared: everyone sees where it goes. */
   private takeWheel(car: Vehicle) {
+    const patrol = this.traffic.patrols.includes(car);
     const shared = this.net.online ? this.net.carOf(car) : null;
     const self = this.net.self?.id;
     if (shared?.info.driver && shared.info.driver !== self) {
       this.hud.toast(`${this.net.occupants(shared).driver} is driving · Press Q to ride along`);
+      return;
+    }
+    const keeper = shared ? this.net.keeper(shared) : null;
+    if (keeper && !keeper.canDrive) {
+      this.hud.toast(`${keeper.name}'s car · only their crew can drive it · Press Q to ride along`);
       return;
     }
     if (this.net.online) {
@@ -1133,14 +1313,15 @@ export class Game implements MissionWorld {
           ? `${car.name} · The keys are yours · Friends can ride along with Q`
           : `${car.name} · The keys are yours.`,
     );
-    // Taking a police cruiser in front of officers is a crime.
+    // Taking a cruiser off its patrol, or in front of officers, is a crime.
     if (
       car.kind === 'police' &&
-      this.police.officers.some(
-        (o) => o.mode !== 'dead' && o.position.distanceTo(this.character.position) < 40,
-      )
+      (patrol ||
+        this.police.officers.some(
+          (o) => o.mode !== 'dead' && o.position.distanceTo(this.character.position) < 40,
+        ))
     )
-      this.wanted.report(Math.max(2, this.wanted.level));
+      this.wanted.report(2);
   }
   /** Out of the driver's seat; the car stays parked here for everyone. */
   private leaveDriverSeat(notify = true) {
@@ -1253,14 +1434,30 @@ export class Game implements MissionWorld {
         text: `Ride with ${this.net.occupants(shared).driver} in the ${car.name}`,
       };
     const riders = shared?.info.passengers.length ?? 0;
+    const keeper = shared ? this.net.keeper(shared) : null;
+    if (keeper && !keeper.canDrive)
+      return { key: 'Q', text: `Ride along in ${keeper.name}'s ${car.name}` };
+    const whose = keeper?.mine ? 'your' : keeper ? `${keeper.name}'s` : 'the';
     return {
       key: 'E',
-      text: `Drive the ${car.name}${riders ? ` · ${riders} waiting inside` : ''} · Q ride as passenger`,
+      text: `Drive ${whose} ${car.name}${riders ? ` · ${riders} waiting inside` : ''} · Q ride as passenger`,
     };
   }
-  /** Sleep at the safehouse: heal, save, and let the clock move on. */
+  /** In bed online, from where this player lay down; null when up. */
+  private sleeping: Position2D | null = null;
+  /**
+   * Sleep at home or the safehouse: heal, and let the clock move on. Online the time is
+   * everyone's, so it moves on only once everyone in the world is asleep.
+   */
   private sleep() {
     this.character.vitals.health = 100;
+    if (this.net.online) {
+      const p = this.character.position;
+      this.sleeping = { x: p.x, z: p.z };
+      this.net.sleep(true);
+      this.hud.toast('Health restored · The time moves on once everyone is asleep');
+      return;
+    }
     if (!this.session) this.save.write({ cash: this.cash, distance: this.distance });
     const next =
       ATMOSPHERE_CYCLE[
@@ -1274,6 +1471,27 @@ export class Game implements MissionWorld {
         : 'Health restored · Progress saved',
       'good',
     );
+  }
+  /** Out of bed: the world waits for this player again. */
+  private wake() {
+    if (!this.sleeping) return;
+    this.sleeping = null;
+    if (this.net.online) this.net.sleep(false);
+  }
+  /** While in bed online: whom the world is still waiting for. */
+  private sleepPrompt(): Prompt | null {
+    if (this.sleeping && !this.net.online) this.sleeping = null;
+    if (!this.sleeping) return null;
+    const self = this.net.self?.id;
+    const up = [...this.net.roster.values()]
+      .filter((player) => player.id !== self && !this.net.asleep.has(player.id))
+      .map((player) => player.name);
+    const waiting =
+      up.length > 3 ? `${up.slice(0, 2).join(', ')} and ${up.length - 2} more` : up.join(' and ');
+    return {
+      key: 'E',
+      text: up.length ? `Asleep · Waiting for ${waiting} to sleep · E to get up` : 'Asleep…',
+    };
   }
   reset() {
     if (this.character.vitals.dead) return;
@@ -1546,6 +1764,8 @@ export class Game implements MissionWorld {
         this.character.vitals.update(dt, false);
         this.character.arsenal.update(dt, false);
         const hitBuilding = this.vehicle.update(dt, this.input, this.city);
+        // Before the bump pushes the cars apart and takes the speed off.
+        this.ramPolice(this.vehicle);
         const hitCar = this.traffic.resolvePlayer(this.vehicle) || this.resolveExtraVehicles();
         this.police.collide(this.vehicle);
         // Crashes are cosmetic for the driver: only the sound plays, health is untouched.
@@ -1615,14 +1835,22 @@ export class Game implements MissionWorld {
       }
       const heist = this.heists.update(dt, this.heistContext());
       const crew = !this.vehicle && !this.riding ? this.crewPlay.prompt() : null;
-      this.prompt = crew ?? heist ?? this.homePrompt();
       const p = this.character.position;
+      // Getting up, dying or driving off ends the night's sleep.
+      const bed = this.sleeping;
+      if (
+        bed &&
+        (this.vehicle ||
+          this.riding ||
+          this.character.vitals.dead ||
+          Math.hypot(p.x - bed.x, p.z - bed.z) > 1.5)
+      )
+        this.wake();
+      this.prompt = this.sleepPrompt() ?? crew ?? heist ?? this.garagePrompt() ?? this.homePrompt();
       this.city.neighborhood.update(dt, this.vehicle ? -1 : this.home, p.x, p.z);
       if (this.monsters.defeated > this.defeatedSeen) {
-        for (let i = this.defeatedSeen; i < this.monsters.defeated; i++) {
-          this.stats.kills++;
-          if (this.net.coop?.siege) this.net.send({ type: 'coop-kill', target: 'creature' });
-        }
+        // Online the server counts siege kills itself, where the creatures fall.
+        this.stats.kills += this.monsters.defeated - this.defeatedSeen;
         this.defeatedSeen = this.monsters.defeated;
       }
       const event = this.race.update(dt, this.position, !!this.vehicle);
@@ -1659,8 +1887,7 @@ export class Game implements MissionWorld {
         this.net.online ? (this.vehicle ? [this.vehicle] : []) : this.vehicles,
         this.vehicle,
       );
-      if (struck.hurt && Math.abs(this.focus.x) < 640 && Math.abs(this.focus.z) < 640)
-        this.wanted.report(struck.killed ? Math.max(2, this.wanted.level) : 1);
+      if (struck.hurt) this.streetCrime(struck.killed);
       if (this.vehicle && Math.abs(this.vehicle.speed) > 4) {
         const car = this.vehicle;
         for (const agent of this.agents.near(car.position, car.length)) {
@@ -1860,7 +2087,7 @@ export class Game implements MissionWorld {
       );
     }
     this.net.update(frozen ? 0 : dt);
-    if (!frozen) this.updateRider(dt);
+    if (!frozen) this.updateOccupant(dt);
     if (this.session) this.updateOnline(dt);
     this.hud.updateVitals(this.character, this.vehicle, this.respawnTimer, this.combat);
     const car = this.vehicle ?? this.riding;
@@ -1960,27 +2187,30 @@ export class Game implements MissionWorld {
     }
   }
   private readonly listenerForward = new THREE.Vector3();
-  /** The player's avatar seated on a motorcycle (cars hide the driver). */
-  private rider: Avatar | null = null;
-  private riderLook = '';
-  private updateRider(dt: number) {
-    const bike =
-      this.vehicle?.kind === 'motorcycle' && this.vehicle.referenceModel ? this.vehicle : null;
-    if (!bike || !this.assetsReady) {
-      if (this.rider) this.rider.root.visible = false;
+  /** The player in their seat: the walking character hides while seated, and this sits instead. */
+  private occupant: Avatar | null = null;
+  private occupantLook = '';
+  private updateOccupant(dt: number) {
+    const car = this.vehicle ?? this.riding;
+    // Not while looking out from the seat: the head would sit on the camera.
+    if (!car?.referenceModel || !this.assetsReady || car.inSeatView) {
+      if (this.occupant) this.occupant.root.visible = false;
       return;
     }
     const look = JSON.stringify(this.character.appearance);
-    if (!this.rider || look !== this.riderLook) {
-      this.rider?.dispose();
-      this.rider = new Avatar(this.referenceAssets, this.character.appearance);
-      this.riderLook = look;
+    if (!this.occupant || look !== this.occupantLook) {
+      this.occupant?.dispose();
+      this.occupant = new Avatar(this.referenceAssets, this.character.appearance);
+      this.occupantLook = look;
     }
-    if (this.rider.root.parent !== bike.mesh) bike.mesh.add(this.rider.root);
-    this.rider.root.position.set(Vehicle.SADDLE.x, Vehicle.SADDLE.y, Vehicle.SADDLE.z);
-    this.rider.root.rotation.set(0, 0, 0);
-    this.rider.root.visible = !bike.inSeatView;
-    this.rider.pose(0, 0, false, 0, false, dt, { clip: 'Driving_Loop' });
+    this.occupant.root.visible = true;
+    seatOccupant(this.occupant, car, this.vehicle ? 0 : this.passengerSeat(car), dt);
+  }
+  /** A passenger's seat: in the order they got in, after the driver's. */
+  private passengerSeat(car: Vehicle) {
+    const self = this.net.self?.id;
+    const order = self ? (this.net.carOf(car)?.info.passengers.indexOf(self) ?? -1) : -1;
+    return order >= 0 ? order + 1 : 1;
   }
   private awardXP(xp: number) {
     const previous = this.progression.level;
@@ -2071,6 +2301,9 @@ export class Game implements MissionWorld {
         world: this.net.world,
         home: this.home,
         clock: this.net.clock,
+        time: this.net.time,
+        asleep: [...this.net.asleep],
+        sleeping: !!this.sleeping,
         car: this.vehicle?.netId ?? null,
         ride: this.riding?.netId ?? null,
         cars: [...this.net.cars.values()].map((c) => ({
@@ -2095,6 +2328,9 @@ export class Game implements MissionWorld {
           ? { id: this.net.coop.id, phase: this.net.coop.phase, objective: this.net.coop.objective }
           : null,
         waypoint: this.minimap.waypoint,
+        garage: this.net.garage,
+        traffic: this.traffic.remote ? 'server' : 'local',
+        creatures: this.monsters.remote ? 'server' : 'local',
       },
       race: {
         active: this.race.active,

@@ -2113,6 +2113,40 @@ h2 {
   opacity: 0.4;
   cursor: not-allowed;
 }
+.garage-list li > span b {
+  display: block;
+  font-size: 14px;
+  color: #f0f3f1;
+}
+.garage-list li > span em {
+  display: block;
+  font-style: normal;
+  font-size: 10px;
+  letter-spacing: 0.6px;
+  color: #ffbf80;
+  margin-top: 3px;
+}
+.garage-list li.empty > span b {
+  color: var(--muted);
+  font-weight: 400;
+}
+.garage-list .swatch {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  margin-right: 8px;
+  vertical-align: -1px;
+  border: 1px solid #ffffff40;
+}
+.garage-list .actions {
+  display: flex;
+  gap: 8px;
+}
+.garage-list button.danger {
+  background: #4a2626;
+  color: #ffd2cc;
+}
 .crew-line {
   display: flex;
   justify-content: space-between;

@@ -7,7 +7,8 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startServer } from '../index.ts';
-import { HOME_PLOTS, homeDoor, homeSpawn } from '../../shared/homes.ts';
+import { HOME_PLOTS, garageBay, garageKeypad, homeDoor, homeSpawn } from '../../shared/homes.ts';
+import { CREATURE_DENS, CREATURE_FIELDS, TRAFFIC_FIELDS } from '../../shared/npcs.ts';
 import type { ServerMessage } from '../../shared/protocol.ts';
 
 let base = '';
@@ -105,7 +106,10 @@ class Client {
       return Promise.resolve(seen as Extract<ServerMessage, { type: T }>);
     }
     return new Promise<Extract<ServerMessage, { type: T }>>((done, fail) => {
-      const timer = setTimeout(() => fail(new Error(`timed out waiting for ${type}`)), 3000);
+      const timer = setTimeout(() => {
+        const recent = this.messages.filter((m) => m.type === type || m.type === 'notice');
+        fail(new Error(`timed out waiting for ${type}; got ${JSON.stringify(recent.slice(-4))}`));
+      }, 3000);
       this.waiters.push({
         match: (m) => m.type === type && match(m as never),
         done: (m) => {
@@ -433,6 +437,242 @@ describe('shared world', () => {
     const far = await leo.next('state', (m) => m.x === 0 && m.wanted === 2);
     assert.equal(far.cops, undefined);
     maya.move(0, 0);
+  });
+
+  test('garages: kept cars are saved at once, wait in their bays, and only the crew drives them', async () => {
+    const world = instance.hub.worlds[0];
+    const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    const player = [...world.players.values()].find((p) => p.name === 'Maya')!;
+    const mayaId = player.id;
+    const plot = HOME_PLOTS[player.home];
+    // The car that used to wait in the driveway moved into bay 1.
+    assert.deepEqual(maya.welcome.garage, [{ kind: 'sports', color: 0x7ac9bb }, null, null]);
+    const g0 = `${mayaId}.g0`;
+    const first = world.cars.get(g0)!;
+    const bay0 = garageBay(plot, 0);
+    assert.equal(first.keeper, mayaId);
+    assert.ok(Math.hypot(first.x - bay0.x, first.z - bay0.z) < 0.01);
+    // Leo is in her crew (since the crew mission): he may drive it.
+    const leoId = [...world.players.values()].find((p) => p.name === 'Leo')!.id;
+    leo.move(bay0.x + 2, bay0.z);
+    await sleep(50);
+    leo.send({ type: 'car-enter', id: g0, seat: 'driver' });
+    await maya.next('car', (m) => m.car.id === g0 && m.car.driver === leoId);
+    leo.send({ type: 'car-exit', id: g0, pose: { x: bay0.x, y: 0, z: bay0.z, angle: bay0.angle } });
+    await maya.next('car', (m) => m.car.id === g0 && m.car.driver === null);
+    // Out of her crew, he can ride along but not drive it.
+    leo.send({ type: 'crew-leave' });
+    await leo.next('crew', (m) => m.crew === null);
+    leo.send({ type: 'car-enter', id: g0, seat: 'driver' });
+    await leo.next('notice', (m) => /only their crew/.test(m.text));
+    leo.send({ type: 'car-enter', id: g0, seat: 'passenger' });
+    await maya.next('car', (m) => m.car.id === g0 && m.car.passengers.length === 1);
+    leo.move(bay0.x + 2, bay0.z, { ride: g0 });
+    // Ids under "g" are the server's: nobody can claim one.
+    maya.send({
+      type: 'car-claim',
+      car: { id: `${mayaId}.g2`, kind: 'gtr', color: 1, x: bay0.x, y: 0, z: bay0.z, angle: 0 },
+      seat: null,
+    });
+    // Maya drives a street car into bay 2, gets out and keeps it.
+    const bay1 = garageBay(plot, 1);
+    maya.move(bay1.x + 1.5, bay1.z);
+    await sleep(50);
+    assert.ok(!world.cars.has(`${mayaId}.g2`));
+    const street = `${mayaId}.20`;
+    maya.send({
+      type: 'car-claim',
+      car: { id: street, kind: 'ferrari', color: 0xe63433, x: bay1.x, y: 0, z: bay1.z, angle: 3 },
+      seat: 'driver',
+    });
+    await maya.next('car', (m) => m.car.id === street);
+    // Not with someone else inside, and not outside the garage.
+    maya.send({
+      type: 'car-exit',
+      id: street,
+      pose: { x: bay1.x, y: 0, z: bay1.z + 30, angle: 3 },
+    });
+    await maya.next('car', (m) => m.car.id === street && m.car.driver === null);
+    maya.send({ type: 'garage-store', id: street });
+    await maya.next('notice', (m) => /inside your garage/.test(m.text));
+    maya.move(bay1.x + 1.5, bay1.z + 30);
+    await sleep(50);
+    maya.send({ type: 'car-enter', id: street, seat: 'driver' });
+    await maya.next('car', (m) => m.car.id === street && m.car.driver === mayaId);
+    maya.send({ type: 'car-exit', id: street, pose: { x: bay1.x, y: 0, z: bay1.z, angle: 3 } });
+    maya.send({ type: 'garage-store', id: street });
+    const saved = await maya.next('garage', (m) => !!m.garage[1]);
+    assert.deepEqual(saved.garage[1], { kind: 'ferrari', color: 0xe63433 });
+    await leo.next('car-gone', (m) => m.id === street);
+    const kept = await leo.next('car', (m) => m.car.id === `${mayaId}.g1`);
+    assert.equal(kept.car.keeper, mayaId);
+    assert.equal(kept.car.bay, 1);
+    // Saved to her account right away, not only at the laptop.
+    assert.deepEqual(instance.store.profile(player.userId)!.garage, saved.garage);
+    // She drives it off and leaves it out; the keypad brings it back to its bay.
+    const g1 = `${mayaId}.g1`;
+    maya.move(bay1.x + 1.5, bay1.z);
+    await sleep(50);
+    maya.send({ type: 'car-enter', id: g1, seat: 'driver' });
+    await maya.next('car', (m) => m.car.id === g1 && m.car.driver === mayaId);
+    maya.move(900, 300, { vehicle: { id: g1, kind: 'ferrari', color: 0xe63433 } });
+    await sleep(50);
+    maya.send({ type: 'car-exit', id: g1, pose: { x: 900, y: 0, z: 300, angle: 0 } });
+    await maya.next('car', (m) => m.car.id === g1 && m.car.driver === null);
+    maya.send({ type: 'garage-recall', slot: 1 });
+    await maya.next('notice', (m) => /keypad/.test(m.text));
+    const pad = garageKeypad(plot);
+    maya.move(pad.x, pad.z);
+    await sleep(50);
+    maya.send({ type: 'garage-recall', slot: 1 });
+    const back = await leo.next('car', (m) => m.car.id === g1 && Math.abs(m.car.x - bay1.x) < 0.01);
+    assert.equal(back.car.z, bay1.z);
+    // Scrapping frees the bay, for good.
+    maya.send({ type: 'garage-scrap', slot: 1 });
+    await leo.next('car-gone', (m) => m.id === g1);
+    const freed = await maya.next('garage', (m) => !m.garage[1]);
+    assert.equal(freed.garage[1], null);
+    // Logging off takes her garage cars home; Leo, riding in one, is let out.
+    leo.move(bay0.x + 2, bay0.z);
+  });
+
+  test('traffic and creatures are the server’s: everyone nearby sees the same ones', async () => {
+    const world = instance.hub.worlds[0];
+    const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    const mayaId = [...world.players.values()].find((p) => p.name === 'Maya')!.id;
+    maya.move(0, 0);
+    leo.move(20, 0);
+    await sleep(300);
+    const cars = (list: number[]) => {
+      const out = new Map<number, number[]>();
+      for (let i = 0; i < list.length; i += TRAFFIC_FIELDS)
+        out.set(list[i], list.slice(i + 1, i + TRAFFIC_FIELDS));
+      return out;
+    };
+    const first = cars((await maya.next('npcs', (m) => m.traffic.length > 0)).traffic);
+    assert.ok(first.size >= 5, `${first.size} cars nearby`);
+    await sleep(1500);
+    maya.messages.length = 0;
+    const later = cars((await maya.next('npcs')).traffic);
+    const moved = [...first].filter(([id, [x, z]]) => {
+      const now = later.get(id);
+      return now && Math.hypot(now[0] - x, now[1] - z) > 2;
+    });
+    assert.ok(moved.length > 0, 'traffic drives on');
+    // Far from downtown, the city's traffic is not sent at all.
+    leo.move(2400, 2400);
+    await sleep(300);
+    leo.messages.length = 0;
+    assert.equal((await leo.next('npcs')).traffic.length, 0);
+    // Taking a traffic car takes it out of the traffic; it rejoins when that car goes.
+    const street = world.traffic.cars[0];
+    maya.move(street.x + 2, street.z);
+    await sleep(50);
+    const taken = `${mayaId}.30`;
+    maya.send({
+      type: 'car-claim',
+      car: {
+        id: taken,
+        kind: 'sedan',
+        color: 1,
+        x: street.x,
+        y: 0,
+        z: street.z,
+        angle: 0,
+        source: 1,
+      },
+      seat: 'driver',
+    });
+    await maya.next('car', (m) => m.car.id === taken && m.car.source === 1);
+    assert.equal(world.traffic.get(1)!.taken, true);
+    maya.messages.length = 0;
+    assert.ok(!cars((await maya.next('npcs')).traffic).has(1));
+    // Her fourth car pushes the oldest empty one out, and with it the traffic car.
+    for (let n = 31; n <= 33; n++) {
+      maya.send({
+        type: 'car-claim',
+        car: {
+          id: `${mayaId}.${n}`,
+          kind: 'sedan',
+          color: 1,
+          x: street.x,
+          y: 0,
+          z: street.z,
+          angle: 0,
+        },
+        seat: null,
+      });
+      await maya.next('car', (m) => m.car.id === `${mayaId}.${n}`);
+    }
+    await maya.next('car-gone', (m) => m.id === taken);
+    assert.equal(world.traffic.get(1)!.taken, false);
+    // A creature goes for whoever walks into its den, and a blow from anyone nearby counts.
+    const den = CREATURE_DENS[0];
+    leo.move(den.x, den.z);
+    const bite = await leo.next('bitten');
+    assert.equal(bite.i, 0);
+    assert.ok(bite.damage > 0);
+    const seen = (await leo.next('npcs', (m) => m.creatures.length > 0)).creatures;
+    assert.equal(seen.length % CREATURE_FIELDS, 0);
+    maya.move(den.x + 200, den.z);
+    await sleep(50);
+    maya.send({ type: 'creature-hit', i: 0, damage: 500 });
+    const down = await leo.next('creature-down');
+    assert.deepEqual(down, { type: 'creature-down', i: 0, by: mayaId });
+    assert.equal(world.creatures.creatures[0].health, 0);
+    // Too far away to have landed it: ignored.
+    maya.move(0, 0);
+    await sleep(50);
+    maya.send({ type: 'creature-hit', i: 1, damage: 500 });
+    await sleep(100);
+    assert.ok(world.creatures.creatures[1].health > 0);
+    leo.move(30, 0);
+  });
+
+  test('sleep: the time moves on for everyone, and only once everyone is in bed', async () => {
+    const world = instance.hub.worlds[0];
+    const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    const id = (name: string) => [...world.players.values()].find((p) => p.name === name)!.id;
+    assert.equal(maya.welcome.time, 'sunset');
+    assert.equal(world.time, 'sunset');
+    maya.move(10, 10);
+    leo.move(30, 0);
+    await sleep(50);
+    // Maya lies down: Leo hears, and the time waits for him.
+    maya.send({ type: 'sleep', on: true });
+    assert.deepEqual((await leo.next('sleepers')).asleep, [id('Maya')]);
+    // Nobody sleeps dead.
+    leo.move(30, 0, { dead: true });
+    await sleep(50);
+    leo.send({ type: 'sleep', on: true });
+    await sleep(100);
+    assert.equal(world.time, 'sunset');
+    // Once he is in bed too, night falls for both.
+    leo.move(30, 0);
+    await sleep(50);
+    leo.send({ type: 'sleep', on: true });
+    const night = await maya.next('time');
+    assert.deepEqual(night, { type: 'time', time: 'night', slept: true });
+    assert.deepEqual(await leo.next('time'), night);
+    assert.equal(world.time, 'night');
+    // Walking away from the bed gets you up again.
+    maya.send({ type: 'sleep', on: true });
+    await leo.next('sleepers', (m) => m.asleep.length === 1);
+    maya.move(20, 10);
+    await leo.next('sleepers', (m) => m.asleep.length === 0);
+    // A newcomer gets the world's time; when the last one up leaves, the sleepers sleep through.
+    const sam = await Client.open(await account('sam@example.com', 'Sam'));
+    assert.equal(sam.welcome.time, 'night');
+    sam.move(-30, 0);
+    maya.move(10, 10);
+    await sleep(50);
+    maya.send({ type: 'sleep', on: true });
+    leo.send({ type: 'sleep', on: true });
+    await sam.next('sleepers', (m) => m.asleep.length === 2);
+    assert.equal(world.time, 'night');
+    sam.close();
+    assert.deepEqual(await maya.next('time'), { type: 'time', time: 'day', slept: true });
+    assert.equal(world.time, 'day');
   });
 
   test('a second login replaces the first connection', async () => {

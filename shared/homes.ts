@@ -89,13 +89,64 @@ export function homeSpawn(plot: HomePlot) {
   return { x: door.x, z: door.z - plot.facing * 2.2, angle: plot.facing > 0 ? 0 : Math.PI };
 }
 
-/** The driveway beside the house, nose toward the street. */
-export function homeDriveway(plot: HomePlot) {
+/**
+ * The garage beside each house: three bays side by side, open to the street. Cars kept
+ * there belong to the owner for good; they wait in their bays whenever the owner is online.
+ */
+export const GARAGE = Object.freeze({
+  /** Matches LIMITS.garage in the protocol. */
+  bays: 3,
+  bay: 3.8,
+  depth: 7.2,
+  height: 2.9,
+  wall: 0.25,
+  /** Gap between the house's side wall and the garage. */
+  gap: 1.2,
+});
+
+/** Inside of the garage, wall to wall and back wall to the open front. */
+export function garageRect(plot: HomePlot): Rect {
+  const minX = plot.x + HOUSE.width / 2 + GARAGE.gap;
+  const front = plot.z + plot.facing * 3.8,
+    back = front - plot.facing * GARAGE.depth;
   return {
-    x: plot.x + HOUSE.width / 2 + 4,
-    z: plot.z + plot.facing * 4,
+    minX,
+    maxX: minX + GARAGE.bays * GARAGE.bay,
+    minZ: Math.min(front, back),
+    maxZ: Math.max(front, back),
+  };
+}
+
+/** The open front of the garage, on the street side. */
+export function garageFront(plot: HomePlot) {
+  return plot.z + plot.facing * 3.8;
+}
+
+export function inGarage(plot: HomePlot, x: number, z: number, margin = 0) {
+  const r = garageRect(plot);
+  return x > r.minX - margin && x < r.maxX + margin && z > r.minZ - margin && z < r.maxZ + margin;
+}
+
+/** Where a kept car waits: the middle of its bay, nose toward the street. */
+export function garageBay(plot: HomePlot, slot: number) {
+  const r = garageRect(plot);
+  return {
+    x: r.minX + (slot + 0.5) * GARAGE.bay,
+    z: (r.minZ + r.maxZ) / 2,
     angle: plot.facing > 0 ? Math.PI : 0,
   };
+}
+
+/** The bay a point is in, if any. */
+export function bayAt(plot: HomePlot, x: number, z: number, margin = 0) {
+  if (!inGarage(plot, x, z, margin)) return -1;
+  const slot = Math.floor((x - garageRect(plot).minX) / GARAGE.bay);
+  return Math.max(0, Math.min(GARAGE.bays - 1, slot));
+}
+
+/** The keypad post in front of the garage's corner by the house. */
+export function garageKeypad(plot: HomePlot) {
+  return { x: garageRect(plot).minX - 0.6, z: garageFront(plot) + plot.facing * 0.8 };
 }
 
 /** The desk with the laptop where progress is saved. */

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { Avatar } from '../entities/Avatar.js';
 import { Vehicle } from '../entities/Vehicle.js';
+import { seatOccupant } from '../entities/Seats.js';
 import { isVehicleKind } from '../entities/VehicleTypes.js';
 import { EMOTES, isEmote } from '../entities/Emotes.js';
 import { weaponModel, releaseWeapon } from '../entities/WeaponModel.js';
@@ -18,12 +19,14 @@ import {
   type CoopState,
   type CrewInfo,
   type CrewMission,
+  type Garage,
   type HomeInfo,
   type PedEvent,
   type PlayerInfo,
   type PlayerState,
   type Progress,
   type ServerMessage,
+  type TimeOfDay,
 } from '../../shared/protocol.js';
 import { VoiceChat } from './VoiceChat.js';
 import { RemotePolice } from './RemotePolice.js';
@@ -118,6 +121,12 @@ export class Multiplayer {
   coop: CoopState | null = null;
   missions: CrewMission[] = [];
   chat: ChatLine[] = [];
+  /** This player's garage at home, bay by bay. */
+  garage: Garage = [];
+  /** The world's time of day, the same for everyone in it. */
+  time: TimeOfDay | null = null;
+  /** Who is in bed now; the time moves on once that is everyone. */
+  readonly asleep = new Set<string>();
   /** Player list, including those whose first position has not arrived yet. */
   readonly roster = new Map<string, PlayerInfo>();
   readonly remotes = new Map<string, RemotePlayer>();
@@ -163,6 +172,15 @@ export class Multiplayer {
   onCarChanged: ((car: NetCar) => void) | null = null;
   onPed: ((event: PedEvent) => void) | null = null;
   onPeds: ((peds: { i: number; health: number }[]) => void) | null = null;
+  /** The server's traffic and creatures near this player, as flat numbers. */
+  onNpcs: ((traffic: number[], creatures: number[]) => void) | null = null;
+  onCreatureDown: ((index: number, mine: boolean) => void) | null = null;
+  onBitten: ((index: number, damage: number) => void) | null = null;
+  onGarage: ((garage: Garage) => void) | null = null;
+  /** The world's time of day changed; `slept` when everyone sleeping moved it on. */
+  onTime: ((time: TimeOfDay, slept: boolean) => void) | null = null;
+  /** Someone went to bed or got up; `fresh` are those who just lay down. */
+  onSleepers: ((fresh: string[]) => void) | null = null;
   private welcomed = false;
   constructor(scene: THREE.Scene, local: LocalPlayer) {
     this.scene = scene;
@@ -285,6 +303,9 @@ export class Multiplayer {
         this.homes = message.homes;
         this.missions = message.missions;
         this.chat = [...message.chat];
+        this.garage = message.garage ?? [];
+        this.time = message.time ?? null;
+        this.asleep.clear();
         this.clockBase = message.clock;
         this.clockAt = performance.now();
         this.voice.ice = message.ice as RTCIceServer[];
@@ -297,6 +318,8 @@ export class Multiplayer {
         this.onWelcome?.(first, message.progress, message.savedAt);
         this.onPeds?.(message.peds);
         this.onHomes?.(this.homes);
+        this.onGarage?.(this.garage);
+        if (this.time) this.onTime?.(this.time, false);
         this.onRoster?.();
         if (this.voice.active) this.send({ type: 'voice', enabled: true });
         return;
@@ -349,6 +372,32 @@ export class Multiplayer {
       case 'ped':
         this.onPed?.(message.event);
         return;
+      case 'npcs':
+        if (Array.isArray(message.traffic) && Array.isArray(message.creatures))
+          this.onNpcs?.(message.traffic, message.creatures);
+        return;
+      case 'creature-down':
+        this.onCreatureDown?.(message.i, message.by === this.self?.id);
+        return;
+      case 'bitten':
+        this.onBitten?.(message.i, message.damage);
+        return;
+      case 'garage':
+        this.garage = message.garage;
+        this.onGarage?.(this.garage);
+        return;
+      case 'time':
+        this.time = message.time;
+        this.asleep.clear();
+        this.onTime?.(message.time, message.slept);
+        return;
+      case 'sleepers': {
+        const fresh = message.asleep.filter((id) => !this.asleep.has(id));
+        this.asleep.clear();
+        for (const id of message.asleep) this.asleep.add(id);
+        this.onSleepers?.(fresh);
+        return;
+      }
       case 'clock':
         this.syncClock(message.clock);
         return;
@@ -509,6 +558,33 @@ export class Multiplayer {
   carOf(vehicle: Vehicle | null) {
     return vehicle?.netId ? (this.cars.get(vehicle.netId) ?? null) : null;
   }
+  /** Whose garage car this is (null for ordinary cars), and whether this player may drive it. */
+  keeper(car: NetCar) {
+    const keeper = car.info.keeper;
+    if (!keeper) return null;
+    const self = this.self?.id;
+    const crewmate = !!this.crew?.members.some((m) => m.id === keeper) && keeper !== self;
+    return {
+      mine: keeper === self,
+      name: keeper === self ? 'you' : (this.roster.get(keeper)?.name ?? 'someone'),
+      canDrive: keeper === self || crewmate,
+    };
+  }
+  /** Into bed, or up again. */
+  sleep(on: boolean) {
+    this.send({ type: 'sleep', on });
+  }
+  /** Everyone in the world who is still up, by name (you first). */
+  get awake() {
+    const self = this.self?.id;
+    const names = self && !this.asleep.has(self) ? ['you'] : [];
+    for (const [id, player] of this.roster)
+      if (id !== self && !this.asleep.has(id)) names.push(player.name);
+    return names;
+  }
+  nameOf(id: string) {
+    return this.roster.get(id)?.name ?? 'someone';
+  }
   /** Who is in a car, by name, for prompts. */
   occupants(car: NetCar) {
     const name = (id: string) =>
@@ -620,22 +696,17 @@ export class Multiplayer {
       );
       this.scene.add(remote.avatar.root);
     }
+    // Name tags stack above a car with several people in it.
+    const seat =
+      car && remote.riding ? Math.max(1, car.info.passengers.indexOf(remote.info.id) + 1) : 0;
     const avatar = remote.avatar;
     if (avatar) {
-      // Riders stay visible on motorcycles (a passenger sits behind); in cars they are inside.
-      const bike = car?.vehicle.kind === 'motorcycle' && car.vehicle.referenceModel;
-      avatar.root.visible = !seated || !!bike;
-      if (bike) {
-        if (avatar.root.parent !== car.vehicle.mesh) car.vehicle.mesh.add(avatar.root);
-        const back = remote.riding ? 0.55 : 0;
-        avatar.root.position.set(
-          Vehicle.SADDLE.x,
-          Vehicle.SADDLE.y + back * 0.15,
-          Vehicle.SADDLE.z + back,
-        );
-        avatar.root.rotation.set(0, 0, 0);
-        avatar.pose(0, 0, false, 0, false, dt, { clip: 'Driving_Loop' });
-      } else {
+      // Whoever drives or rides sits in their seat, seen through the windows.
+      const inside = seated && car.vehicle.referenceModel;
+      avatar.root.visible = !seated || inside;
+      remote.weapon.visible = !seated;
+      if (inside) seatOccupant(avatar, car.vehicle, seat, dt);
+      else {
         if (avatar.root.parent !== this.scene) this.scene.add(avatar.root);
         avatar.root.position.copy(remote.position);
         avatar.root.position.y -= 0.3;
@@ -648,7 +719,7 @@ export class Multiplayer {
         avatar.mountWeapon(remote.weapon, WEAPONS[b.weapon]?.kind === 'sword');
       }
       const armed = !!WEAPONS[b.weapon]?.magazine;
-      if (!bike)
+      if (!inside)
         avatar.pose(0, b.dead ? 0 : Math.abs(remote.speed), armed && b.aiming, 0, false, dt, {
           dead: b.dead,
           aiming: b.aiming,
@@ -658,8 +729,6 @@ export class Multiplayer {
     }
     const crewmate = !!this.crew?.members.some((m) => m.id === remote.info.id);
     remote.label(this.voice.speaking(remote.info.id), crewmate);
-    // Name tags stack above a car with several people in it.
-    const seat = car && remote.riding ? car.info.passengers.indexOf(remote.info.id) + 1 : 0;
     const at = car ? car.vehicle.position : remote.position;
     remote.tag.position.set(at.x, at.y + (seated ? 2.4 + seat * 0.55 : 2.1), at.z);
   }
@@ -709,6 +778,10 @@ export class Multiplayer {
               : '',
         };
       });
+  }
+  /** The cruisers chasing other players nearby. */
+  get copCars() {
+    return [...this.remotes.values()].flatMap((r) => r.police?.cars.map((c) => c.car) ?? []);
   }
   /** The police chasing other players nearby, for the map. */
   get copBlips() {

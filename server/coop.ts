@@ -392,6 +392,10 @@ export class CoopMission {
   quit(reason: string) {
     this.finish(false, reason);
   }
+  /** While a siege is on: the village the creatures storm. */
+  get besieging() {
+    return this.job.kind === 'siege' && this.phase >= 1 && !this.result ? PLACES.village : null;
+  }
   /** Remove what the mission put in the world. */
   cleanup() {
     if (this.car) this.world.removeCar(this.car);
