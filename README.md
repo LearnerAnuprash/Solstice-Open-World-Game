@@ -136,7 +136,7 @@ Cost in Sydney is about $0.68 a day: the server about $0.51, its public IP $0.12
 
 GitHub Actions signs in to AWS without stored keys. The stack's `DeployRole` trusts only jobs in this repository's `production` environment, and it can only upload a release, run it on this server and refresh CloudFront. Setup, done once:
 
-1. `npm run deploy:infra` creates the role. For a fork, change `GitHubRepository` in `deploy/aws/solstice.yaml` first.
+1. `npm run deploy:infra` creates the role. For a fork, first set `GitHubSubjectPrefix` in `deploy/aws/solstice.yaml` to the `sub_claim_prefix` that `gh api repos/OWNER/REPO/actions/oidc/customization/sub` shows.
 2. In the GitHub repository settings, create the `production` environment, allow only the `production` branch to deploy to it, and add the environment variable `AWS_DEPLOY_ROLE_ARN` set to the stack's `DeployRoleArn` output. Add `GOOGLE_CLIENT_ID` there too if you use Google sign-in; without it the server keeps its current setting.
 
 ## Assets
