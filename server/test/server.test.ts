@@ -608,6 +608,15 @@ describe('shared world', () => {
     assert.equal(world.traffic.get(1)!.taken, false);
     // A creature goes for whoever walks into its den, and a blow from anyone nearby counts.
     const den = CREATURE_DENS[0];
+    // Up a tree in its den, out of reach: it comes and waits below, but cannot bite.
+    const up = { perch: true, pitch: 0, roll: 0, height: 3.5, rate: 0 };
+    leo.move(den.x, den.z, { climb: up });
+    await sleep(2500);
+    const leoState = [...world.players.values()].find((p) => p.name === 'Leo')!.state;
+    assert.deepEqual(leoState.climb, up);
+    const waiting = world.creatures.creatures[0];
+    assert.ok(Math.hypot(waiting.x - den.x, waiting.z - den.z) < 3, 'it waits under the tree');
+    assert.ok(!leo.messages.some((m) => m.type === 'bitten'), 'no bites up a tree');
     leo.move(den.x, den.z);
     const bite = await leo.next('bitten');
     assert.equal(bite.i, 0);

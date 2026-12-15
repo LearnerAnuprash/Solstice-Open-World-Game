@@ -57,8 +57,10 @@ import {
 } from '../../shared/homes.js';
 import { WORLD } from '../world/Terrain.js';
 import { Race } from './Race.js';
+import { Climb, GRIP, REACH, type ClimbEvent } from './Climbing.js';
+import type { Tree } from '../world/Vegetation.js';
 import { ATMOSPHERES, SPAWN, RACE } from '../core/config.js';
-import { distance2D } from '../core/math.js';
+import { angleDelta, distance2D } from '../core/math.js';
 import { crowdAppearance, HAIRSTYLES, HAIR_COLORS } from '../core/Appearance.js';
 import type { Action, Atmosphere, Position2D } from '../core/types.js';
 
@@ -132,6 +134,8 @@ export class Game implements MissionWorld {
   private defeatedSeen = 0;
   /** Online: the car this player rides in as a passenger (someone else may drive). */
   riding: Vehicle | null = null;
+  /** Up a tree, on foot. */
+  readonly climb = new Climb();
   readonly crewPlay: CrewPlay;
   private roads: RoadGraph | null = null;
   private routeTimer = 0;
@@ -699,7 +703,8 @@ export class Game implements MissionWorld {
   private upgradingVoice = false;
   /** Start, cycle or stop an emote. Returns false for unknown names. */
   private playEmote(name?: string) {
-    if (this.vehicle || this.riding || this.character.vitals.dead) return false;
+    if (this.vehicle || this.riding || this.climb.active || this.character.vitals.dead)
+      return false;
     if (name === undefined) {
       const index = this.character.emote ? EMOTE_ORDER.indexOf(this.character.emote) + 1 : 0;
       this.character.emote = EMOTE_ORDER[index] ?? null;
@@ -998,7 +1003,10 @@ export class Game implements MissionWorld {
       return;
     }
     if (action === 'emote') {
-      if (!this.playEmote()) this.hud.toast('Step out of the car to emote.');
+      if (!this.playEmote())
+        this.hud.toast(
+          this.climb.active ? 'Hands full · get down to emote.' : 'Step out of the car to emote.',
+        );
       return;
     }
     if (this.riding && action !== 'interact' && action !== 'passenger' && action !== 'camera')
@@ -1031,7 +1039,64 @@ export class Game implements MissionWorld {
       }
       this.hud.toast(this.character.arsenal.weapon.name);
     } else if (action === 'reload' && !this.vehicle) this.character.arsenal.reload();
-    else if (action === 'jump' && !this.vehicle) this.character.jump();
+    else if (action === 'jump' && !this.vehicle) this.jump();
+  }
+  /** Space: jump, leap at a trunk in front to catch hold of it, or push off a tree. */
+  private jump() {
+    if (this.climb.active) {
+      this.climb.jump(this.character, this.camera.angle + this.input.orbit);
+      return;
+    }
+    const tree = this.treeSpot(true);
+    if (tree && this.character.vitals.stamina >= 10) this.startClimb(tree, true);
+    else this.character.jump();
+  }
+  /**
+   * The tree within arm's reach of a player standing on the ground; `facing` asks that they
+   * face its trunk, as for leaping at it.
+   */
+  private treeSpot(facing = false): Tree | null {
+    const c = this.character;
+    if (this.vehicle || this.riding || this.climb.active || !c.grounded || c.vitals.dead)
+      return null;
+    const tree = this.city.vegetation.treeNear(c.position.x, c.position.z, REACH);
+    if (!tree || Math.abs(c.position.y - 0.3 - tree.y) > 1.2) return null;
+    if (facing) {
+      const toward = Math.atan2(-(tree.x - c.position.x), -(tree.z - c.position.z));
+      if (Math.abs(angleDelta(c.angle, toward)) > 1) return null;
+    }
+    return tree;
+  }
+  private startClimb(tree: Tree, leap: boolean) {
+    if (tree.species === 'cactus') {
+      this.character.vitals.damage(4);
+      this.hud.toast('Ouch · cactus spines · nothing to hold on to');
+      return;
+    }
+    if (!this.climb.grab(this.character, tree, leap)) {
+      this.hud.toast('Nothing up there to climb');
+      return;
+    }
+    this.input.clear();
+  }
+  private climbed(event: ClimbEvent | null) {
+    if (event === 'slip') this.hud.toast('Your grip gave out');
+    else if (event === 'thin') this.hud.toast('Too thin to hold you · no higher from here');
+    else if (event === 'top') this.hud.toast('As high as the palm goes');
+  }
+  /** Up in a crown, the leaves between the camera and the climber make way. */
+  revealClimber() {
+    const focus = this.climb.active ? this.lookAt.copy(this.character.position) : null;
+    if (focus) focus.y += 0.9;
+    this.city.vegetation.revealTo(focus, this.graphics.camera);
+  }
+  private readonly lookAt = new THREE.Vector3();
+  /** What a climbable tree within reach offers. */
+  private treePrompt(): Prompt | null {
+    const tree = this.treeSpot();
+    if (!tree) return null;
+    const grip = GRIP[tree.species];
+    return grip ? { key: 'E', text: `Climb the ${grip.name} · or run and jump at it` } : null;
   }
   setPause(value: boolean) {
     this.paused = value;
@@ -1080,7 +1145,7 @@ export class Game implements MissionWorld {
   }
   private findNearby() {
     this.nearby = null;
-    if (this.vehicle) return;
+    if (this.vehicle || this.climb.active) return;
     let distance = 5.5;
     if (this.riding) return;
     for (const car of this.vehicles) {
@@ -1226,6 +1291,11 @@ export class Game implements MissionWorld {
       this.hud.toast('Up again');
       return;
     }
+    if (this.climb.active) {
+      this.climb.interact(this.character);
+      this.input.clear();
+      return;
+    }
     if (this.useHome()) return;
     if (this.useGarage()) return;
     if (!this.vehicle && this.crewPlay.interact()) return;
@@ -1247,6 +1317,17 @@ export class Game implements MissionWorld {
     if (this.vehicle) this.leaveDriverSeat();
     else {
       this.findNearby();
+      // A tree in arm's reach comes before a car a few steps away.
+      const tree = this.treeSpot();
+      if (
+        tree &&
+        (!this.nearby ||
+          distance2D(this.nearby.position, this.character.position) - this.nearby.radius >
+            distance2D(tree, this.character.position))
+      ) {
+        this.startClimb(tree, false);
+        return;
+      }
       if (!this.nearby) {
         if (this.prompt?.key !== 'E') this.hud.toast('Walk closer to a stopped car, then press E.');
         return;
@@ -1754,6 +1835,8 @@ export class Game implements MissionWorld {
   }
   private update(dt: number) {
     this.elapsed += dt;
+    if (this.climb.active && (this.character.vitals.dead || this.vehicle || this.riding))
+      this.climb.release(this.character, 0, 0, 0);
     this.combat.update(dt);
     this.city.props.update(dt);
     this.city.update(dt);
@@ -1793,11 +1876,16 @@ export class Game implements MissionWorld {
         this.character.position.set(car.position.x, car.position.y + 0.3, car.position.z);
         this.character.angle = car.angle;
       } else {
-        this.character.update(dt, this.input, this.city, this.camera.angle + this.input.orbit);
+        const look = this.camera.angle + this.input.orbit;
+        if (this.climb.active)
+          this.climbed(this.climb.update(dt, this.input, this.character, this.city, look));
+        else this.character.update(dt, this.input, this.city, look);
+        // Both hands are on the tree while climbing; sitting on a branch frees them.
+        const free = !this.climb.active || this.climb.perched;
         if (
           this.character.arsenal.update(
             dt,
-            !this.character.vitals.dead && (this.input.firing || this.input.has('KeyF')),
+            free && !this.character.vitals.dead && (this.input.firing || this.input.has('KeyF')),
           )
         ) {
           this.combat.fire(
@@ -1846,7 +1934,14 @@ export class Game implements MissionWorld {
           Math.hypot(p.x - bed.x, p.z - bed.z) > 1.5)
       )
         this.wake();
-      this.prompt = this.sleepPrompt() ?? crew ?? heist ?? this.garagePrompt() ?? this.homePrompt();
+      this.prompt =
+        this.climb.prompt(this.character.vitals.stamina, this.character.vitals.exhausted) ??
+        this.sleepPrompt() ??
+        crew ??
+        heist ??
+        this.garagePrompt() ??
+        this.homePrompt() ??
+        this.treePrompt();
       this.city.neighborhood.update(dt, this.vehicle ? -1 : this.home, p.x, p.z);
       if (this.monsters.defeated > this.defeatedSeen) {
         // Online the server counts siege kills itself, where the creatures fall.
@@ -2088,6 +2183,7 @@ export class Game implements MissionWorld {
     }
     this.net.update(frozen ? 0 : dt);
     if (!frozen) this.updateOccupant(dt);
+    this.revealClimber();
     if (this.session) this.updateOnline(dt);
     this.hud.updateVitals(this.character, this.vehicle, this.respawnTimer, this.combat);
     const car = this.vehicle ?? this.riding;
@@ -2294,6 +2390,16 @@ export class Game implements MissionWorld {
       offer: this.dialogue.offer?.title ?? null,
       vaultOpen: this.heists.vaultOpen,
       prompt: this.prompt?.text ?? null,
+      climb: this.climb.tree
+        ? {
+            species: this.climb.tree.species,
+            limb: this.climb.limb,
+            trunk: this.climb.tree.limbs[this.climb.limb].trunk,
+            along: this.climb.s,
+            perched: this.climb.perched,
+            height: this.character.climbing?.height ?? 0,
+          }
+        : null,
       network: {
         mode: this.net.mode,
         status: this.net.status,

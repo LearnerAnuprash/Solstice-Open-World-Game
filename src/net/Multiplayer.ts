@@ -51,6 +51,8 @@ class RemotePlayer {
   dead = false;
   wanted = 0;
   emote: string | undefined;
+  /** Hand-over-hand cycle while they climb a tree. */
+  climbPhase = 0;
   /** The shared car they drive, or ride in. */
   driving: string | null = null;
   riding: string | null = null;
@@ -703,14 +705,15 @@ export class Multiplayer {
     if (avatar) {
       // Whoever drives or rides sits in their seat, seen through the windows.
       const inside = seated && car.vehicle.referenceModel;
+      // Up a tree: the body lies along the wood, tipped as they sent it.
+      const climb = seated ? undefined : b.climb;
       avatar.root.visible = !seated || inside;
-      remote.weapon.visible = !seated;
+      remote.weapon.visible = !seated && (!climb || climb.perch);
       if (inside) seatOccupant(avatar, car.vehicle, seat, dt);
       else {
         if (avatar.root.parent !== this.scene) this.scene.add(avatar.root);
-        avatar.root.position.copy(remote.position);
-        avatar.root.position.y -= 0.3;
-        avatar.root.rotation.set(0, remote.angle, 0);
+        avatar.root.rotation.set(climb?.pitch ?? 0, remote.angle, climb?.roll ?? 0, 'YXZ');
+        avatar.root.position.set(0, -0.3, 0).applyEuler(avatar.root.rotation).add(remote.position);
       }
       if (b.weapon !== remote.weaponSlot && this.assets) {
         remote.weaponSlot = b.weapon;
@@ -719,7 +722,16 @@ export class Multiplayer {
         avatar.mountWeapon(remote.weapon, WEAPONS[b.weapon]?.kind === 'sword');
       }
       const armed = !!WEAPONS[b.weapon]?.magazine;
-      if (!inside)
+      if (climb) {
+        remote.climbPhase += (Math.abs(climb.rate) * dt * Math.PI * 2) / 0.9;
+        if (climb.perch)
+          avatar.perch(dt, {
+            armed: armed && b.aiming,
+            aiming: b.aiming,
+            sword: WEAPONS[b.weapon]?.kind === 'sword',
+          });
+        else avatar.climb(remote.climbPhase, dt);
+      } else if (!inside)
         avatar.pose(0, b.dead ? 0 : Math.abs(remote.speed), armed && b.aiming, 0, false, dt, {
           dead: b.dead,
           aiming: b.aiming,

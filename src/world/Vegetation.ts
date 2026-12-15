@@ -12,9 +12,21 @@ import { seededRandom } from '../core/math.js';
 export type Species = 'broadleaf' | 'conifer' | 'palm' | 'shrub' | 'cactus';
 const VARIANTS = 3;
 
+/** A piece of wood someone could hold on to: a tapered cylinder, in the tree's own frame. */
+export interface Limb {
+  from: THREE.Vector3;
+  to: THREE.Vector3;
+  r0: number;
+  r1: number;
+  /** The limb it grows from; -1 for the trunk. */
+  parent: number;
+  /** Part of the trunk, climbed around; a branch is climbed along its top. */
+  trunk: boolean;
+}
 interface Template {
   wood: THREE.BufferGeometry;
   leaves: THREE.BufferGeometry | null;
+  limbs: Limb[];
 }
 interface Placement {
   x: number;
@@ -23,6 +35,22 @@ interface Placement {
   scale: number;
   angle: number;
   variant: number;
+}
+/** A limb placed in the world, with what a climber needs to follow it. */
+export interface TreeLimb extends Limb {
+  /** Unit direction from `from` to `to`. */
+  axis: THREE.Vector3;
+  length: number;
+  children: number[];
+}
+/** One planted tree, with its wood in world space. */
+export interface Tree {
+  species: Species;
+  x: number;
+  y: number;
+  z: number;
+  scale: number;
+  limbs: TreeLimb[];
 }
 
 /** A tapered cylinder between two points. */
@@ -101,6 +129,16 @@ function broadleaf(seed: number): Template {
     leaves: THREE.BufferGeometry[] = [];
   const height = 9 + rng() * 2.5,
     trunkTop = new THREE.Vector3((rng() - 0.5) * 0.6, height * 0.42, (rng() - 0.5) * 0.6);
+  const limbs: Limb[] = [
+    {
+      from: new THREE.Vector3(0, -0.3, 0),
+      to: trunkTop,
+      r0: 0.38,
+      r1: 0.27,
+      parent: -1,
+      trunk: true,
+    },
+  ];
   wood.push(limb(new THREE.Vector3(0, -0.3, 0), trunkTop, 0.38, 0.27));
   const crown = new THREE.Vector3(trunkTop.x, height * 0.68, trunkTop.z);
   const branches = 5 + Math.floor(rng() * 2);
@@ -111,9 +149,9 @@ function broadleaf(seed: number): Template {
     const end = trunkTop
       .clone()
       .add(new THREE.Vector3(Math.cos(a) * reach, lift, Math.sin(a) * reach));
-    wood.push(
-      limb(trunkTop.clone().add(new THREE.Vector3(0, -0.4 + rng() * 0.6, 0)), end, 0.2, 0.07, 5),
-    );
+    const base = trunkTop.clone().add(new THREE.Vector3(0, -0.4 + rng() * 0.6, 0));
+    wood.push(limb(base, end, 0.2, 0.07, 5));
+    limbs.push({ from: base, to: end, r0: 0.2, r1: 0.07, parent: 0, trunk: false });
     for (let c = 0; c < 4; c++) {
       const center = end
         .clone()
@@ -144,7 +182,7 @@ function broadleaf(seed: number): Template {
       ),
     );
   }
-  return { wood: mergeGeometries(wood)!, leaves: mergeGeometries(leaves)! };
+  return { wood: mergeGeometries(wood)!, leaves: mergeGeometries(leaves)!, limbs };
 }
 
 function conifer(seed: number): Template {
@@ -153,6 +191,17 @@ function conifer(seed: number): Template {
     leaves: THREE.BufferGeometry[] = [];
   const height = 15 + rng() * 5;
   wood.push(limb(new THREE.Vector3(0, -0.3, 0), new THREE.Vector3(0, height, 0), 0.42, 0.05, 7));
+  // The whorls are needles on twigs: the trunk is what holds a climber.
+  const limbs: Limb[] = [
+    {
+      from: new THREE.Vector3(0, -0.3, 0),
+      to: new THREE.Vector3(0, height, 0),
+      r0: 0.42,
+      r1: 0.05,
+      parent: -1,
+      trunk: true,
+    },
+  ];
   const crown = new THREE.Vector3(0, height * 0.55, 0);
   const whorls = 9;
   for (let w = 0; w < whorls; w++) {
@@ -184,7 +233,7 @@ function conifer(seed: number): Template {
         crown,
       ),
     );
-  return { wood: mergeGeometries(wood)!, leaves: mergeGeometries(leaves)! };
+  return { wood: mergeGeometries(wood)!, leaves: mergeGeometries(leaves)!, limbs };
 }
 
 function palm(seed: number): Template {
@@ -195,10 +244,14 @@ function palm(seed: number): Template {
     lean = 0.6 + rng() * 0.9;
   let previous = new THREE.Vector3(0, -0.3, 0);
   const segments = 6;
+  const limbs: Limb[] = [];
   for (let s = 1; s <= segments; s++) {
     const t = s / segments;
     const point = new THREE.Vector3(Math.sin(t * 1.4) * lean, t * height, 0);
-    wood.push(limb(previous, point, 0.3 - t * 0.08, 0.3 - (t + 1 / segments) * 0.08, 8));
+    const r0 = 0.3 - t * 0.08,
+      r1 = 0.3 - (t + 1 / segments) * 0.08;
+    wood.push(limb(previous, point, r0, r1, 8));
+    limbs.push({ from: previous, to: point, r0, r1, parent: s - 2, trunk: true });
     previous = point;
   }
   const top = previous;
@@ -208,7 +261,7 @@ function palm(seed: number): Template {
     const a = (f / fronds) * Math.PI * 2 + rng() * 0.3;
     leaves.push(blade(top, a, 1.9, 4.6 + rng() * 1.4, 2.2, 0.5 + rng() * 0.35, crown));
   }
-  return { wood: mergeGeometries(wood)!, leaves: mergeGeometries(leaves)! };
+  return { wood: mergeGeometries(wood)!, leaves: mergeGeometries(leaves)!, limbs };
 }
 
 function shrub(seed: number): Template {
@@ -228,7 +281,7 @@ function shrub(seed: number): Template {
     );
   }
   const stub = limb(new THREE.Vector3(0, -0.1, 0), new THREE.Vector3(0, 0.4, 0), 0.06, 0.04, 4);
-  return { wood: stub, leaves: mergeGeometries(leaves)! };
+  return { wood: stub, leaves: mergeGeometries(leaves)!, limbs: [] };
 }
 
 /** A saguaro: ribbed column with arms. */
@@ -252,6 +305,17 @@ function cactus(seed: number): Template {
     parts.push(cap);
   };
   column(new THREE.Vector3(0, -0.2, 0), new THREE.Vector3(0, height, 0), 0.34);
+  // Spines and all: found by a climber only to be refused.
+  const limbs: Limb[] = [
+    {
+      from: new THREE.Vector3(0, -0.2, 0),
+      to: new THREE.Vector3(0, height, 0),
+      r0: 0.34,
+      r1: 0.31,
+      parent: -1,
+      trunk: true,
+    },
+  ];
   const arms = 1 + Math.floor(rng() * 3);
   for (let a = 0; a < arms; a++) {
     const angle = rng() * Math.PI * 2,
@@ -260,7 +324,7 @@ function cactus(seed: number): Template {
     parts.push(limb(new THREE.Vector3(0, y, 0), out, 0.22, 0.22, 10));
     column(out, out.clone().add(new THREE.Vector3(0, 1.2 + rng() * 1.4, 0)), 0.22);
   }
-  return { wood: mergeGeometries(parts)!, leaves: null };
+  return { wood: mergeGeometries(parts)!, leaves: null, limbs };
 }
 
 const BUILDERS: Record<Species, (seed: number) => Template> = {
@@ -280,13 +344,47 @@ export const TRUNK_RADIUS: Record<Species, number> = {
   cactus: 0.4,
 };
 
+/**
+ * Dithered away instead of drawn: leaf fragments within a couple of meters of the lens, and
+ * those near the line of sight to `revealFocus` (both in view space).
+ */
+const REVEAL = /* glsl */ `#include <clipping_planes_fragment>
+  {
+    vec3 seen = -vViewPosition;
+    float clear = 1.0 - smoothstep(0.9, 1.9, length(seen));
+    if (revealTube > 0.0) {
+      float t = clamp(dot(seen, revealFocus) / dot(revealFocus, revealFocus), 0.0, 1.0);
+      float off = length(seen - revealFocus * t);
+      clear = max(clear, (1.0 - smoothstep(revealTube * 0.55, revealTube, off)) * step(t, 0.97));
+    }
+    if (clear > fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))))
+      discard;
+  }`;
+/** Each species variant is built from its own fixed seed, so every game grows the same trees. */
+const seedOf = (species: Species, variant: number) => species.length * 977 + variant * 131;
+/** Trees a person could try to climb, filed in 12 m squares. */
+const CLIMB_CELL = 12;
+const CLIMBABLE: Species[] = ['broadleaf', 'conifer', 'palm', 'cactus'];
+
 export class Vegetation {
   readonly placements = new Map<Species, Placement[]>();
+  /** Each variant's wood, as its template was grown. */
+  private readonly skeletons = new Map<string, Limb[]>();
+  private climbIndex: Map<string, [Species, Placement][]> | null = null;
+  private readonly trees = new WeakMap<Placement, Tree>();
   readonly bark = new THREE.MeshStandardMaterial({ color: 0x6e5a48, roughness: 0.95 });
   readonly palmBark = new THREE.MeshStandardMaterial({ color: 0x8a7a62, roughness: 0.95 });
   readonly cactusSkin = new THREE.MeshStandardMaterial({ color: 0x5d7a49, roughness: 0.75 });
   readonly foliage = new Map<Species, THREE.MeshStandardMaterial>();
   readonly casters: ShadowCaster[] = [];
+  /**
+   * Leaves step out of the view: those right at the camera always, and while someone climbs,
+   * those on the line from the camera to them (`focus`, in view space; `tube` its radius).
+   */
+  private readonly reveal = {
+    focus: { value: new THREE.Vector3() },
+    tube: { value: 0 },
+  };
   private random = seededRandom(5521);
   constructor() {
     for (const species of ['broadleaf', 'conifer', 'palm', 'shrub'] as Species[]) {
@@ -296,10 +394,21 @@ export class Vegetation {
         side: THREE.DoubleSide,
         alphaTest: 0.45,
       });
+      material.onBeforeCompile = (shader) => {
+        shader.uniforms.revealFocus = this.reveal.focus;
+        shader.uniforms.revealTube = this.reveal.tube;
+        shader.fragmentShader = shader.fragmentShader
+          .replace(
+            'void main() {',
+            'uniform vec3 revealFocus;\nuniform float revealTube;\nvoid main() {',
+          )
+          .replace('#include <clipping_planes_fragment>', REVEAL);
+      };
       this.foliage.set(species, material);
     }
   }
   add(species: Species, x: number, y: number, z: number, scale = 1) {
+    this.climbIndex = null;
     if (!this.placements.has(species)) this.placements.set(species, []);
     this.placements.get(species)!.push({
       x,
@@ -314,6 +423,82 @@ export class Vegetation {
     let total = 0;
     for (const list of this.placements.values()) total += list.length;
     return total;
+  }
+  /** Clear the leaves between the camera and `focus` (a climber), or only those at the lens. */
+  revealTo(focus: THREE.Vector3 | null, camera: THREE.Camera) {
+    this.reveal.tube.value = focus ? 1 : 0;
+    if (!focus) return;
+    camera.updateMatrixWorld();
+    this.reveal.focus.value.copy(focus).applyMatrix4(camera.matrixWorldInverse);
+  }
+  /** The wood of one species variant, in the tree's own frame. */
+  private skeleton(species: Species, variant: number) {
+    const key = `${species}:${variant}`;
+    let limbs = this.skeletons.get(key);
+    if (!limbs) {
+      limbs = BUILDERS[species](seedOf(species, variant)).limbs;
+      this.skeletons.set(key, limbs);
+    }
+    return limbs;
+  }
+  /** The nearest tree whose trunk is within `reach` of the bark, at x, z. */
+  treeNear(x: number, z: number, reach: number): Tree | null {
+    if (!this.climbIndex) {
+      this.climbIndex = new Map();
+      for (const species of CLIMBABLE)
+        for (const p of this.placements.get(species) ?? []) {
+          const key = `${Math.floor(p.x / CLIMB_CELL)},${Math.floor(p.z / CLIMB_CELL)}`;
+          if (!this.climbIndex.has(key)) this.climbIndex.set(key, []);
+          this.climbIndex.get(key)!.push([species, p]);
+        }
+    }
+    const cx = Math.floor(x / CLIMB_CELL),
+      cz = Math.floor(z / CLIMB_CELL);
+    let best: [Species, Placement] | null = null,
+      gap = reach;
+    for (let i = cx - 1; i <= cx + 1; i++)
+      for (let j = cz - 1; j <= cz + 1; j++)
+        for (const entry of this.climbIndex.get(`${i},${j}`) ?? []) {
+          const [species, p] = entry;
+          const trunk = this.skeleton(species, p.variant)[0];
+          if (!trunk) continue;
+          const d = Math.hypot(p.x - x, p.z - z) - trunk.r0 * p.scale;
+          if (d < gap) {
+            gap = d;
+            best = entry;
+          }
+        }
+    if (!best) return null;
+    let tree = this.trees.get(best[1]);
+    if (!tree) this.trees.set(best[1], (tree = this.tree(best[0], best[1])));
+    return tree;
+  }
+  /** A placement's wood moved, turned and scaled to where it stands. */
+  private tree(species: Species, p: Placement): Tree {
+    const up = new THREE.Vector3(0, 1, 0),
+      origin = new THREE.Vector3(p.x, p.y, p.z);
+    const place = (v: THREE.Vector3) =>
+      v.clone().multiplyScalar(p.scale).applyAxisAngle(up, p.angle).add(origin);
+    const limbs: TreeLimb[] = this.skeleton(species, p.variant).map((limb) => {
+      const from = place(limb.from),
+        to = place(limb.to);
+      const length = from.distanceTo(to);
+      return {
+        from,
+        to,
+        r0: limb.r0 * p.scale,
+        r1: limb.r1 * p.scale,
+        parent: limb.parent,
+        trunk: limb.trunk,
+        axis: to.clone().sub(from).divideScalar(length),
+        length,
+        children: [],
+      };
+    });
+    limbs.forEach((limb, i) => {
+      if (limb.parent >= 0) limbs[limb.parent].children.push(i);
+    });
+    return { species, x: p.x, y: p.y, z: p.z, scale: p.scale, limbs };
   }
   build(scene: THREE.Scene) {
     const matrix = new THREE.Matrix4(),
@@ -343,7 +528,8 @@ export class Vegetation {
       for (let variant = 0; variant < VARIANTS; variant++) {
         const all = list.filter((p) => p.variant === variant);
         if (!all.length) continue;
-        const template = BUILDERS[species](species.length * 977 + variant * 131);
+        const template = BUILDERS[species](seedOf(species, variant));
+        this.skeletons.set(`${species}:${variant}`, template.limbs);
         const woodMaterial =
           species === 'palm' ? this.palmBark : species === 'cactus' ? this.cactusSkin : this.bark;
         const parts: [THREE.BufferGeometry, THREE.Material][] = [[template.wood, woodMaterial]];

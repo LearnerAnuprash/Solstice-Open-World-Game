@@ -261,6 +261,7 @@ test('death stops the car and race, then respawns at the nearest hospital with r
     dialogue: { clear() {} },
     missions: { abort() {} },
     net: { broadcast() {} },
+    climb: new Climb(),
   });
   character.vitals.health = 0;
   character.vitals.stamina = 10;
@@ -524,6 +525,89 @@ test('police cruisers patrol in traffic, and one taken off its loop is no longer
   expect(traffic.vehicles.filter((car) => car.kind === 'police' && !car.parked)).toHaveLength(3);
   patrols[0].controlled = true;
   expect(traffic.patrols).toHaveLength(2);
+});
+
+import { Vegetation } from '../src/world/Vegetation.js';
+import { Climb, REACH, type ClimbEvent } from '../src/game/Climbing.js';
+import { parseState } from '../shared/protocol.js';
+
+test('trees: up the trunk, out along a branch, sitting, slipping, and back down', () => {
+  const x = 1000,
+    z = -1100,
+    y = terrainHeight(x, z);
+  const vegetation = new Vegetation();
+  vegetation.add('broadleaf', x, y, z, 1);
+  vegetation.add('shrub', x + 20, terrainHeight(x + 20, z), z, 1);
+  const tree = vegetation.treeNear(x + 0.9, z, REACH)!;
+  expect(tree.species).toBe('broadleaf');
+  expect(tree.limbs[0].trunk).toBe(true);
+  expect(tree.limbs[0].children.length).toBeGreaterThan(3);
+  // Out of arm's reach, or only a shrub: nothing to climb.
+  expect(vegetation.treeNear(x + 3, z, REACH)).toBeNull();
+  expect(vegetation.treeNear(x + 20.5, z, REACH)).toBeNull();
+
+  const character = new Character(new THREE.Scene());
+  const city = fakeCity();
+  const input = Object.assign(Object.create(Input.prototype) as Input, {
+    keys: new Set<string>(),
+    firing: false,
+  });
+  const climb = new Climb();
+  const run = (seconds: number, ...keys: string[]) => {
+    input.keys = new Set(keys);
+    const events: (ClimbEvent | null)[] = [];
+    for (let i = 0; i < seconds * 60 && climb.active; i++)
+      events.push(climb.update(1 / 60, input, character, city, 0));
+    return events;
+  };
+  character.position.set(x + 0.9, y + 0.3, z);
+  expect(climb.grab(character, tree)).toBe(true);
+  run(1.5, 'KeyW');
+  expect(character.climbing!.height).toBeGreaterThan(0.8);
+  expect(character.vitals.stamina).toBeLessThan(95);
+  // Chest to the bark, upright on the trunk, out of walking physics.
+  const out = Math.hypot(character.position.x - x, character.position.z - z);
+  expect(out).toBeGreaterThan(tree.limbs[0].r0);
+  expect(out).toBeLessThan(0.9);
+  expect(Math.abs(character.climbing!.pitch)).toBeLessThan(0.1);
+  // A, D: around the trunk.
+  const side = climb.side;
+  run(1, 'KeyA');
+  expect(climb.side).toBeGreaterThan(side + 0.5);
+  // Over the fork and out along a branch, lying on it, until it is too thin to hold.
+  const events = run(12, 'KeyW');
+  expect(tree.limbs[climb.limb].trunk).toBe(false);
+  expect(events).toContain('thin');
+  expect(character.climbing!.height).toBeGreaterThan(4.5);
+  expect(Math.abs(character.climbing!.pitch)).toBeGreaterThan(0.3);
+  // Sitting on it rests the arms.
+  expect(climb.interact(character)).toBe('sit');
+  const tired = character.vitals.stamina;
+  run(1);
+  expect(character.climbing!.perch).toBe(true);
+  expect(character.vitals.stamina).toBeGreaterThan(tired + 8);
+  // Others are told so, and the server takes it.
+  const sent = parseState({ ...character.snapshot(), wanted: 0 })!;
+  expect(sent.climb).toMatchObject({ perch: true });
+  expect(sent.climb!.height).toBeGreaterThan(4);
+  expect(climb.interact(character)).toBe('hold');
+  // All the way back: along the branch, onto the trunk, down to the ground.
+  expect(run(20, 'KeyS')).toContain('down');
+  expect(climb.active).toBe(false);
+  expect(character.climbing).toBeNull();
+  expect(character.grounded).toBe(true);
+  expect(character.position.y).toBeCloseTo(
+    terrainHeight(character.position.x, character.position.z) + 0.3,
+  );
+
+  // Out of stamina on the trunk, the grip goes: a fall back to the ground.
+  expect(climb.grab(character, tree, true)).toBe(true);
+  run(2, 'KeyW');
+  character.vitals.stamina = 2;
+  expect(run(2, 'KeyW')).toContain('slip');
+  expect(climb.active).toBe(false);
+  for (let i = 0; i < 120; i++) character.update(1 / 60, input, city, 0);
+  expect(character.grounded).toBe(true);
 });
 
 test('seats: driver on the left, passenger mirrored, the back seats behind, a pillion behind the rider', () => {

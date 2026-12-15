@@ -28,11 +28,12 @@ export class Vitals {
     this.lastDamage = kind;
     return true;
   }
-  update(dt: number, sprinting: boolean) {
+  /** `rate`: stamina gained each second, when something other than walking sets it (climbing). */
+  update(dt: number, sprinting: boolean, rate = sprinting ? -23 : 17) {
     this.immunity = Math.max(0, this.immunity - dt);
     this.hurt += dt;
     if (this.dead) return;
-    this.stamina = clamp(this.stamina + (sprinting ? -23 : 17) * dt, 0, 100);
+    this.stamina = clamp(this.stamina + rate * dt, 0, 100);
     if (this.stamina === 0) this.exhausted = true;
     if (this.stamina >= 25) this.exhausted = false;
   }
