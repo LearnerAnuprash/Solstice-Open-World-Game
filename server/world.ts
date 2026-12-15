@@ -3,17 +3,21 @@
 import { randomBytes } from 'node:crypto';
 import type { Socket } from './websocket.ts';
 import type { Store, ProfileRow } from './db.ts';
-import { CoopMission, JOBS, type Member } from './coop.ts';
+import { CoopMission, MISSIONS, missionCards, type Member } from './coop.ts';
 import { HOME_PLOTS, SUBURB, homeAt, homeDoor, homeSpawn, insideHome } from '../shared/homes.ts';
 import {
   LIMITS,
   PROTOCOL_VERSION,
   parseClientMessage,
+  passengerSeats,
   type Appearance,
+  type CarInfo,
+  type CarPose,
   type ChatLine,
   type ClientMessage,
   type CrewInfo,
   type HomeInfo,
+  type PedEvent,
   type PlayerInfo,
   type PlayerState,
   type Progress,
@@ -39,6 +43,7 @@ export class Player {
   readonly voicePeers = new Set<string>();
   readonly chatTimes: number[] = [];
   readonly eventTimes: number[] = [];
+  readonly pedTimes: number[] = [];
   /** Server-granted money and xp since the last save, so saves can be checked. */
   granted = { cash: 0, xp: 0 };
   paid = 0;
@@ -97,11 +102,20 @@ export class Player {
       name: this.name,
       x: this.state.x,
       z: this.state.z,
-      driving: !!this.state.vehicle,
+      driving: this.state.vehicle?.id ?? null,
+      riding: this.state.ride ?? null,
       dead: this.state.dead,
     };
   }
 }
+
+/** A shared car and when it last changed hands, for evicting old ones. */
+interface Car extends CarInfo {
+  /** The player who last drove it; their cars go when they leave. */
+  owner: string | null;
+  touched: number;
+}
+const publicCar = ({ owner: _owner, touched: _touched, ...car }: Car): CarInfo => car;
 
 class Crew {
   readonly id = randomBytes(6).toString('base64url');
@@ -122,6 +136,9 @@ class Crew {
   }
 }
 
+/** Milliseconds without any message or pong before a connection is dropped. */
+export const KEEPALIVE_TIMEOUT = 30_000;
+
 const distance = (a: PlayerState, b: PlayerState) => Math.hypot(a.x - b.x, a.z - b.z);
 const inSafeZone = (state: PlayerState) =>
   Math.hypot(state.x - SUBURB.x, state.z - SUBURB.z) < SUBURB.radius;
@@ -131,12 +148,24 @@ export class World {
   readonly chat: ChatLine[] = [];
   readonly homes = new Map<number, Player>();
   readonly name: string;
+  readonly cars = new Map<string, Car>();
+  /** Hurt pedestrians by index: health and when it last changed. */
+  readonly peds = new Map<number, { health: number; at: number }>();
+  private readonly born = Date.now();
+  private missionCars = 0;
   private readonly store: Store;
   private readonly ice: IceProvider;
   constructor(name: string, store: Store, ice: IceProvider) {
     this.name = name;
     this.store = store;
     this.ice = ice;
+  }
+  /** Seconds since the world began; clients run pedestrians and trucks on it. */
+  clock(now = Date.now()) {
+    return (now - this.born) / 1000;
+  }
+  sendClock() {
+    this.broadcast({ type: 'clock', clock: this.clock() });
   }
   get full() {
     return this.players.size >= LIMITS.worldCapacity;
@@ -189,8 +218,11 @@ export class World {
       players: [...this.players.values()].filter((p) => p !== player).map((p) => p.info()),
       homes: this.homeList(),
       chat: this.chat,
-      jobs: JOBS.map(({ kind: _kind, ...job }) => job),
+      missions: missionCards(),
       ice: this.ice(player.userId),
+      clock: this.clock(),
+      cars: [...this.cars.values()].map(publicCar),
+      peds: [...this.peds].map(([i, ped]) => ({ i, health: ped.health })),
     });
     this.broadcast({ type: 'join', player: player.info() }, player);
     this.broadcast({ type: 'homes', homes: this.homeList() });
@@ -199,6 +231,14 @@ export class World {
   leave(player: Player) {
     if (!this.players.delete(player.id)) return;
     if (this.homes.get(player.home) === player) this.homes.delete(player.home);
+    this.leaveSeat(player);
+    // Their cars go with them, unless someone else is in one: then it's theirs now.
+    for (const car of [...this.cars.values()]) {
+      if (car.owner !== player.id || car.mission) continue;
+      const heir = car.driver ?? car.passengers[0] ?? null;
+      if (heir) car.owner = heir;
+      else this.dropCar(car.id);
+    }
     this.leaveCrew(player, false);
     for (const other of this.players.values()) {
       other.invites.delete(player.id);
@@ -233,9 +273,18 @@ export class World {
         const { type: _type, ...state } = m;
         player.state = state;
         this.guardHomes(player);
-        this.broadcast({ type: 'state', id: player.id, ...state }, player);
+        this.followSeat(player, now);
+        this.sendState(player);
         return;
       }
+      case 'car-claim':
+        return this.claimCar(player, m.car, m.seat, now);
+      case 'car-enter':
+        return this.enterCar(player, m.id, m.seat, now);
+      case 'car-exit':
+        return this.exitCar(player, m.id, m.pose, now);
+      case 'ped':
+        return this.pedEvent(player, m.event, now);
       case 'shot':
         for (const other of this.players.values())
           if (other !== player && distance(other.state, player.state) < 450)
@@ -300,28 +349,38 @@ export class World {
       }
       case 'crew-leave':
         return this.leaveCrew(player, true);
-      case 'coop-start': {
-        if (!JOBS.some((job) => job.id === m.job)) return;
-        if (!player.crew) {
-          player.crew = new Crew(player);
-          this.sendCrew(player.crew);
-        }
+      case 'crew-start': {
+        const job = MISSIONS.find((mission) => mission.id === m.mission);
+        if (!job) return;
         const crew = player.crew;
-        if (crew.leader !== player)
-          return player.send({ type: 'notice', text: 'Only the crew leader can start a job.' });
-        if (crew.mission) return;
-        crew.mission = new CoopMission(m.job, () => crew.members.map((p) => p.member()));
+        if (!crew || crew.members.length < 2)
+          return player.send({
+            type: 'notice',
+            text: 'Crew missions need a crew of two or more. Invite someone from the player list (P).',
+          });
+        if (crew.mission)
+          return player.send({ type: 'notice', text: 'Your crew is already on a mission.' });
+        if (Math.hypot(player.state.x - job.start.x, player.state.z - job.start.z) > 15)
+          return player.send({
+            type: 'notice',
+            text: `Go to the ${job.title} marker to start it.`,
+          });
+        crew.mission = new CoopMission(job.id, this.missionWorld(crew), now);
         for (const member of crew.members)
-          member.send({ type: 'notice', text: `${crew.mission.job.title} started.` });
+          member.send({
+            type: 'notice',
+            text: `${player.name} started ${job.title}. ${job.phases[0]}.`,
+          });
         this.sendCoop(crew, now);
         return;
       }
       case 'coop-quit':
         if (player.crew?.mission && player.crew.leader === player)
-          player.crew.mission.quit(`${player.name} called off the job.`);
+          player.crew.mission.quit(`${player.name} called off the mission.`);
         return;
       case 'coop-kill':
-        if (player.crew?.mission?.reportKill(player.member(), now)) this.sendCoop(player.crew, now);
+        if (player.crew?.mission?.reportKill(player.member(), m.target, now))
+          this.sendCoop(player.crew, now);
         return;
       case 'pay': {
         const target = this.players.get(m.to);
@@ -441,13 +500,198 @@ export class World {
     const mission = crew.mission;
     if (!mission) return;
     const state = mission.state(now);
-    for (const member of crew.members)
-      member.send({
-        type: 'coop',
-        mission: mission.raceTarget(member.id)
-          ? { ...state, target: mission.raceTarget(member.id)! }
-          : state,
-      });
+    for (const member of crew.members) member.send({ type: 'coop', mission: state });
+  }
+  /** What a crew's mission can see and change. */
+  private missionWorld(crew: Crew) {
+    return {
+      members: () => crew.members.map((p) => p.member()),
+      clock: (now: number) => this.clock(now),
+      car: (id: string) => this.cars.get(id),
+      spawnCar: (car: Omit<CarInfo, 'id' | 'driver' | 'passengers'>) => {
+        const id = `m.${++this.missionCars}`;
+        this.putCar({ ...car, id, driver: null, passengers: [], owner: null, touched: Date.now() });
+        return id;
+      },
+      removeCar: (id: string) => {
+        const car = this.cars.get(id);
+        if (car && !car.driver && !car.passengers.length) this.dropCar(id);
+        else if (car) {
+          // Someone is still inside: it stays, as an ordinary car they can keep driving.
+          car.mission = undefined;
+          car.owner = car.driver ?? car.passengers[0];
+          this.broadcast({ type: 'car', car: publicCar(car) });
+        }
+      },
+    };
+  }
+
+  // ----- shared cars ------------------------------------------------------------------
+
+  /** Positions, with the police after this player only for those close enough to see them. */
+  private sendState(player: Player) {
+    let state = player.state;
+    if (state.vehicle && !this.cars.has(state.vehicle.id)) {
+      const { vehicle: _vehicle, ...rest } = state;
+      state = rest;
+    }
+    if (state.ride && !this.cars.has(state.ride)) {
+      const { ride: _ride, ...rest } = state;
+      state = rest;
+    }
+    const full = JSON.stringify({ type: 'state', id: player.id, ...state });
+    const { cops: _cops, ...rest } = state;
+    const light = state.cops ? JSON.stringify({ type: 'state', id: player.id, ...rest }) : full;
+    for (const other of this.players.values()) {
+      if (other === player || other.socket.backlog >= 256 * 1024) continue;
+      other.socket.send(distance(other.state, state) < LIMITS.newsRange ? full : light);
+    }
+  }
+  private putCar(car: Car) {
+    this.cars.set(car.id, car);
+    this.broadcast({ type: 'car', car: publicCar(car) });
+    // Too many cars: forget the oldest empty ones.
+    const owned = (owner: string | null) =>
+      [...this.cars.values()].filter((c) => !c.mission && c.owner === owner && c.id !== car.id);
+    const empty = (c: Car) => !c.driver && !c.passengers.length && !c.mission;
+    const evict = (list: Car[], keep: number) => {
+      const spare = list.filter(empty).sort((a, b) => a.touched - b.touched);
+      while (list.length > keep && spare.length) {
+        const old = spare.shift()!;
+        list.splice(list.indexOf(old), 1);
+        this.dropCar(old.id);
+      }
+    };
+    if (car.owner) evict(owned(car.owner), LIMITS.carsPerPlayer - 1);
+    if (this.cars.size > LIMITS.worldCars) evict([...this.cars.values()], LIMITS.worldCars);
+  }
+  private dropCar(id: string) {
+    if (this.cars.delete(id)) this.broadcast({ type: 'car-gone', id });
+  }
+  private carNear(player: Player, car: CarPose, reach: number) {
+    return Math.hypot(player.state.x - car.x, player.state.z - car.z) < reach;
+  }
+  /**
+   * A car this player's game knows (traffic, their driveway car) becomes shared: everyone
+   * sees it from now on, parked where it is left.
+   */
+  private claimCar(
+    player: Player,
+    info: CarInfo,
+    seat: 'driver' | 'passenger' | null,
+    now: number,
+  ) {
+    if (!info.id.startsWith(`${player.id}.`) || this.cars.has(info.id)) return;
+    if (!this.carNear(player, info, LIMITS.carReach + 3)) return;
+    this.leaveSeat(player);
+    const car: Car = {
+      ...info,
+      driver: seat === 'driver' ? player.id : null,
+      passengers: seat === 'passenger' ? [player.id] : [],
+      owner: player.id,
+      touched: now,
+    };
+    delete car.mission;
+    this.putCar(car);
+  }
+  private enterCar(player: Player, id: string, seat: 'driver' | 'passenger', now: number) {
+    const car = this.cars.get(id);
+    if (!car) return player.send({ type: 'car-gone', id });
+    if (car.driver === player.id || car.passengers.includes(player.id)) {
+      // Changing seats inside the same car.
+      if (seat === 'driver' && car.driver === null) {
+        car.passengers = car.passengers.filter((p) => p !== player.id);
+        car.driver = player.id;
+        car.owner = car.mission ? null : player.id;
+        car.touched = now;
+        this.broadcast({ type: 'car', car: publicCar(car) });
+      }
+      return;
+    }
+    // Refused: say why, and resend the car so the player's game puts them back out.
+    const refuse = (text: string) => {
+      player.send({ type: 'notice', text });
+      player.send({ type: 'car', car: publicCar(car) });
+    };
+    if (!this.carNear(player, car, LIMITS.carReach)) return refuse('Get closer to the car.');
+    if (seat === 'driver' && car.driver) return refuse('Someone is already driving it.');
+    if (seat === 'passenger' && car.passengers.length >= passengerSeats(car.kind))
+      return refuse('No free seat in that car.');
+    this.leaveSeat(player);
+    if (seat === 'driver') {
+      car.driver = player.id;
+      if (!car.mission) car.owner = player.id;
+    } else car.passengers.push(player.id);
+    car.touched = now;
+    this.broadcast({ type: 'car', car: publicCar(car) });
+  }
+  private exitCar(player: Player, id: string, pose: CarPose, now: number) {
+    const car = this.cars.get(id);
+    if (!car) return;
+    if (car.driver === player.id) {
+      car.driver = null;
+      // Trust the driver's last pose, but not a teleport.
+      if (Math.hypot(pose.x - car.x, pose.z - car.z) < 60) Object.assign(car, pose);
+    } else if (car.passengers.includes(player.id))
+      car.passengers = car.passengers.filter((p) => p !== player.id);
+    else return;
+    car.touched = now;
+    this.broadcast({ type: 'car', car: publicCar(car) });
+  }
+  /** Leave whatever seat the player is in (leaving, entering another car, dying…). */
+  private leaveSeat(player: Player) {
+    for (const car of this.cars.values()) {
+      if (car.driver === player.id) car.driver = null;
+      else if (car.passengers.includes(player.id))
+        car.passengers = car.passengers.filter((p) => p !== player.id);
+      else continue;
+      this.broadcast({ type: 'car', car: publicCar(car) });
+    }
+  }
+  /** The driver's position moves the car; a client that stopped reporting a seat left it. */
+  private followSeat(player: Player, now: number) {
+    const state = player.state;
+    for (const car of this.cars.values()) {
+      if (car.driver === player.id) {
+        if (state.vehicle?.id === car.id) {
+          car.x = state.x;
+          car.y = state.y;
+          car.z = state.z;
+          car.angle = state.angle;
+          car.touched = now;
+        } else {
+          car.driver = null;
+          this.broadcast({ type: 'car', car: publicCar(car) });
+        }
+      } else if (car.passengers.includes(player.id) && state.ride !== car.id) {
+        car.passengers = car.passengers.filter((p) => p !== player.id);
+        this.broadcast({ type: 'car', car: publicCar(car) });
+      }
+    }
+  }
+
+  // ----- the street crowd -------------------------------------------------------------
+
+  /** Relay what happened to pedestrians to players near enough to see it. */
+  private pedEvent(player: Player, event: PedEvent, now: number) {
+    const recent = player.pedTimes.filter((t) => now - t < 1000);
+    if (recent.length >= 12) return;
+    player.pedTimes.splice(0, player.pedTimes.length, ...recent, now);
+    if (event.kind === 'hit') {
+      const ped = this.peds.get(event.i) ?? { health: 100, at: now };
+      ped.health = Math.max(0, ped.health - event.damage);
+      ped.at = now;
+      this.peds.set(event.i, ped);
+    }
+    const text = JSON.stringify({ type: 'ped', id: player.id, event });
+    for (const other of this.players.values())
+      if (other !== player && distance(other.state, player.state) < LIMITS.newsRange)
+        other.socket.send(text);
+  }
+  /** Hurt people recover after a minute; the dead are replaced after two. */
+  private healPeds(now: number) {
+    for (const [i, ped] of this.peds)
+      if (now - ped.at > (ped.health > 0 ? 60_000 : 120_000)) this.peds.delete(i);
   }
   /** Runs twice a second: co-op progress and voice neighbors. */
   tick(now = Date.now()) {
@@ -460,6 +704,7 @@ export class World {
       const result = mission.done;
       if (result) {
         crew.mission = null;
+        mission.cleanup();
         for (const member of crew.members) {
           const pay = result.pay.get(member.id);
           member.send({ type: 'coop', mission: null });
@@ -473,7 +718,6 @@ export class World {
             member.granted.cash += pay.cash;
             member.granted.xp += pay.xp;
             member.progress.stats.coop++;
-            if (mission.job.id === 'race') member.progress.stats.races++;
             member.send({ type: 'reward', cash: pay.cash, xp: pay.xp, reason: mission.job.title });
           }
         }
@@ -483,6 +727,7 @@ export class World {
           );
       } else if (changed || now - crew.lastBroadcast > 1000) this.sendCoop(crew, now);
     }
+    this.healPeds(now);
     this.updateVoice();
   }
   /** Voice connects between nearby players, with hysteresis so the edge does not flicker. */
@@ -517,14 +762,19 @@ export class Hub {
   constructor(store: Store, ice: IceProvider) {
     this.store = store;
     this.ice = ice;
+    let beat = 0;
     this.timer = setInterval(() => {
       for (const world of this.worlds) world.tick();
+      // Every 5 s: the shared clock that places pedestrians and the armored truck.
+      if (beat % 10 === 0) for (const world of this.worlds) world.sendClock();
+      // Keepalive: ping every 10 s and drop clients silent for 30 s. Players far from the
+      // server, on mobile data or with a menu open (no position updates) must not be cut
+      // off by one slow pong: a reconnect gives them a new id and loses crew and voice.
+      if (++beat % 20) return;
+      const now = Date.now();
       for (const player of this.online.values()) {
-        if (!player.socket.alive) player.socket.terminate();
-        else {
-          player.socket.alive = false;
-          player.socket.ping();
-        }
+        if (now - player.socket.lastSeen > KEEPALIVE_TIMEOUT) player.socket.terminate();
+        else player.socket.ping();
       }
     }, 500);
     this.timer.unref();

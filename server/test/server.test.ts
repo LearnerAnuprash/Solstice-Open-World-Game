@@ -312,19 +312,127 @@ describe('shared world', () => {
     assert.ok(!leo.messages.some((m) => m.type === 'rtc'));
   });
 
-  test('crews form by invitation and run co-op jobs', async () => {
+  test('crews form by invitation and run a crew mission from its marker', async () => {
     const world = instance.hub.worlds[0];
     const leoId = [...world.players.values()].find((p) => p.name === 'Leo')!.id;
+    const mayaId = [...world.players.values()].find((p) => p.name === 'Maya')!.id;
     maya.send({ type: 'invite', to: leoId });
     const invite = await leo.next('invite');
     leo.send({ type: 'crew-accept', from: invite.from });
     const crew = await maya.next('crew', (m) => (m.crew?.members.length ?? 0) === 2);
     assert.equal(crew.crew!.members.length, 2);
-    maya.send({ type: 'coop-start', job: 'supply' });
-    const job = await leo.next('coop', (m) => m.mission?.id === 'supply');
-    assert.match(job.mission!.progress, /0 \/ 6/);
-    maya.move(-420, -420);
-    await maya.next('coop', (m) => /1 \/ 6/.test(m.mission?.progress ?? ''));
+    assert.ok(maya.welcome.missions.some((m) => m.id === 'getaway'));
+    // Missions start at their marker, not from across town.
+    maya.move(500, 500);
+    await new Promise((r) => setTimeout(r, 50));
+    maya.send({ type: 'crew-start', mission: 'getaway' });
+    await maya.next('notice', (m) => /marker/.test(m.text));
+    maya.move(-210, -150);
+    leo.move(-205, -150);
+    await new Promise((r) => setTimeout(r, 50));
+    maya.send({ type: 'crew-start', mission: 'getaway' });
+    await leo.next('coop', (m) => m.mission?.id === 'getaway' && m.mission.phase === 0);
+    // Assembled: the alarm trips and the bank has to be held.
+    const hold = await leo.next('coop', (m) => m.mission?.phase === 1);
+    assert.equal(hold.mission!.alarm, 3);
+    maya.move(-210, -200);
+    leo.move(-205, -200);
+    const mission = world.players.get(mayaId)!.crew!.mission!;
+    // Skip the 25 s hold.
+    (mission as unknown as { bar: number }).bar = 0.99;
+    const board = await maya.next('coop', (m) => m.mission?.phase === 2 && !!m.mission.car);
+    const carId = board.mission!.car!;
+    const car = await leo.next('car', (m) => m.car.id === carId);
+    assert.equal(car.car.mission, true);
+    maya.move(car.car.x, car.car.z + 2);
+    leo.move(car.car.x + 2, car.car.z);
+    await new Promise((r) => setTimeout(r, 50));
+    maya.send({ type: 'car-enter', id: carId, seat: 'driver' });
+    leo.send({ type: 'car-enter', id: carId, seat: 'passenger' });
+    await maya.next('car', (m) => m.car.id === carId && m.car.passengers.length === 1);
+    const ride = { vehicle: { id: carId, kind: 'suv', color: 0x1d252c } };
+    maya.move(car.car.x, car.car.z, ride);
+    leo.move(car.car.x, car.car.z, { ride: carId });
+    await maya.next('coop', (m) => m.mission?.phase === 3);
+    maya.move(-575, -545, ride);
+    leo.move(-575, -545, { ride: carId });
+    const result = await leo.next('coop-result');
+    assert.ok(result.passed, result.detail);
+    const reward = await leo.next('reward');
+    assert.equal(reward.cash, 6000);
+    // The getaway car stays: someone is still in it.
+    assert.ok(world.cars.has(carId));
+    maya.send({ type: 'car-exit', id: carId, pose: { x: -575, y: 1, z: -545, angle: 0 } });
+    leo.move(-575, -540);
+    maya.move(-572, -545);
+  });
+
+  test('shared cars: claimed, parked where left, with seats for passengers', async () => {
+    const world = instance.hub.worlds[0];
+    const mayaId = [...world.players.values()].find((p) => p.name === 'Maya')!.id;
+    maya.move(200, 200);
+    leo.move(204, 200);
+    await new Promise((r) => setTimeout(r, 50));
+    const id = `${mayaId}.7`;
+    const info = { id, kind: 'gtr', color: 0xff0000, x: 201, y: 0, z: 200, angle: 0.5 };
+    // Only ids under your own player id can be claimed.
+    leo.send({ type: 'car-claim', car: { ...info, id: `${mayaId}.8` }, seat: 'driver' });
+    maya.send({
+      type: 'car-claim',
+      car: { ...info, driver: null, passengers: [] },
+      seat: 'driver',
+    });
+    const claimed = await leo.next('car', (m) => m.car.id === id);
+    assert.equal(claimed.car.driver, mayaId);
+    assert.ok(!world.cars.has(`${mayaId}.8`));
+    // The driver's position moves the car; someone else cannot take the wheel.
+    maya.move(300, 210, { vehicle: { id, kind: 'gtr', color: 0xff0000 } });
+    leo.move(302, 210);
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(world.cars.get(id)!.x, 300);
+    leo.send({ type: 'car-enter', id, seat: 'driver' });
+    await leo.next('notice', (m) => /already driving/.test(m.text));
+    leo.send({ type: 'car-enter', id, seat: 'passenger' });
+    await maya.next('car', (m) => m.car.id === id && m.car.passengers.length === 1);
+    // The driver gets out: it stays parked there for everyone, and the passenger can drive.
+    maya.send({ type: 'car-exit', id, pose: { x: 301, y: 0, z: 211, angle: 1 } });
+    const parked = await leo.next('car', (m) => m.car.id === id && m.car.driver === null);
+    assert.equal(parked.car.x, 301);
+    leo.send({ type: 'car-enter', id, seat: 'driver' });
+    const swapped = await maya.next('car', (m) => m.car.id === id && m.car.driver !== null);
+    assert.equal(swapped.car.passengers.length, 0);
+    // Stopping to report the seat leaves it.
+    leo.move(302, 212);
+    await maya.next('car', (m) => m.car.id === id && m.car.driver === null);
+    // A seat in a car the server does not know is never passed on (no ghost cars).
+    const ghost = { id: `${mayaId}.99`, kind: 'gtr', color: 1 };
+    maya.move(310, 212, { vehicle: ghost });
+    const relayed = await leo.next('state', (m) => m.x === 310);
+    assert.equal(relayed.vehicle, undefined);
+    leo.send({ type: 'car-enter', id: ghost.id, seat: 'driver' });
+    await leo.next('car-gone', (m) => m.id === ghost.id);
+    maya.move(310, 212);
+  });
+
+  test('police and pedestrians are shared with players nearby', async () => {
+    maya.move(0, 0);
+    leo.move(30, 0);
+    await new Promise((r) => setTimeout(r, 50));
+    const cops = { cars: [10, 0, 5, 1, 12], officers: [12, 0, 6, 0.5, 3, 1] };
+    maya.move(0, 0, { wanted: 2, cops });
+    const seen = await leo.next('state', (m) => !!m.cops);
+    assert.deepEqual(seen.cops, cops);
+    maya.send({ type: 'ped', event: { kind: 'hit', i: 5, damage: 150, dx: 1, dz: 0 } });
+    const ped = await leo.next('ped');
+    assert.deepEqual(ped.event, { kind: 'hit', i: 5, damage: 150, dx: 1, dz: 0 });
+    assert.equal(instance.hub.worlds[0].peds.get(5)!.health, 0);
+    // Far away, only the position arrives.
+    leo.move(2000, 0);
+    await new Promise((r) => setTimeout(r, 50));
+    maya.move(0, 0, { wanted: 2, cops });
+    const far = await leo.next('state', (m) => m.x === 0 && m.wanted === 2);
+    assert.equal(far.cops, undefined);
+    maya.move(0, 0);
   });
 
   test('a second login replaces the first connection', async () => {

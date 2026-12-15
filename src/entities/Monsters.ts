@@ -24,11 +24,18 @@ export interface Creature {
   respawn: number;
   phase: number;
   alerted: boolean;
+  /** Fell during a siege: back in seconds, from the edge of the village. */
+  rush: boolean;
 }
 
 export class Monsters {
   readonly creatures: Creature[] = [];
   defeated = 0;
+  /**
+   * A crew siege: creatures around this place come back within seconds, from the edge of
+   * the village, already hunting.
+   */
+  siege: { x: number; z: number; radius: number } | null = null;
   private time = 0;
   constructor(
     private readonly scene: THREE.Scene,
@@ -86,8 +93,26 @@ export class Monsters {
           respawn: 0,
           phase: this.random() * 6,
           alerted: false,
+          rush: false,
         });
       }
+  }
+  /** Come back over the edge of the besieged village. */
+  private toRim(creature: Creature) {
+    const siege = this.siege!;
+    for (let attempt = 0; attempt < 12; attempt++) {
+      const angle = this.random() * Math.PI * 2;
+      const radius = siege.radius * (0.7 + this.random() * 0.25);
+      creature.position.set(
+        siege.x + Math.cos(angle) * radius,
+        0,
+        siege.z + Math.sin(angle) * radius,
+      );
+      const before = creature.position.clone();
+      this.city.resolve(creature.position, 1);
+      if (creature.position.distanceTo(before) < 0.01) break;
+    }
+    creature.position.y = terrainHeight(creature.position.x, creature.position.z);
   }
   hit(index: number, damage: number) {
     const creature = this.creatures[index];
@@ -95,25 +120,37 @@ export class Monsters {
     creature.health = Math.max(0, creature.health - damage);
     creature.alerted = true;
     if (creature.health === 0) {
-      creature.respawn = 45;
+      creature.rush = this.besieged(creature);
+      creature.respawn = creature.rush ? 7 : 45;
       creature.windup = 0;
       this.defeated++;
       this.award(creature.xp);
     }
     return true;
   }
+  private besieged(creature: Creature) {
+    const siege = this.siege;
+    return (
+      !!siege &&
+      Math.hypot(creature.home.x - siege.x, creature.home.z - siege.z) < siege.radius + 40
+    );
+  }
   update(dt: number, character: Character, focus: Position2D, vehicle: Vehicle | null) {
     this.time += dt;
     for (const creature of this.creatures) {
       const distance = Math.hypot(creature.position.x - focus.x, creature.position.z - focus.z);
-      creature.root.visible = distance < 460 && (creature.health > 0 || creature.respawn > 38);
+      creature.root.visible =
+        distance < 460 && (creature.health > 0 || creature.respawn > (creature.rush ? 3 : 38));
       if (creature.health <= 0) {
         creature.respawn = Math.max(0, creature.respawn - dt);
-        if (!creature.respawn && distance > 110) {
+        const rush = this.besieged(creature);
+        if (!creature.respawn && (distance > 110 || rush)) {
           creature.health = creature.maxHealth;
           creature.position.copy(creature.home);
-          creature.alerted = false;
+          creature.alerted = rush;
           creature.cooldown = 2;
+          creature.rush = false;
+          if (rush) this.toRim(creature);
         } else {
           if (creature.root.visible) creature.animator?.update(dt, { speed: 0, dead: true });
           continue;
@@ -125,7 +162,10 @@ export class Monsters {
       }
       creature.cooldown = Math.max(0, creature.cooldown - dt);
       const target = new THREE.Vector3(focus.x, creature.position.y, focus.z);
-      const nearHome = Math.hypot(focus.x - creature.home.x, focus.z - creature.home.z) < 110;
+      const siege = this.besieged(creature) ? this.siege : null;
+      const nearHome = siege
+        ? Math.hypot(focus.x - siege.x, focus.z - siege.z) < siege.radius + 40
+        : Math.hypot(focus.x - creature.home.x, focus.z - creature.home.z) < 110;
       const chase = !character.vitals.dead && nearHome && (distance < 32 || creature.alerted);
       if (!nearHome || character.vitals.dead) creature.alerted = false;
       if (creature.windup > 0) {

@@ -1,6 +1,6 @@
 # SOLSTICE — Bay City
 
-An open-world sandbox built with strict TypeScript, Three.js and Vite. Choose a character, drive along the waterfront, walk into banks, stores and apartments, take jobs from people on the street, rob a vault and lose the police, explore the countryside, or hunt creatures in medieval villages to unlock swords. Sign in to share one city with other players: everyone gets a house in Solstice Heights with their name on it, chats, talks by proximity voice and runs co-op jobs together. Without the server it still plays solo.
+An open-world sandbox built with strict TypeScript, Three.js and Vite. Choose a character, drive along the waterfront, walk into banks, stores and apartments, take jobs from people on the street, rob a vault and lose the police, explore the countryside, or hunt creatures in medieval villages to unlock swords. Sign in to share one city with other players: everyone gets a house in Solstice Heights with their name on it, chats, talks by proximity voice, shares cars (drive, or ride along as a passenger) and runs crew missions together. Without the server it still plays solo.
 
 ## Run locally
 
@@ -97,16 +97,24 @@ The city also has 112 simulated pedestrians, a nearby pool of detailed character
 cp .env.example .env     # optional: port, database path, Google client id, TURN servers
 npm run dev:online       # development: server + Vite
 npm run build && npm start   # production: one process on PORT (default 8787)
-npm run test:server      # accounts, saves, homes, chat, voice pairing, crews and jobs
+npm run test:server      # accounts, saves, homes, chat, voice, shared cars, crews and missions
 ```
 
 - **Sign in** with email and password, or with Google once `GOOGLE_CLIENT_ID` is set (create an OAuth “Web application” client and add the site's origin as an authorized JavaScript origin). Passwords are hashed with scrypt; sessions are random tokens stored hashed, in `HttpOnly`, `SameSite=Lax` cookies (`Secure` with `COOKIE_SECURE=1` behind HTTPS). Logins are rate limited per address and per email, state-changing requests must come from the game's own origin, and responses carry a strict Content-Security-Policy. Serve production over HTTPS.
 - **Name your player** (3–16 letters or digits, unique), choose your look, and enter. You spawn inside your own house with your saved car in the driveway. Others see your name on your house; its door stays locked to them, and the server sends intruders back outside.
 - **Saving happens only at home:** use the laptop on your desk. Cash, XP, missions, records, your look and the car parked in your driveway are saved to your account. Progress since your last save is lost if you leave without saving. The server rejects saves made outside your house and caps money a modified client could invent.
-- **Shared world:** up to 16 players per world; more open new worlds. Everyone sees each other's characters, cars, gunfire and emotes. Player damage is off in Solstice Heights and for anyone in passive mode (pause menu). Each client still runs its own traffic, pedestrians and police.
+- **Shared world:** up to 16 players per world; more open new worlds. Everyone sees each other's characters, cars, gunfire and emotes. Player damage is off in Solstice Heights and for anyone in passive mode (pause menu).
+- **Shared cars:** any car a player gets into becomes shared. Everyone sees it driven, turning and tilting on slopes, and it stays parked where it was left (until its owner logs off). Press E to drive or Q to ride along as a passenger (three seats in a car, one on a bike); whoever takes the wheel drives everyone inside. Each player keeps up to three shared cars; older empty ones are taken away.
+- **Shared streets:** pedestrians walk on a clock the server shares, so every player sees the same people in the same places; hits, scares and conversations are shared with players nearby, and the hurt recover after a minute. Players also see the police chasing anyone within 450 m: cruisers with lights and officers on foot. Each client still runs its own traffic.
 - **Chat:** press Enter. Messages go to the whole world, `/c` to your crew, `/w name` to one player. Chat is rate limited and stripped of markup.
-- **Proximity voice:** turn it on in the pause menu (push to talk on V, or open microphone). The server only pairs players within 45 m and drops them beyond 55 m; voices are positioned in 3D and fade out with distance, so far-away players are never heard. Audio flows peer to peer over WebRTC; for players behind strict networks (common on mobile data), set `TURN_URLS` and `TURN_SECRET` for a coturn relay and the server hands each player short-lived relay credentials. The AWS deployment below sets this up. Mute anyone from the player list.
-- **Crews and co-op jobs:** invite players from the player list (P), accept with Y, then the crew leader starts a job (J): _Convoy to Pine Hollow_ (every checkpoint needs the whole crew), _Supply Run_ (split up across six drops), _Creature Cull_ (defeat creatures around the villages together) and _Crew Street Race_ (winner earns double). The server checks progress from players' positions and pays everyone who completes it.
+- **Proximity voice:** on by default. Everyone hears players nearby without a microphone; hold V to talk (the first press asks for the microphone), or choose open microphone, listen only or off in the pause menu. The server only pairs players within 45 m and drops them beyond 55 m; voices are positioned in 3D and fade out with distance, so far-away players are never heard. Audio flows peer to peer over WebRTC; for players behind strict networks (common on mobile data), set `TURN_URLS` and `TURN_SECRET` for a coturn relay and the server hands each player short-lived relay credentials. The AWS deployment below sets this up. Mute anyone from the player list.
+- **Crews and crew missions:** invite players from the player list (P) and accept with Y. Crews see orange ★ markers on the map; meet at one and press E to start. Each mission is a story in phases that the server checks from where everyone is, which seat they are in and what they defeat:
+  - _The Getaway_: hold Solstice Bank while the vault is cracked with the alarm ringing, pile into one getaway car (one drives, the rest ride along) and lose the heat at the old pier.
+  - _Gold Rush_: drive alongside an armored truck circling Eastside until it is forced off the road, crack it on foot, then carry the gold to the barn at Golden Meadows. If the carrier goes down, the gold drops where they fell.
+  - _Hold Pine Hollow_: three waves of creatures that keep pouring over the village edge. Nobody leaves the village.
+  - _Kings' Ransom_: take down every Purple King on their lot, crack their stash and protect whoever carries it to The Meridian.
+    The J panel describes each mission and can put its marker on your map. Everyone who finishes is paid.
+- **Maps:** the minimap turns with you, so the road ahead is always up. Tab opens the big map: scroll to zoom, drag to move, rest on any icon to see what it is, and right-click to set a marker (right-click it again to remove it). A line along the roads leads to your marker, or to your mission when there is no marker, and updates as you move.
 - **Also:** send money to other players, a leaderboard of saved progress, join/leave notices, name tags that show who is speaking, and crewmates highlighted on the map.
 
 ## Deploying to AWS
@@ -136,7 +144,7 @@ Cost in Sydney is about $0.68 a day: the server about $0.51, its public IP $0.12
 
 GitHub Actions signs in to AWS without stored keys. The stack's `DeployRole` trusts only jobs in this repository's `production` environment, and it can only upload a release, run it on this server and refresh CloudFront. Setup, done once:
 
-1. `npm run deploy:infra` creates the role. For a fork, change `GitHubRepository` in `deploy/aws/solstice.yaml` first.
+1. `npm run deploy:infra` creates the role. For a fork, first set `GitHubSubjectPrefix` in `deploy/aws/solstice.yaml` to the `sub_claim_prefix` that `gh api repos/OWNER/REPO/actions/oidc/customization/sub` shows.
 2. In the GitHub repository settings, create the `production` environment, allow only the `production` branch to deploy to it, and add the environment variable `AWS_DEPLOY_ROLE_ARN` set to the stack's `DeployRoleArn` output. Add `GOOGLE_CLIENT_ID` there too if you use Google sign-in; without it the server keeps its current setting.
 
 ## Assets

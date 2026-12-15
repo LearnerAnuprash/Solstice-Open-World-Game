@@ -3,7 +3,7 @@
  * free of imports, so Node and Vite load it unchanged. Everything that arrives from the
  * network is validated with the parsers at the bottom before use.
  */
-export const PROTOCOL_VERSION = 2;
+export const PROTOCOL_VERSION = 3;
 
 /** Limits both sides enforce. */
 export const LIMITS = Object.freeze({
@@ -18,7 +18,22 @@ export const LIMITS = Object.freeze({
   voiceRange: 45,
   voiceDrop: 55,
   maxPayment: 10000,
+  /** Shared cars: per player (the ones they last drove) and per world. */
+  carsPerPlayer: 3,
+  worldCars: 40,
+  /** How close (m) a player has to be to get into a car. */
+  carReach: 9,
+  /** The street crowd: every client walks the same people on the same clock. */
+  pedestrians: 112,
+  /** Police and pedestrian news only reaches players this close (m). */
+  newsRange: 450,
+  /** Police in one snapshot: cruisers and officers. */
+  copCars: 6,
+  copOfficers: 12,
 });
+
+/** Passenger seats besides the driver's. */
+export const passengerSeats = (kind: string) => (kind === 'motorcycle' ? 1 : 3);
 
 export interface Appearance {
   body: string;
@@ -40,11 +55,52 @@ export interface PlayerState {
   dead: boolean;
   health: number;
   wanted: number;
-  /** Present while driving. */
-  vehicle?: { kind: string; color: number };
+  /** Present while driving: the shared car's id, model and paint. */
+  vehicle?: { id: string; kind: string; color: number };
+  /** Present while riding as a passenger: the car's id. */
+  ride?: string;
   /** A looping emote: dance, sit, talk. */
   emote?: string;
+  /** The police after this player, a few times a second while wanted. */
+  cops?: CopSnapshot;
 }
+
+/**
+ * Flat numbers to keep snapshots small. `cars`: x, y, z, angle, speed per cruiser.
+ * `officers`: x, y, z, angle, speed, mode per officer (0 walking, 1 aiming, 2 down).
+ */
+export interface CopSnapshot {
+  cars: number[];
+  officers: number[];
+}
+
+export interface CarPose {
+  x: number;
+  y: number;
+  z: number;
+  angle: number;
+}
+/** A car everyone in the world sees: parked where it was left, or driven by someone. */
+export interface CarInfo extends CarPose {
+  id: string;
+  kind: string;
+  color: number;
+  driver: string | null;
+  passengers: string[];
+  /** Placed by a crew mission; it goes away when the mission ends. */
+  mission?: boolean;
+  /**
+   * The id of the street car it was taken from (traffic and parked cars are the same in
+   * every player's city): other players remove their own copy so it is not seen twice.
+   */
+  source?: number;
+}
+
+/** Things that happen to the shared street crowd. */
+export type PedEvent =
+  | { kind: 'hit'; i: number; damage: number; dx: number; dz: number }
+  | { kind: 'scare'; x: number; z: number; radius: number; time: number }
+  | { kind: 'talk'; i: number; time: number };
 
 /** Saved progress. The server stores it only when the player saves at home. */
 export interface Progress {
@@ -88,27 +144,88 @@ export interface CrewInfo {
   members: { id: string; name: string }[];
 }
 
+/** An armored truck on a loop: where it is follows from the shared world clock. */
+export interface TruckState {
+  /** The loop as flat x, z pairs. */
+  route: number[];
+  /** Distance along the loop at clock time `at`, and meters per second since. */
+  s: number;
+  at: number;
+  speed: number;
+  stopped: boolean;
+}
+
+/** A crew mission in progress, as each member sees it. */
 export interface CoopState {
   id: string;
   title: string;
   objective: string;
+  /** Index into `phases`. */
+  phase: number;
+  phases: string[];
   /** Where the crew should head; absent when there is no single place. */
   target?: { x: number; z: number; radius: number };
-  /** Every checkpoint left, for the map. */
-  route?: { x: number; z: number }[];
   progress: string;
+  /** 0–1 for holds and pressure. */
+  bar?: number;
   remaining: number;
-  /** For races: who is ahead. */
-  standings?: { name: string; checkpoint: number; finished: boolean }[];
+  /** Raise every member's wanted level to at least this when the phase starts. */
+  alarm?: number;
+  /** The mission's getaway car. */
+  car?: string;
+  truck?: TruckState;
+  /** Rivals placed by the mission; every member sees the same ones fall. */
+  enemies?: { id: number; x: number; z: number; dead: boolean }[];
+  /** Who carries the loot, and where it lies when nobody does. */
+  carrier?: string | null;
+  loot?: { x: number; z: number } | null;
+  /** Creatures keep coming around this place. */
+  siege?: { x: number; z: number; radius: number };
 }
 
-export interface CoopJob {
+/** Position on a closed loop of points, `s` meters from the first. */
+export function alongLoop(route: number[], s: number): { x: number; z: number; angle: number } {
+  const points = route.length / 2;
+  let total = 0;
+  const lengths: number[] = [];
+  for (let i = 0; i < points; i++) {
+    const j = (i + 1) % points;
+    const length = Math.hypot(route[j * 2] - route[i * 2], route[j * 2 + 1] - route[i * 2 + 1]);
+    lengths.push(length);
+    total += length;
+  }
+  let left = ((s % total) + total) % total;
+  for (let i = 0; i < points; i++) {
+    if (left <= lengths[i] || i === points - 1) {
+      const j = (i + 1) % points;
+      const t = lengths[i] ? Math.min(1, left / lengths[i]) : 0;
+      const dx = route[j * 2] - route[i * 2],
+        dz = route[j * 2 + 1] - route[i * 2 + 1];
+      return {
+        x: route[i * 2] + dx * t,
+        z: route[i * 2 + 1] + dz * t,
+        angle: Math.atan2(-dx, -dz),
+      };
+    }
+    left -= lengths[i];
+  }
+  return { x: route[0], z: route[1], angle: 0 };
+}
+
+export const truckAt = (truck: TruckState, clock: number) =>
+  alongLoop(truck.route, truck.stopped ? truck.s : truck.s + truck.speed * (clock - truck.at));
+
+/** A crew mission's card and its start marker. */
+export interface CrewMission {
   id: string;
   title: string;
+  tagline: string;
   description: string;
+  place: string;
   reward: number;
   xp: number;
   minutes: number;
+  start: { x: number; z: number };
 }
 
 export type ServerMessage =
@@ -123,8 +240,13 @@ export type ServerMessage =
       players: PlayerInfo[];
       homes: HomeInfo[];
       chat: ChatLine[];
-      jobs: CoopJob[];
+      missions: CrewMission[];
       ice: { urls: string | string[]; username?: string; credential?: string }[];
+      /** Seconds since this world began: pedestrians and trucks run on it. */
+      clock: number;
+      cars: CarInfo[];
+      /** Pedestrians who are hurt or down right now. */
+      peds: { i: number; health: number }[];
     }
   | { type: 'join'; player: PlayerInfo }
   | { type: 'leave'; id: string }
@@ -146,6 +268,11 @@ export type ServerMessage =
   | { type: 'save-denied'; reason: string }
   | { type: 'evict'; x: number; z: number }
   | { type: 'notice'; text: string }
+  /** The world clock again, every few seconds, so a late welcome cannot leave it behind. */
+  | { type: 'clock'; clock: number }
+  | { type: 'car'; car: CarInfo }
+  | { type: 'car-gone'; id: string }
+  | { type: 'ped'; id: string; event: PedEvent }
   | { type: 'error'; reason: string };
 
 export type RtcSignal =
@@ -164,9 +291,14 @@ export type ClientMessage =
   | { type: 'invite'; to: string }
   | { type: 'crew-accept'; from: string }
   | { type: 'crew-leave' }
-  | { type: 'coop-start'; job: string }
+  | { type: 'crew-start'; mission: string }
   | { type: 'coop-quit' }
-  | { type: 'coop-kill'; creature: string }
+  | { type: 'coop-kill'; target: string }
+  /** Share a car of your own game; `seat` is where you sit in it, if anywhere. */
+  | { type: 'car-claim'; car: CarInfo; seat: 'driver' | 'passenger' | null }
+  | { type: 'car-enter'; id: string; seat: 'driver' | 'passenger' }
+  | { type: 'car-exit'; id: string; pose: CarPose }
+  | { type: 'ped'; event: PedEvent }
   | { type: 'pay'; to: string; amount: number }
   | { type: 'passive'; on: boolean }
   | { type: 'event'; text: string };
@@ -178,6 +310,11 @@ const isObj = (v: unknown): v is Obj => !!v && typeof v === 'object' && !Array.i
 export const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 const str = (v: unknown, max: number): v is string => typeof v === 'string' && v.length <= max;
 const vec3 = (v: unknown) => Array.isArray(v) && v.length === 3 && v.every(finite);
+const within = (v: number, limit: number) => Math.max(-limit, Math.min(limit, v));
+/** Car ids: the claiming player's id and a counter, or `m.` and a counter for missions. */
+export const CAR_ID = /^[\w-]{1,24}\.\d{1,6}$/;
+const carId = (v: unknown): v is string => typeof v === 'string' && CAR_ID.test(v);
+const KIND = /^[a-z0-9]{1,24}$/;
 
 /** Letters, digits, spaces and a little punctuation; trimmed and capped. */
 export function cleanName(name: unknown): string {
@@ -236,10 +373,91 @@ export function parseState(m: Obj): PlayerState | null {
     health: Math.max(0, Math.min(200, m.health as number)),
     wanted: Math.max(0, Math.min(5, Math.floor(m.wanted as number))),
   };
-  if (isObj(m.vehicle) && str(m.vehicle.kind, 24) && finite(m.vehicle.color))
-    state.vehicle = { kind: m.vehicle.kind, color: (m.vehicle.color as number) & 0xffffff };
+  if (
+    isObj(m.vehicle) &&
+    carId(m.vehicle.id) &&
+    str(m.vehicle.kind, 24) &&
+    KIND.test(m.vehicle.kind) &&
+    finite(m.vehicle.color)
+  )
+    state.vehicle = {
+      id: m.vehicle.id,
+      kind: m.vehicle.kind,
+      color: (m.vehicle.color as number) & 0xffffff,
+    };
+  else if (carId(m.ride)) state.ride = m.ride;
   if (str(m.emote, 24) && /^[a-z]+$/.test(m.emote)) state.emote = m.emote;
+  const cops = parseCops(m.cops);
+  if (cops) state.cops = cops;
   return state;
+}
+
+/** Numbers in groups of `size`, at most `count` groups, each finite and bounded. */
+function numbers(v: unknown, size: number, count: number): number[] | null {
+  if (!Array.isArray(v) || v.length % size || v.length > size * count) return null;
+  if (!v.every(finite)) return null;
+  return (v as number[]).map((n) => Math.round(within(n, 5000) * 10) / 10);
+}
+function parseCops(v: unknown): CopSnapshot | null {
+  if (!isObj(v)) return null;
+  const cars = numbers(v.cars, 5, LIMITS.copCars);
+  const officers = numbers(v.officers, 6, LIMITS.copOfficers);
+  return cars && officers && (cars.length || officers.length) ? { cars, officers } : null;
+}
+
+function parsePose(v: unknown): CarPose | null {
+  if (!isObj(v) || !finite(v.x) || !finite(v.y) || !finite(v.z) || !finite(v.angle)) return null;
+  return {
+    x: within(v.x, 5000),
+    y: within(v.y, 500),
+    z: within(v.z, 5000),
+    angle: Math.atan2(Math.sin(v.angle), Math.cos(v.angle)),
+  };
+}
+
+export function parseCar(v: unknown): CarInfo | null {
+  if (!isObj(v) || !carId(v.id) || !str(v.kind, 24) || !KIND.test(v.kind)) return null;
+  const pose = parsePose(v);
+  if (!pose || !finite(v.color)) return null;
+  return {
+    id: v.id,
+    kind: v.kind,
+    color: v.color & 0xffffff,
+    ...pose,
+    driver: str(v.driver, 64) ? v.driver : null,
+    passengers: Array.isArray(v.passengers)
+      ? v.passengers.filter((id): id is string => str(id, 64)).slice(0, 3)
+      : [],
+    ...(v.mission === true ? { mission: true } : {}),
+    ...(finite(v.source) && Number.isInteger(v.source) && v.source >= 0 && v.source < 200
+      ? { source: v.source }
+      : {}),
+  };
+}
+
+export function parsePedEvent(v: unknown): PedEvent | null {
+  if (!isObj(v)) return null;
+  const index = (n: unknown) =>
+    finite(n) && Number.isInteger(n) && n >= 0 && n < LIMITS.pedestrians;
+  if (v.kind === 'hit' && index(v.i) && finite(v.damage) && finite(v.dx) && finite(v.dz))
+    return {
+      kind: 'hit',
+      i: v.i as number,
+      damage: Math.max(0, Math.min(250, v.damage)),
+      dx: within(v.dx, 60),
+      dz: within(v.dz, 60),
+    };
+  if (v.kind === 'scare' && finite(v.x) && finite(v.z) && finite(v.radius) && finite(v.time))
+    return {
+      kind: 'scare',
+      x: within(v.x, 5000),
+      z: within(v.z, 5000),
+      radius: Math.max(0, Math.min(60, v.radius)),
+      time: Math.max(0, Math.min(20, v.time)),
+    };
+  if (v.kind === 'talk' && index(v.i) && finite(v.time))
+    return { kind: 'talk', i: v.i as number, time: Math.max(0, Math.min(30, v.time)) };
+  return null;
 }
 
 export function parseProgress(v: unknown): Progress | null {
@@ -327,12 +545,30 @@ export function parseClientMessage(raw: unknown): ClientMessage | null {
       return str(m.from, 64) ? { type: 'crew-accept', from: m.from } : null;
     case 'crew-leave':
       return { type: 'crew-leave' };
-    case 'coop-start':
-      return str(m.job, 32) ? { type: 'coop-start', job: m.job } : null;
+    case 'crew-start':
+      return str(m.mission, 32) ? { type: 'crew-start', mission: m.mission } : null;
     case 'coop-quit':
       return { type: 'coop-quit' };
     case 'coop-kill':
-      return str(m.creature, 24) ? { type: 'coop-kill', creature: m.creature } : null;
+      return str(m.target, 24) ? { type: 'coop-kill', target: m.target } : null;
+    case 'car-claim': {
+      const car = parseCar(m.car);
+      return car && (m.seat === 'driver' || m.seat === 'passenger' || m.seat === null)
+        ? { type: 'car-claim', car, seat: m.seat }
+        : null;
+    }
+    case 'car-enter':
+      return carId(m.id) && (m.seat === 'driver' || m.seat === 'passenger')
+        ? { type: 'car-enter', id: m.id, seat: m.seat }
+        : null;
+    case 'car-exit': {
+      const pose = parsePose(m.pose);
+      return carId(m.id) && pose ? { type: 'car-exit', id: m.id, pose } : null;
+    }
+    case 'ped': {
+      const event = parsePedEvent(m.event);
+      return event ? { type: 'ped', event } : null;
+    }
     case 'pay':
       return str(m.to, 64) && finite(m.amount) && m.amount >= 1
         ? { type: 'pay', to: m.to, amount: Math.min(LIMITS.maxPayment, Math.floor(m.amount)) }

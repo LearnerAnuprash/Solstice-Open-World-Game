@@ -26,7 +26,8 @@ export class Socket {
   private buffer = Buffer.alloc(0);
   private fragments: Buffer[] = [];
   private closed = false;
-  alive = true;
+  /** When the client last sent anything, a pong included (ms since the epoch). */
+  lastSeen = Date.now();
   onMessage: ((text: string) => void) | null = null;
   onClose: (() => void) | null = null;
   private readonly stream: Duplex;
@@ -101,7 +102,7 @@ export class Socket {
         continue;
       }
       if (opcode === 0xa) {
-        this.alive = true;
+        this.lastSeen = Date.now();
         continue;
       }
       if (opcode === 0x1 || opcode === 0x0) {
@@ -111,7 +112,7 @@ export class Socket {
         if (fin) {
           const text = Buffer.concat(this.fragments).toString('utf8');
           this.fragments = [];
-          this.alive = true;
+          this.lastSeen = Date.now();
           this.onMessage?.(text);
         }
       } else return this.close(1003);

@@ -236,7 +236,8 @@ export class HUD {
     vehicle: Vehicle | null,
     character: Character,
     district: string,
-    nearby: Vehicle | null,
+    /** Getting into a nearby car: which key, and what it does. */
+    nearby: { key: string; text: string } | null,
     race: Race,
   ) {
     const speed = Math.round(Math.abs(vehicle?.speed ?? character.speed) * 3.6);
@@ -260,8 +261,8 @@ export class HUD {
     );
     if (nearby) {
       element('interaction').querySelector('kbd')!.classList.toggle('hidden', false);
-      element('interaction').querySelector('kbd')!.textContent = 'E';
-      element('interaction').querySelector('span')!.textContent = `Enter ${nearby.name}`;
+      element('interaction').querySelector('kbd')!.textContent = nearby.key;
+      element('interaction').querySelector('span')!.textContent = nearby.text;
     }
     element('mission').classList.toggle('hidden', !race.active);
     element('activity-card').classList.toggle(

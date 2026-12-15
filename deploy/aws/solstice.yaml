@@ -24,15 +24,18 @@ Parameters:
   CloudFrontPrefixList:
     Type: String
     Description: The com.amazonaws.global.cloudfront.origin-facing managed prefix list.
-  GitHubRepository:
+  GitHubSubjectPrefix:
     Type: String
-    Default: LearnerAnuprash/Solstice-Open-World-Game
+    Default: repo:LearnerAnuprash@153411844/Solstice-Open-World-Game@1496770148
     Description: >-
-      owner/name of the GitHub repository whose "production" environment deploys releases
-      (.github/workflows/deploy.yml). Empty turns deploys from GitHub off.
+      The repository part of the subject in GitHub's OIDC tokens (sub_claim_prefix from
+      gh api repos/OWNER/REPO/actions/oidc/customization/sub). This repository uses
+      immutable owner and repository IDs, so a renamed or recreated repository cannot
+      deploy. Its "production" environment deploys releases (.github/workflows/deploy.yml).
+      Empty turns deploys from GitHub off.
 
 Conditions:
-  DeployFromGitHub: !Not [!Equals [!Ref GitHubRepository, '']]
+  DeployFromGitHub: !Not [!Equals [!Ref GitHubSubjectPrefix, '']]
 
 Resources:
   ReleaseBucket:
@@ -277,7 +280,7 @@ Resources:
             Condition:
               StringEquals:
                 token.actions.githubusercontent.com:aud: sts.amazonaws.com
-                token.actions.githubusercontent.com:sub: !Sub repo:${GitHubRepository}:environment:production
+                token.actions.githubusercontent.com:sub: !Sub ${GitHubSubjectPrefix}:environment:production
       Policies:
         - PolicyName: release
           PolicyDocument:

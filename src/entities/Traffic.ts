@@ -85,10 +85,12 @@ export class Traffic {
     elapsed: number,
     city?: City,
   ) {
-    for (const car of this.vehicles) if (car.parked && !car.controlled) car.animate(dt);
+    // Shared cars (online) are moved by whoever drives them, not by traffic.
+    for (const car of this.vehicles)
+      if (car.parked && !car.controlled && !car.netId) car.animate(dt);
     for (const driver of this.drivers) {
       const car = driver.vehicle;
-      if (car.controlled) continue;
+      if (car.controlled || car.netId || !car.mesh.parent) continue;
       if (car.parked) {
         car.previousPosition.copy(car.position);
         car.animate(dt);
@@ -145,7 +147,7 @@ export class Traffic {
   resolvePlayer(vehicle: Vehicle): boolean {
     let hit = false;
     for (const other of this.vehicles) {
-      if (other === vehicle) continue;
+      if (other === vehicle || !other.mesh.parent) continue;
       const dist = distance2D(vehicle.position, other.position);
       const separation = vehicle.radius + other.radius + 0.4;
       if (dist > separation) continue;
