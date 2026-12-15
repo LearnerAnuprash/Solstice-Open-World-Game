@@ -46,12 +46,13 @@ test.beforeAll(async () => {
     for (const complexion of ['light', 'dark'])
       assets.skinTextures.set(`${body}:${complexion}`, new THREE.Texture());
   const data = readFileSync('public/assets/vehicles/audi-r8.glb');
-  assets.car = (
+  const audi = (
     await new GLTFLoader().parseAsync(
       data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength),
       '',
     )
   ).scene;
+  assets.vehicles.set('sports', audi);
 });
 
 function updateBones(root: THREE.Object3D) {
@@ -112,7 +113,7 @@ test('real character rigs animate independently and every hair/body combination 
 
 test('the imported Audi replaces the body and four wheels without changing driving physics', () => {
   const car = new Vehicle(new THREE.Scene(), 0, 0x7ac9bb, { x: 0, z: 0 });
-  car.useReference(assets.car!);
+  car.useModel(assets.car!);
   expect(car.name).toBe('AUDI R8');
   expect(car.referenceModel).toBe(true);
   expect(car.wheels).toHaveLength(4);

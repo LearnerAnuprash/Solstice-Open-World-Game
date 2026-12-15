@@ -10,6 +10,7 @@ import { CAMERA_MODES, ChaseCamera } from '../rendering/ChaseCamera.js';
 import { DrivingEffects } from '../rendering/DrivingEffects.js';
 import { City } from '../world/City.js';
 import { Vehicle } from '../entities/Vehicle.js';
+import { Avatar } from '../entities/Avatar.js';
 import { Character } from '../entities/Character.js';
 import { Traffic } from '../entities/Traffic.js';
 import { Pedestrians } from '../entities/Pedestrians.js';
@@ -26,12 +27,28 @@ import { Heists, type HeistContext, type Prompt } from './Heists.js';
 import { Voice, type VoiceMode } from './Voice.js';
 import { Dialogue, LINES, pick, type Speaker } from './Dialogue.js';
 import { MissionBoard, type MissionWorld } from './Missions.js';
-import { Multiplayer, type NetMode } from '../net/Multiplayer.js';
+import * as THREE from 'three';
+import { Multiplayer } from '../net/Multiplayer.js';
+import type { VoiceMode as VoiceChatMode } from '../net/VoiceChat.js';
+import { Social } from '../ui/Social.js';
+import { signOut, type Session } from '../ui/Login.js';
+import { api, ApiError } from '../net/Api.js';
+import { EMOTE_ORDER, isEmote } from '../entities/Emotes.js';
+import { isVehicleKind } from '../entities/VehicleTypes.js';
+import { cleanName, type Progress } from '../../shared/protocol.js';
+import {
+  HOME_PLOTS,
+  homeDesk,
+  homeDriveway,
+  homeSpawn,
+  homeWardrobe,
+  insideHome,
+} from '../../shared/homes.js';
 import { WORLD } from '../world/Terrain.js';
 import { Race } from './Race.js';
 import { SPAWN, RACE } from '../core/config.js';
 import { distance2D } from '../core/math.js';
-import { crowdAppearance } from '../core/Appearance.js';
+import { crowdAppearance, HAIRSTYLES, HAIR_COLORS } from '../core/Appearance.js';
 import type { Action, Atmosphere, Position2D } from '../core/types.js';
 
 const NAMES = [
@@ -101,13 +118,40 @@ export class Game implements MissionWorld {
           }
         : {}),
       wanted: this.wanted.level,
+      ...(this.character.emote && !this.vehicle ? { emote: this.character.emote } : {}),
     }),
-    appearance: () => this.character.appearance,
   });
+  /** Signed-in account; null when playing solo on this device. */
+  readonly session: Session | null;
+  readonly social: Social;
+  /** The local player's house in Solstice Heights; solo players get the first one. */
+  home = 0;
+  /** The car kept in the driveway, from the last save at home. */
+  private homeCar: Vehicle | null = null;
+  private savedCar: Progress['car'] = { kind: 'sports', color: 0x7ac9bb };
+  private stats: Progress['stats'] = { coop: 0, races: 0, kills: 0 };
+  private panelFrozen = false;
+  private defeatedSeen = 0;
+  private readonly coopBeacon = new THREE.Mesh(
+    new THREE.CylinderGeometry(1, 1, 80, 20, 1, true),
+    new THREE.MeshBasicMaterial({
+      color: 0x9ff0c0,
+      transparent: true,
+      opacity: 0.28,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+    }),
+  );
   readonly missions: MissionBoard;
   readonly input = new Input(
     (action) => this.action(action),
-    () => this.started && !this.paused && !this.mapOpen,
+    () =>
+      this.started &&
+      !this.paused &&
+      !this.mapOpen &&
+      !this.social?.panel &&
+      !this.social?.chatOpen,
     (message) => this.hud.toast(message),
   );
   readonly minimap = new Minimap(this.city);
@@ -136,12 +180,20 @@ export class Game implements MissionWorld {
   private saveTimer = 0;
   private distance = 0;
   private running = true;
-  constructor() {
+  constructor(session: Session | null = null) {
+    this.session = session;
+    if (session) {
+      // Online, the server's save is the truth; nothing progresses until saved at home.
+      this.save.online = true;
+      const progress = session.account.profile?.progress;
+      if (progress) this.applyProgress(progress);
+      if (session.account.profile)
+        this.save.data.appearance = session.account.profile.appearance as never;
+    }
     this.starter.controlled = true;
     this.character.arsenal.level = this.progression.level;
     this.cash = this.save.data.cash;
     this.voice.mode = this.save.data.voice;
-    this.net.name = this.save.data.playerName;
     this.missions = new MissionBoard(this, this.save.data.missions);
     this.hud = new HUD(
       {
@@ -181,9 +233,24 @@ export class Game implements MissionWorld {
       if (document.hidden && this.started && !this.mapOpen) this.setPause(true);
     });
     window.addEventListener('pagehide', () => {
-      this.save.write({ distance: this.distance, cash: this.cash });
+      if (!this.session) this.save.write({ distance: this.distance, cash: this.cash });
       this.net.disconnect();
     });
+    this.social = new Social(this.net, {
+      toast: (text) => this.hud.toast(text),
+      emote: (name) => this.playEmote(name),
+      focusChanged: (open) => {
+        this.panelFrozen = !!this.social?.panel;
+        if (open) this.input.releaseMouse();
+        this.input.clear();
+        this.character.aiming = false;
+      },
+    });
+    this.coopBeacon.visible = false;
+    this.coopBeacon.renderOrder = 5;
+    this.graphics.scene.add(this.coopBeacon);
+    this.wireOnline();
+    this.prepareWelcome();
     this.graphics.renderer.domElement.addEventListener('webglcontextlost', (event) => {
       event.preventDefault();
       this.running = false;
@@ -237,20 +304,6 @@ export class Game implements MissionWorld {
       this.character.vitals.damage(damage, 'attack');
       this.hud.toast(`${from} hit you`);
     };
-    this.net.onEvent = (text) => this.hud.toast(text);
-    this.net.onStatus = (status, detail) => {
-      const label = element('mp-status');
-      const players = this.net.players;
-      label.textContent =
-        status === 'online'
-          ? `Online · ${this.net.mode === 'local' ? 'this device' : 'relay'}${players ? ` · ${players} other player${players === 1 ? '' : 's'}` : ''}`
-          : status === 'connecting'
-            ? 'Connecting…'
-            : status === 'error'
-              ? (detail ?? 'Connection failed')
-              : 'Offline';
-      label.className = status;
-    };
   }
   /** Pause-menu controls for voices and multiplayer. */
   private wireSettings() {
@@ -262,38 +315,280 @@ export class Game implements MissionWorld {
       if (this.voice.mode === 'speech' && !this.voice.hasSpeech)
         this.hud.toast('No on-device voices found. Using gibberish voices instead.');
     });
-    const mode = element<HTMLSelectElement>('mp-mode');
-    const server = element<HTMLInputElement>('mp-server');
-    const room = element<HTMLInputElement>('mp-room');
-    const name = element<HTMLInputElement>('mp-name');
-    server.value = this.save.data.netServer;
-    room.value = this.save.data.netRoom;
-    name.value = this.save.data.playerName;
-    const showServer = () =>
-      element('mp-server-row').classList.toggle('hidden', mode.value !== 'server');
-    mode.addEventListener('change', showServer);
-    showServer();
-    // A shared link such as ?room=friends&server=wss://example.org joins automatically.
-    const params = new URLSearchParams(location.search);
-    if (params.get('room')) {
-      room.value = params.get('room')!;
-      mode.value = params.get('server') ? 'server' : 'local';
-      if (params.get('server')) server.value = params.get('server')!;
-      showServer();
+    const voiceChat = element<HTMLSelectElement>('voice-chat-mode');
+    voiceChat.addEventListener(
+      'change',
+      () => void this.setVoiceChat(voiceChat.value as VoiceChatMode),
+    );
+    const passive = element<HTMLInputElement>('passive-mode');
+    passive.addEventListener('change', () => {
+      this.net.send({ type: 'passive', on: passive.checked });
+      this.hud.toast(
+        passive.checked
+          ? 'Passive mode on · Players cannot hurt you, nor you them'
+          : 'Passive mode off',
+      );
+    });
+    element('mp-sign-out').addEventListener('click', () => void signOut());
+    element('sign-out').addEventListener('click', () => void signOut());
+    element('online-settings').classList.toggle('hidden', !this.session);
+  }
+  /** Welcome-screen differences for signed-in players. */
+  private prepareWelcome() {
+    const online = !!this.session;
+    element('player-name-row').classList.toggle('hidden', !online);
+    element('account-line').classList.toggle('hidden', !online);
+    if (!this.session) return;
+    element('account-email').textContent = `Signed in as ${this.session.account.email}`;
+    element<HTMLInputElement>('player-name').value = this.session.account.profile?.name ?? '';
+    element('play-mode-badge').textContent = 'ONLINE';
+    element('welcome-tagline').textContent = 'YOUR HOUSE IN SOLSTICE HEIGHTS IS WAITING.';
+    element('appearance-save-note').textContent =
+      'Your look and progress save to your account at the laptop in your house.';
+    element('save-status').textContent =
+      'Online · progress saves only at the laptop inside your house.';
+  }
+  private applyProgress(progress: Progress) {
+    Object.assign(this.save.data, {
+      cash: progress.cash,
+      xp: progress.xp,
+      missions: [...progress.missions],
+      bestTime: progress.bestTime,
+      distance: progress.distance,
+    });
+    this.cash = progress.cash;
+    this.distance = progress.distance;
+    this.progression.xp = progress.xp;
+    this.character.arsenal.level = this.progression.level;
+    this.savedCar = { ...progress.car };
+    this.stats = { ...progress.stats };
+  }
+  /** Server events: arrivals, homes, rewards, saves and co-op jobs. */
+  private wireOnline() {
+    const net = this.net;
+    let joined: ((ok: boolean) => void) | null = null;
+    this.awaitWelcome = () =>
+      new Promise<boolean>((resolve) => {
+        joined = resolve;
+        setTimeout(() => resolve(false), 12000);
+      });
+    net.onWelcome = (first, progress) => {
+      this.home = net.self?.home ?? 0;
+      if (first) {
+        this.applyProgress(progress);
+        joined?.(true);
+        joined = null;
+      } else {
+        this.hud.toast(`Reconnected to ${net.world}.`);
+        this.social.show();
+      }
+    };
+    net.onStatus = (status, detail) => {
+      const pill = element('net-status');
+      pill.classList.toggle('hidden', !this.session);
+      pill.className = `net-status ${status}`;
+      pill.textContent =
+        status === 'online'
+          ? `ONLINE · ${net.players + 1}`
+          : status === 'connecting'
+            ? 'RECONNECTING'
+            : 'OFFLINE';
+      const label = element('mp-status');
+      label.textContent =
+        status === 'online'
+          ? `Online · ${net.world} · ${net.players + 1} player${net.players ? 's' : ''}`
+          : (detail ?? (status === 'connecting' ? 'Connecting…' : 'Offline'));
+      label.className = status;
+      if (detail && this.started) this.hud.toast(detail);
+    };
+    const roster = net.onRoster;
+    net.onRoster = () => {
+      roster?.();
+      net.onStatus?.(net.status);
+    };
+    net.onHomes = (homes) => {
+      for (const home of homes) this.city.neighborhood.setOwner(home.plot, home.name);
+    };
+    net.onNotice = (text) => this.hud.toast(text);
+    net.onReward = (cash, xp, reason) => {
+      this.cash = Math.max(0, this.cash + cash);
+      if (xp) this.awardXP(xp);
+      this.hud.toast(
+        `${cash >= 0 ? '+' : '−'}$${Math.abs(cash).toLocaleString('en-US')} · ${reason}`,
+      );
+      if (cash > 0) this.audio.cash();
+    };
+    net.onSaved = (at) => {
+      const time = new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      this.hud.banner('GAME SAVED', `Saved to your account at ${time}`, 'good');
+      this.audio.checkpoint();
+    };
+    net.onSaveDenied = (reason) => this.hud.banner('NOT SAVED', reason, 'bad');
+    net.onEvict = (x, z) => {
+      if (this.vehicle) return;
+      this.character.position.set(x, this.city.groundAt(x, z, 1) + 0.3, z);
+      this.character.speed = 0;
+      this.hud.toast('That is someone else’s house.');
+    };
+    net.onCoopResult = (title, passed, detail) => {
+      this.hud.banner(
+        passed ? 'CO-OP JOB DONE' : 'CO-OP JOB FAILED',
+        `${title} · ${detail}`,
+        passed ? 'good' : 'bad',
+      );
+      if (passed) this.audio.checkpoint();
+    };
+  }
+  private awaitWelcome: () => Promise<boolean> = () => Promise.resolve(false);
+  /** Voice chat mode from the pause menu. Asks for the microphone the first time. */
+  private async setVoiceChat(mode: VoiceChatMode) {
+    const select = element<HTMLSelectElement>('voice-chat-mode');
+    if (mode === 'off') {
+      this.net.voice.disable();
+      this.net.send({ type: 'voice', enabled: false });
+      return;
     }
-    element('mp-connect').addEventListener('click', () => {
-      const chosen = mode.value as NetMode;
-      if (chosen === 'server' && !/^wss?:\/\//.test(server.value)) {
-        this.hud.toast('Server addresses start with ws:// or wss://');
+    const ok = await this.net.voice.enable(mode);
+    if (!ok) {
+      select.value = 'off';
+      this.hud.toast('Microphone unavailable or blocked. Allow it in the browser to talk.');
+      return;
+    }
+    this.net.send({ type: 'voice', enabled: true });
+    this.hud.toast(
+      mode === 'push'
+        ? 'Voice chat on · Hold V to talk to players nearby'
+        : 'Voice chat on · Players nearby can hear you',
+    );
+  }
+  /** Start, cycle or stop an emote. Returns false for unknown names. */
+  private playEmote(name?: string) {
+    if (this.vehicle || this.character.vitals.dead) return false;
+    if (name === undefined) {
+      const index = this.character.emote ? EMOTE_ORDER.indexOf(this.character.emote) + 1 : 0;
+      this.character.emote = EMOTE_ORDER[index] ?? null;
+    } else if (isEmote(name)) this.character.emote = this.character.emote === name ? null : name;
+    else return false;
+    this.hud.toast(this.character.emote ? `Emote · ${this.character.emote}` : 'Emote stopped');
+    return true;
+  }
+  /** What is saved at home: money, experience, missions, records and the driveway car. */
+  private progressSnapshot(): Progress {
+    const drive = homeDriveway(HOME_PLOTS[this.home]);
+    const parked = this.vehicles.find(
+      (car) =>
+        car !== this.vehicle && distance2D(car.position, drive) < 9 && Math.abs(car.speed) < 1,
+    );
+    if (parked) this.savedCar = { kind: parked.kind, color: parked.color };
+    return {
+      cash: Math.floor(this.cash),
+      xp: this.progression.xp,
+      missions: [...this.save.data.missions],
+      bestTime: this.save.data.bestTime,
+      distance: Math.floor(this.distance),
+      car: { ...this.savedCar },
+      stats: { ...this.stats },
+    };
+  }
+  private saveAtHome() {
+    const progress = this.progressSnapshot();
+    if (this.session) {
+      if (!this.net.online) {
+        this.hud.banner('NOT SAVED', 'You are offline. Saving needs the server.', 'bad');
         return;
       }
-      this.net.name = name.value.trim().slice(0, 16) || this.save.data.playerName;
-      this.save.write({ playerName: this.net.name, netServer: server.value, netRoom: room.value });
-      this.net.connect(chosen, room.value, server.value);
-      element('mp-connect').textContent = chosen === 'off' ? 'CONNECT ↗' : 'RECONNECT ↗';
-      element('mp-connect').blur();
+      this.net.send({ type: 'save', progress, appearance: this.character.appearance });
+      this.hud.toast('Saving…');
+      return;
+    }
+    this.save.write({
+      cash: progress.cash,
+      xp: progress.xp,
+      distance: progress.distance,
+      appearance: this.character.appearance,
     });
-    if (params.get('room')) queueMicrotask(() => element('mp-connect').click());
+    this.hud.banner('GAME SAVED', 'Progress saved on this device', 'good');
+  }
+  /** Inside your own house, the laptop, bed and wardrobe can be used. */
+  private homeSpot(): 'desk' | 'bed' | 'wardrobe' | null {
+    if (this.vehicle) return null;
+    const plot = HOME_PLOTS[this.home];
+    const p = this.character.position;
+    if (!plot || !insideHome(plot, p.x, p.z)) return null;
+    const f = plot.facing;
+    const desk = homeDesk(plot);
+    if (Math.hypot(p.x - desk.x, p.z - (desk.z + f * 1.1)) < 1.6) return 'desk';
+    const bedZ = plot.z - f * 5.5 + f * 1.4;
+    if (Math.hypot(p.x - (plot.x - 0.6), p.z - bedZ) < 2.4) return 'bed';
+    const wardrobe = homeWardrobe(plot);
+    if (Math.hypot(p.x - (wardrobe.x - 1), p.z - wardrobe.z) < 1.6) return 'wardrobe';
+    return null;
+  }
+  private homePrompt(): Prompt | null {
+    const spot = this.homeSpot();
+    if (spot === 'desk') return { key: 'E', text: 'Save your progress on the laptop' };
+    if (spot === 'bed') return { key: 'E', text: 'Sleep · restore health and pass the time' };
+    if (spot === 'wardrobe') return { key: 'E', text: 'Change your hairstyle' };
+    if (this.vehicle) return null;
+    const p = this.character.position;
+    const locked = this.city.neighborhood.lockedDoorNear(this.home, p.x, p.z);
+    if (locked)
+      return {
+        text: locked.owner
+          ? `Locked · ${locked.owner.toUpperCase()}'S HOUSE`
+          : 'Locked · Nobody lives here yet',
+      };
+    return null;
+  }
+  private useHome() {
+    const spot = this.homeSpot();
+    if (!spot) return false;
+    if (spot === 'desk') this.saveAtHome();
+    else if (spot === 'bed') this.sleep();
+    else {
+      const a = this.character.appearance;
+      const hair = HAIRSTYLES[(HAIRSTYLES.indexOf(a.hair) + 1) % HAIRSTYLES.length];
+      const colors = Object.keys(HAIR_COLORS) as (keyof typeof HAIR_COLORS)[];
+      const hairColor =
+        hair === HAIRSTYLES[0]
+          ? colors[(colors.indexOf(a.hairColor) + 1) % colors.length]
+          : a.hairColor;
+      this.character.setAppearance({ ...a, hair, hairColor });
+      this.hud.toast(`New look · ${hair} · ${hairColor}. Save at the laptop to keep it.`);
+    }
+    return true;
+  }
+  /** Online players start inside their own house with their car in the driveway. */
+  private spawnAtHome() {
+    const plot = HOME_PLOTS[this.home];
+    const spawn = homeSpawn(plot);
+    this.starter.controlled = false;
+    this.starter.parked = true;
+    this.starter.stop();
+    this.vehicle = null;
+    this.character.position.set(spawn.x, this.city.groundAt(spawn.x, spawn.z, 1) + 0.3, spawn.z);
+    this.character.angle = spawn.angle;
+    this.character.mesh.rotation.set(0, spawn.angle, 0);
+    this.character.mesh.visible = true;
+    this.character.speed = this.character.verticalSpeed = 0;
+    this.character.grounded = true;
+    this.camera.angle = spawn.angle;
+    this.input.orbit = 0;
+    this.hud.setWalking(true);
+    const drive = homeDriveway(plot);
+    if (this.homeCar) this.removeVehicle(this.homeCar);
+    const kind = isVehicleKind(this.savedCar.kind) ? this.savedCar.kind : 'sports';
+    this.homeCar = new Vehicle(
+      this.graphics.scene,
+      900 + this.home,
+      this.savedCar.color,
+      drive,
+      drive.angle,
+      kind,
+    );
+    this.homeCar.parked = true;
+    this.addVehicle(this.homeCar);
+    this.camera.snap();
   }
   async initialize() {
     let worldProgress = '';
@@ -314,7 +609,7 @@ export class Game implements MissionWorld {
     this.net.useReference(this.referenceAssets);
     buildMedievalVillages(this.city, this.referenceAssets);
     this.monsters.populate(this.referenceAssets);
-    for (const car of this.vehicles) car.useReference(this.referenceAssets.car!);
+    for (const car of this.vehicles) this.referenceAssets.dressVehicle(car);
     this.appearancePicker = new AppearancePicker(
       this.referenceAssets,
       this.character.appearance,
@@ -334,7 +629,50 @@ export class Game implements MissionWorld {
   }
   start() {
     if (this.started || !this.assetsReady) return;
-    this.save.write({ appearance: this.character.appearance });
+    if (this.session) {
+      void this.joinWorld();
+      return;
+    }
+    this.begin();
+  }
+  /** Name the player, then join the shared world and wait for the house assignment. */
+  private async joinWorld() {
+    const session = this.session!;
+    const button = element<HTMLButtonElement>('play-button');
+    const error = element('welcome-error');
+    const name = cleanName(element<HTMLInputElement>('player-name').value);
+    if (name.length < 3) {
+      error.textContent = 'Pick a player name with at least 3 letters or digits.';
+      element('player-name').focus();
+      return;
+    }
+    button.disabled = true;
+    error.textContent = 'Joining Bay City…';
+    try {
+      session.account = await api.profile(name, this.character.appearance);
+    } catch (reason) {
+      error.textContent =
+        reason instanceof ApiError ? reason.message : 'Could not save your profile.';
+      button.disabled = false;
+      return;
+    }
+    const welcome = this.awaitWelcome();
+    this.net.connect();
+    if (!(await welcome)) {
+      this.net.disconnect();
+      error.textContent = 'Could not join the world. Check your connection and try again.';
+      button.disabled = false;
+      return;
+    }
+    error.textContent = '';
+    this.spawnAtHome();
+    this.begin();
+    this.social.show();
+    this.hud.toast(`Welcome home, ${name}. Save at the laptop · Enter to chat · J for co-op jobs.`);
+  }
+  private begin() {
+    if (!this.session) this.save.write({ appearance: this.character.appearance });
+    else this.city.neighborhood.setOwner(this.home, this.net.self?.name ?? null);
     this.appearancePicker?.dispose();
     this.appearancePicker = null;
     this.started = true;
@@ -344,12 +682,33 @@ export class Game implements MissionWorld {
     void this.audio
       .start()
       .catch(() => this.hud.toast('Audio is unavailable in this browser. You can still explore.'));
-    this.hud.toast(
-      'W A S D to drive · E to step outside · Talk to people with a ◆ marker for work.',
-    );
+    if (!this.session) {
+      this.city.neighborhood.setOwner(this.home, this.save.data.playerName);
+      this.hud.toast(
+        'W A S D to drive · E to step outside · Talk to people with a ◆ marker for work.',
+      );
+    }
   }
   private action(action: Action) {
     if (!this.started) return;
+    if (this.social.panel && (action === 'pause' || action === 'players' || action === 'jobs')) {
+      this.social.toggle(action === 'pause' ? this.social.panel : action);
+      return;
+    }
+    if (action === 'chat' || action === 'players' || action === 'jobs') {
+      if (this.paused || this.mapOpen) return;
+      if (!this.session || !this.net.online) {
+        this.hud.toast(
+          this.session
+            ? 'Offline · reconnecting to the server…'
+            : 'Sign in from the start screen to play online.',
+        );
+        return;
+      }
+      if (action === 'chat') this.social.openChat();
+      else this.social.toggle(action);
+      return;
+    }
     if (action === 'pause') {
       if (this.mapOpen) this.toggleMap();
       else this.togglePause();
@@ -360,8 +719,13 @@ export class Game implements MissionWorld {
       return;
     }
     if (!this.started || this.paused || this.mapOpen || this.character.vitals.dead) return;
+    if (action === 'accept' && !this.dialogue.offer && this.social.acceptInvite()) return;
     if (action === 'accept' || action === 'decline') {
       this.dialogue.answer(action === 'accept');
+      return;
+    }
+    if (action === 'emote') {
+      if (!this.playEmote()) this.hud.toast('Step out of the car to emote.');
       return;
     }
     if (action === 'interact') this.interact();
@@ -438,7 +802,7 @@ export class Game implements MissionWorld {
     }
   }
   addVehicle(vehicle: Vehicle) {
-    if (this.assetsReady) vehicle.useReference(this.referenceAssets.car!);
+    if (this.assetsReady) this.referenceAssets.dressVehicle(vehicle);
     if (!this.vehicles.includes(vehicle)) this.vehicles.push(vehicle);
   }
   removeVehicle(vehicle: Vehicle) {
@@ -496,6 +860,7 @@ export class Game implements MissionWorld {
   }
   interact() {
     if (this.character.vitals.dead) return;
+    if (this.useHome()) return;
     const context = this.heistContext();
     if (
       !this.vehicle &&
@@ -570,13 +935,19 @@ export class Game implements MissionWorld {
   /** Sleep at the safehouse: heal, save, and let the clock move on. */
   private sleep() {
     this.character.vitals.health = 100;
-    this.save.write({ cash: this.cash, distance: this.distance });
+    if (!this.session) this.save.write({ cash: this.cash, distance: this.distance });
     const next =
       ATMOSPHERE_CYCLE[
         (ATMOSPHERE_CYCLE.indexOf(this.graphics.atmosphere) + 1) % ATMOSPHERE_CYCLE.length
       ];
     this.setAtmosphere(next);
-    this.hud.banner('RESTED', 'Health restored · Progress saved', 'good');
+    this.hud.banner(
+      'RESTED',
+      this.session
+        ? 'Health restored · Use the laptop to save'
+        : 'Health restored · Progress saved',
+      'good',
+    );
   }
   reset() {
     if (this.character.vitals.dead) return;
@@ -904,7 +1275,17 @@ export class Game implements MissionWorld {
           this.character.vitals.health = Math.min(100, this.character.vitals.health + dt * 18);
         this.findNearby();
       }
-      this.prompt = this.heists.update(dt, this.heistContext());
+      this.prompt = this.heists.update(dt, this.heistContext()) ?? this.homePrompt();
+      const p = this.character.position;
+      this.city.neighborhood.update(dt, this.vehicle ? -1 : this.home, p.x, p.z);
+      if (this.monsters.defeated > this.defeatedSeen) {
+        for (let i = this.defeatedSeen; i < this.monsters.defeated; i++) {
+          this.stats.kills++;
+          if (this.net.coop?.id === 'cull')
+            this.net.send({ type: 'coop-kill', creature: 'village' });
+        }
+        this.defeatedSeen = this.monsters.defeated;
+      }
       const event = this.race.update(dt, this.position, !!this.vehicle);
       if (event === 'checkpoint') {
         this.audio.checkpoint();
@@ -1011,7 +1392,20 @@ export class Game implements MissionWorld {
       if (agent.role === 'gang' && agent.mode !== 'dead')
         blips.push({ x: agent.position.x, z: agent.position.z, color: '#c77dd6' });
     for (const remote of this.net.blips)
-      blips.push({ x: remote.x, z: remote.z, color: '#c1ee80', label: remote.name.slice(0, 1) });
+      blips.push({
+        x: remote.x,
+        z: remote.z,
+        color: remote.crew ? '#9ff0c0' : '#c1ee80',
+        label: remote.name.slice(0, 1).toUpperCase(),
+      });
+    const coop = this.net.coop;
+    if (coop?.target)
+      blips.push({ x: coop.target.x, z: coop.target.z, color: '#9ff0c0', ring: true, label: 'CO' });
+    else
+      for (const point of coop?.route ?? [])
+        blips.push({ x: point.x, z: point.z, color: '#9ff0c0', label: '•' });
+    const home = HOME_PLOTS[this.home];
+    if (home) blips.push({ x: home.x, z: home.z, color: '#f4f1de', label: '⌂' });
     return blips;
   }
   private frame(time: number) {
@@ -1023,7 +1417,7 @@ export class Game implements MissionWorld {
       requestAnimationFrame((next) => this.frame(next));
       return;
     }
-    const frozen = this.paused || this.mapOpen;
+    const frozen = this.paused || this.mapOpen || this.panelFrozen;
     if (!frozen) {
       this.accumulator += dt;
       while (this.accumulator >= 1 / 60) {
@@ -1041,6 +1435,8 @@ export class Game implements MissionWorld {
       );
     }
     this.net.update(frozen ? 0 : dt);
+    if (!frozen) this.updateRider(dt);
+    if (this.session) this.updateOnline(dt);
     this.hud.updateVitals(this.character, this.vehicle, this.respawnTimer, this.combat);
     this.audio.update(this.vehicle?.speed ?? 0, this.input.throttle > 0, !!this.vehicle, frozen);
     let siren = 0;
@@ -1079,9 +1475,63 @@ export class Game implements MissionWorld {
     }
     if (this.saveTimer > 10) {
       this.saveTimer = 0;
-      this.save.write({ distance: this.distance, cash: this.cash });
+      if (!this.session) this.save.write({ distance: this.distance, cash: this.cash });
     }
     requestAnimationFrame((next) => this.frame(next));
+  }
+  /** Per-frame online work: chat fades, push to talk, 3D voices and the co-op beacon. */
+  private updateOnline(dt: number) {
+    this.social.update(dt);
+    const voice = this.net.voice;
+    const talk = this.input.has('KeyV') && !this.social.chatOpen && !this.paused;
+    if (talk !== voice.talking) {
+      if (talk && !voice.active)
+        this.hud.toast('Voice chat is off · Turn it on in the pause menu (Esc).');
+      voice.setTalking(talk);
+    }
+    const camera = this.graphics.camera;
+    const forward = camera.getWorldDirection(this.listenerForward);
+    voice.update(
+      { x: camera.position.x, y: camera.position.y, z: camera.position.z, forward },
+      (id) => this.net.positionOf(id),
+    );
+    const target = this.net.coop?.target;
+    this.coopBeacon.visible = !!target;
+    if (target) {
+      this.coopBeacon.position.set(
+        target.x,
+        this.city.groundAt(target.x, target.z, 50) + 40,
+        target.z,
+      );
+      this.coopBeacon.scale.set(
+        Math.min(6, target.radius * 0.2),
+        1,
+        Math.min(6, target.radius * 0.2),
+      );
+    }
+  }
+  private readonly listenerForward = new THREE.Vector3();
+  /** The player's avatar seated on a motorcycle (cars hide the driver). */
+  private rider: Avatar | null = null;
+  private riderLook = '';
+  private updateRider(dt: number) {
+    const bike =
+      this.vehicle?.kind === 'motorcycle' && this.vehicle.referenceModel ? this.vehicle : null;
+    if (!bike || !this.assetsReady) {
+      if (this.rider) this.rider.root.visible = false;
+      return;
+    }
+    const look = JSON.stringify(this.character.appearance);
+    if (!this.rider || look !== this.riderLook) {
+      this.rider?.dispose();
+      this.rider = new Avatar(this.referenceAssets, this.character.appearance);
+      this.riderLook = look;
+    }
+    if (this.rider.root.parent !== bike.mesh) bike.mesh.add(this.rider.root);
+    this.rider.root.position.set(Vehicle.SADDLE.x, Vehicle.SADDLE.y, Vehicle.SADDLE.z);
+    this.rider.root.rotation.set(0, 0, 0);
+    this.rider.root.visible = !bike.inSeatView;
+    this.rider.pose(0, 0, false, 0, false, dt, { clip: 'Driving_Loop' });
   }
   private awardXP(xp: number) {
     const previous = this.progression.level;
@@ -1165,7 +1615,13 @@ export class Game implements MissionWorld {
       offer: this.dialogue.offer?.title ?? null,
       vaultOpen: this.heists.vaultOpen,
       prompt: this.prompt?.text ?? null,
-      network: { mode: this.net.mode, status: this.net.status, players: this.net.players },
+      network: {
+        mode: this.net.mode,
+        status: this.net.status,
+        players: this.net.players,
+        world: this.net.world,
+        home: this.home,
+      },
       race: {
         active: this.race.active,
         checkpoint: this.race.checkpoint,

@@ -1,5 +1,6 @@
 import { clamp } from '../core/math.js';
 import type { Position2D } from '../core/types.js';
+import { SUBURB } from '../../shared/homes.js';
 
 export const WORLD = Object.freeze({ minX: -624, maxX: 2416, minZ: -2240, maxZ: 2240, step: 16 });
 export const VILLAGES = [
@@ -20,6 +21,9 @@ function sample(x: number, z: number) {
     const blend = 1 - smooth(120, 270, Math.hypot(x - village.x, z - village.z));
     y += (village.elevation - y) * blend;
   }
+  // Solstice Heights, the player neighborhood, sits on level ground.
+  const level = 1 - smooth(SUBURB.radius, SUBURB.blend, Math.hypot(x - SUBURB.x, z - SUBURB.z));
+  y += (SUBURB.elevation - y) * level;
   return y;
 }
 /** Same triangle interpolation as the rendered mesh, including diagonal edges. */

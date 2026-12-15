@@ -27,6 +27,7 @@ const rearLight = new THREE.MeshStandardMaterial({
   emissiveIntensity: 2.5,
 });
 const tireGeometry = new THREE.CylinderGeometry(0.38, 0.38, 0.27, 16).rotateZ(Math.PI / 2);
+const beaconGeometry = new THREE.BoxGeometry(0.5, 0.14, 0.26);
 const rimGeometry = mergeGeometries([
   new THREE.TorusGeometry(0.235, 0.025, 6, 18).rotateY(Math.PI / 2).toNonIndexed(),
   ...Array.from({ length: 5 }, (_, i) =>
@@ -201,19 +202,7 @@ export class Vehicle {
       return mesh;
     };
     const paint = bodyMaterials.get(color)!;
-    if (kind === 'lamborghini') {
-      this.body.scale.set(1.06, 0.76, 1.03);
-      detail(2.15, 0.1, 0.5, 0, 1.4, 1.95, dark);
-      for (const side of [-1, 1]) {
-        detail(0.13, 0.33, 0.8, side * 1.03, 0.9, 0.9, dark);
-        detail(0.14, 0.3, 0.1, side * 0.72, 1.25, 1.95, dark);
-      }
-    } else if (kind === 'ferrari') {
-      this.body.scale.set(1, 0.86, 0.98);
-      detail(0.12, 0.03, 1.5, -0.15, 1.1, -1.35, dark);
-      detail(0.12, 0.03, 1.5, 0.15, 1.1, -1.35, dark);
-      for (const side of [-1, 1]) detail(0.08, 0.28, 0.75, side * 1.04, 0.8, 0.7, dark);
-    } else if (kind === 'ambulance') {
+    if (kind === 'ambulance') {
       detail(2.35, 0.5, 5.6, 0, 0.65, 0.3, paint);
       detail(2.3, 2.3, 3.5, 0, 1.9, 1.25, paint);
       detail(2.1, 1.4, 1.8, 0, 1.5, -1.35, paint);
@@ -281,11 +270,23 @@ export class Vehicle {
   }
   private cockpit: Cockpit | null = null;
   private seatView = false;
+  /** First-person seat view is on; a seated rider would block the camera. */
+  get inSeatView() {
+    return this.seatView;
+  }
+  /** Where a motorcycle rider's avatar sits, in the vehicle's own frame. */
+  static readonly SADDLE = Object.freeze({ x: 0, y: 0.3, z: 0.3 });
+  /** Where a model's driver sits, relative to the cabin's default eye; zero until loaded. */
+  private readonly eyeOffset = new THREE.Vector3();
+  private wheelRadius = 0.38;
   /** The interior shown by the first-person camera. */
   get cabin(): CabinKind {
     if (this.kind === 'motorcycle') return 'bike';
     if (this.kind === 'ambulance') return 'van';
-    return this.referenceModel ? 'reference' : 'car';
+    // The Audi and the Ferrari 458 have modeled cabins; the rest get a fitted dashboard.
+    return this.referenceModel && (this.kind === 'sports' || this.kind === 'ferrari')
+      ? 'reference'
+      : 'car';
   }
   /** Show the driver's-seat interior for the first-person camera, or put it away. */
   setSeatView(on: boolean) {
@@ -293,11 +294,12 @@ export class Vehicle {
     this.seatView = on;
     if (on && !this.cockpit) {
       this.cockpit = new Cockpit(this.cabin, this.body.scale);
+      this.cockpit.group.position.copy(this.eyeOffset);
       this.body.add(this.cockpit.group);
     }
     if (this.cockpit) this.cockpit.group.visible = on;
     // A rider's head would sit right on the camera.
-    this.rider.visible = !on;
+    if (!this.referenceModel) this.rider.visible = !on;
     // The van's windshield is an opaque tinted slab; from the cab you look through it.
     if (this.kind === 'ambulance')
       this.body.traverse((object) => {
@@ -307,25 +309,32 @@ export class Vehicle {
   /** World position of the driver's eyes, following the body's pitch and roll. */
   eye(target: THREE.Vector3) {
     this.body.updateWorldMatrix(true, false);
-    return target.copy(EYES[this.cabin]).applyMatrix4(this.body.matrixWorld);
+    return target.copy(EYES[this.cabin]).add(this.eyeOffset).applyMatrix4(this.body.matrixWorld);
   }
   updateCockpit(dt: number) {
     this.cockpit?.update(dt, this.steering, this.speed, this.specs.speed, this.boosting);
   }
-  useReference(source: THREE.Group) {
-    if (this.kind !== 'sports' || this.referenceModel) return;
+  /**
+   * Swap the placeholder body for the kind's imported model: paint takes this car's
+   * color, the wheels become spinning pivots, emergency beacons sit on the roof and the
+   * first-person seat moves to the model's cabin.
+   */
+  useModel(source: THREE.Group) {
+    if (this.referenceModel) return;
     for (const child of [...this.body.children]) this.body.remove(child);
+    this.emergencyLights.length = 0;
     this.cockpit = null;
     this.seatView = false;
     this.body.scale.set(1, 1, 1);
     this.wheels.forEach((wheel) => this.mesh.remove(wheel));
     this.wheels.length = 0;
     const model = source.clone(true);
+    const paintable = this.kind !== 'police' && this.kind !== 'ambulance';
     model.traverse((object) => {
       if (!(object instanceof THREE.Mesh)) return;
       object.castShadow = object.receiveShadow = true;
       const material = object.material as THREE.MeshStandardMaterial;
-      if (material.name === 'paint') {
+      if (material.name === 'paint' && paintable) {
         const paint = material.clone();
         paint.color.setHex(this.paintColor);
         object.material = paint;
@@ -334,13 +343,55 @@ export class Vehicle {
     // Exported wheel coordinates are in the same meter-based frame as the body.
     const wheels: THREE.Object3D[] = [];
     model.traverse((object) => {
-      if (/^WHEEL_(FL|FR|RL|RR)$/.test(object.name)) wheels.push(object);
+      if (/^WHEEL_(FL|FR|RL|RR|F|R)$/.test(object.name)) wheels.push(object);
     });
     for (const wheel of wheels) {
       wheel.removeFromParent();
       this.mesh.add(wheel);
       this.wheels.push(wheel);
     }
+    // glTF extras land on the exported root node, the scene's only child.
+    const data = { ...source.userData, ...source.children[0]?.userData } as {
+      wheelRadius?: number;
+      roof?: number[];
+      size?: number[];
+    };
+    if (data.wheelRadius) this.wheelRadius = data.wheelRadius;
+    const roof = new THREE.Vector3().fromArray(data.roof ?? [0, 1.3, 0]);
+    const width = data.size?.[0] ?? 1.9;
+    // The driver sits on the left, just under the roof's highest point.
+    const eye =
+      this.kind === 'ambulance'
+        ? new THREE.Vector3(-0.5, 1.86, -1.75)
+        : this.kind === 'motorcycle'
+          ? new THREE.Vector3(0, 1.42, 0.28)
+          : this.kind === 'sports'
+            ? EYES.reference.clone()
+            : new THREE.Vector3(
+                -width * 0.19,
+                roof.y - (this.kind === 'police' ? 0.36 : 0.27),
+                roof.z + 0.08,
+              );
+    this.eyeOffset.copy(eye).sub(EYES[this.cabin]);
+    if (this.kind === 'police' || this.kind === 'ambulance') {
+      const y = roof.y - (this.kind === 'police' ? 0.06 : -0.06);
+      const z = this.kind === 'police' ? roof.z : -1.05;
+      for (const side of [-1, 1]) {
+        const light = new THREE.Mesh(
+          beaconGeometry,
+          new THREE.MeshStandardMaterial({
+            color: side < 0 ? 0x3388ff : 0xff3344,
+            emissive: side < 0 ? 0x2266ff : 0xff2233,
+            transparent: true,
+            opacity: 0.85,
+          }),
+        );
+        light.position.set(side * (this.kind === 'police' ? 0.36 : 0.78), y, z);
+        this.body.add(light);
+        this.emergencyLights.push(light);
+      }
+    }
+    this.rider.visible = false;
     this.body.add(model);
     this.referenceModel = true;
   }
@@ -461,13 +512,13 @@ export class Vehicle {
   }
   animate(dt: number) {
     this.lightTime += dt;
-    this.rider.visible = !this.parked || this.controlled;
+    if (!this.referenceModel) this.rider.visible = !this.parked || this.controlled;
     this.emergencyLights.forEach((light, i) => {
       (light.material as THREE.MeshStandardMaterial).emissiveIntensity =
         this.siren && Math.floor(this.lightTime * 8) % 2 === i ? 6 : 0.15;
     });
     for (const wheel of this.wheels) {
-      wheel.rotation.x -= (this.speed * dt) / 0.38;
+      wheel.rotation.x -= (this.speed * dt) / this.wheelRadius;
       if (wheel.position.z < 0) wheel.rotation.y = this.steering * 0.28;
     }
   }

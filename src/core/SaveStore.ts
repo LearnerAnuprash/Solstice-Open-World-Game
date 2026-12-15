@@ -5,6 +5,11 @@ const KEY = 'solstice.save.v1';
 /** Storage can be disabled by the browser; that must never prevent playing. */
 export class SaveStore {
   data: SaveData;
+  /**
+   * Online, progress lives on the server and is saved only at home; this device keeps
+   * just the settings (graphics, atmosphere, sound, voices).
+   */
+  online = false;
   constructor() {
     this.data = {
       bestTime: null,
@@ -57,7 +62,12 @@ export class SaveStore {
     this.data.xp = new Progression(this.data.xp).xp;
     this.data.appearance = normalizeAppearance(this.data.appearance);
     try {
-      localStorage.setItem(KEY, JSON.stringify(this.data));
+      if (this.online) {
+        const stored = JSON.parse(localStorage.getItem(KEY) ?? '{}') ?? {};
+        for (const key of ['quality', 'atmosphere', 'sound', 'voice'] as const)
+          stored[key] = this.data[key];
+        localStorage.setItem(KEY, JSON.stringify(stored));
+      } else localStorage.setItem(KEY, JSON.stringify(this.data));
     } catch {
       /* Private browsing may disable storage. */
     }

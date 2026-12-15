@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import type { Appearance } from '../core/Appearance.js';
+import { VEHICLE_KINDS, VEHICLE_TYPES, type VehicleKind } from '../entities/VehicleTypes.js';
 
 export const VILLAGE_MODELS = [
   'Wall_Plaster_Straight',
@@ -41,8 +42,17 @@ export class ReferenceAssets {
   animations: THREE.AnimationClip[] = [];
   animationSource: THREE.Group | null = null;
   readonly retargeted = new Map<string, THREE.AnimationClip[]>();
-  car: THREE.Group | null = null;
+  /** One prepared model per vehicle kind, shared by every car of that kind. */
+  readonly vehicles = new Map<VehicleKind, THREE.Group>();
+  get car() {
+    return this.vehicles.get('sports') ?? null;
+  }
   private pending: Promise<void> | null = null;
+  /** Give a vehicle its kind's imported model, once models have loaded. */
+  dressVehicle(vehicle: { kind: VehicleKind; useModel(source: THREE.Group): void }) {
+    const model = this.vehicles.get(vehicle.kind);
+    if (model) vehicle.useModel(model);
+  }
   load(onProgress: (message: string) => void = () => {}) {
     return (this.pending ??= this.loadAll(onProgress).catch((error) => {
       this.pending = null;
@@ -54,7 +64,9 @@ export class ReferenceAssets {
   private async loadAll(onProgress: (message: string) => void) {
     let completed = 0;
     const progress = () =>
-      onProgress(`Loading characters, animations and world assets… ${++completed} / 37`);
+      onProgress(
+        `Loading characters, vehicles and world assets… ${++completed} / ${36 + VEHICLE_KINDS.length}`,
+      );
     const loader = new GLTFLoader(),
       textures = new THREE.TextureLoader();
     const model = async (name: string, vehicle = false) => {
@@ -157,9 +169,11 @@ export class ReferenceAssets {
           this.hairstyles.set(name, scene);
         }),
       ),
-      model('audi-r8.glb', true).then((scene) => {
-        this.car = scene;
-      }),
+      ...VEHICLE_KINDS.map((kind) =>
+        model(`${VEHICLE_TYPES[kind].model}.glb`, true).then((scene) => {
+          this.vehicles.set(kind, scene);
+        }),
+      ),
       skin('male:light', 'T_Superhero_Male_Ligh.png'),
       skin('male:dark', 'T_Superhero_Male_Dark.png'),
       skin('female:light', 'T_Superhero_Female_Light_BaseColor.png'),

@@ -1,6 +1,6 @@
 # SOLSTICE — Bay City
 
-An open-world sandbox built with strict TypeScript, Three.js and Vite. Choose a character, drive along the waterfront, walk into banks, stores and apartments, take jobs from people on the street, rob a vault and lose the police, explore the countryside, or hunt creatures in medieval villages to unlock swords. Friends can join the same city through a small optional relay server.
+An open-world sandbox built with strict TypeScript, Three.js and Vite. Choose a character, drive along the waterfront, walk into banks, stores and apartments, take jobs from people on the street, rob a vault and lose the police, explore the countryside, or hunt creatures in medieval villages to unlock swords. Sign in to share one city with other players: everyone gets a house in Solstice Heights with their name on it, chats, talks by proximity voice and runs co-op jobs together. Without the server it still plays solo.
 
 ## Run locally
 
@@ -11,14 +11,22 @@ npm install
 npm run dev
 ```
 
-Open **http://127.0.0.1:5173**. Choose body, complexion, hairstyle, hair color and optional beard in the live character preview, then click **ENTER BAY CITY**. Your appearance is saved on this device.
+Open **http://127.0.0.1:5173**. Choose body, complexion, hairstyle, hair color and optional beard in the live character preview, then click **ENTER BAY CITY**. `npm run dev` plays solo and saves on this device.
+
+For the shared world, accounts and saves, run the game server alongside Vite instead:
+
+```sh
+npm run dev:online   # game server on :8787, Vite on :5173 forwarding /api and /ws
+```
+
+The page then opens on a sign-in screen. See [Online play](#online-play).
 
 ```sh
 npm run build
 npm run preview
 ```
 
-For deployment, serve the complete `dist/` directory with a static HTTP server. The prepared models in `public/assets/` are copied automatically. After dependency installation the game runs without an internet connection, API keys or backend; only multiplayer needs the included relay (see below). It makes no remote asset or analytics requests. Pedestrian voices use the browser's on-device speech voices, with a synthesized babble fallback. Initial loading includes local character, vehicle, village and monster textures.
+For a solo-only deployment, serve the complete `dist/` directory with a static HTTP server. For online play, `npm run build` then `npm start` serves `dist/` and the API from one process (see [Online play](#online-play)). The prepared models in `public/assets/` are copied automatically. Solo play needs no internet connection, API keys or backend. It makes no remote asset or analytics requests. Pedestrian voices use the browser's on-device speech voices, with a synthesized babble fallback. Initial loading includes local character, vehicle, village and monster textures.
 
 ## Controls
 
@@ -42,6 +50,10 @@ For deployment, serve the complete `dist/` directory with a static HTTP server. 
 | Tab              | Open/close the regional map                                     |
 | R                | Return to Ocean Drive; cancel the active race                   |
 | Escape           | Release mouse capture / pause / settings                        |
+| Enter            | Chat (online); `/c` crew, `/w name` whisper, `/help`            |
+| P / J            | Player list and crew / co-op job board (online)                 |
+| V (hold)         | Push to talk, once voice chat is on in the pause menu           |
+| G                | Cycle emotes: dance, sit, talk, kneel, crouch                   |
 
 Holding right click is optional: firearms also work from the hip. Aiming tightens spread, slows walking, reduces mouse sensitivity and moves the camera over the shoulder. The sniper has a smooth 4× field-of-view scope. Left click fires while right click remains held. Pistols, shotguns, sniper rifles and rockets require separate trigger presses; rifles and SMGs support held automatic fire. Both the camera sight line and muzzle path respect building and terrain cover. Rockets travel before exploding, cause distance-based splash damage and can hurt the player at close range.
 
@@ -61,7 +73,9 @@ The game pauses when its window loses focus. Pause and the map clear firing/aim 
 
 A **3.04 × 4.48 km region** connects the coastal city to country roads, forests, desert, villages and elevated highlands. Banks, schools, hospitals, houses and towers have different appearances. Civic map markers are H / $ / S.
 
-There are 48 vehicles: the imported Audi R8 sports-car model, stylized Lamborghini/Ferrari variants, ambulances, police cars and motorcycles. Emergency lights, handling and body dimensions vary by type. The starting car and other sports-class cars use the supplied Audi mesh with independent wheel animation. Other vehicle variants retain their procedural models because those brands/types are not in the supplied car archive.
+There are 48 vehicles across 15 models: the Audi R8, Ferrari 458 Italia, Ferrari F40, Nissan GT-R, Mazda RX-7, Dodge Challenger, DeLorean, Rolls-Royce, taxi, sedan, SUV, delivery van, police cruiser, ambulance and a sport bike. Each has its own top speed, acceleration and handling, spinning and steering wheels, and a first-person cabin; paint colors vary per car, police and ambulances keep their liveries and flashing roof lights, and riders sit on the motorcycle. The models are free downloads (credits in [ASSETS.md](ASSETS.md)); no Bugatti with a clear free license was available, but adding one is a single entry in `scripts/vehicle-sources.mjs`.
+
+The chase camera keeps a fixed distance from the car at any speed and widens its view only slightly, so fast cars no longer shrink into the distance.
 
 The city also has 112 simulated pedestrians, a nearby pool of detailed character models, breakable street furniture, an eight-checkpoint race, minimap, sunset/day/night lighting, engine sounds, shadows, bloom and driving effects. Downtown mixes glass towers, brick walk-ups with storefronts and awnings, a columned bank, a police station, a salvage yard and a gang hangout; the countryside has farms, wind turbines, power lines and dense forest.
 
@@ -73,20 +87,27 @@ The city also has 112 simulated pedestrians, a nearby pool of detailed character
 - **Police:** crimes raise a wanted level of one to five stars. Cruisers drive to you and officers get out, shoot back and arrest you if they catch you standing still. Break line of sight to lose them. Being busted or killed costs a share of your cash.
 - **Voices and jobs:** pedestrians react out loud with subtitles: greetings, fear when you aim, complaints about your driving. Five contacts around the map pitch jobs: press **Y** to accept or **N** to decline. The jobs are Hot Wheels (steal a Ferrari for Marco), Special Delivery (a timed package run for Dee), Pest Control (clear creatures for Ranger Holt), The Big Score (Vance's bank heist) and Clean Sweep (drive a gang out of Mrs. Alvarez's block). Strangers sometimes ask small timed favors too.
 - **Safehouse:** sleep in The Meridian's bed to heal, save and move the clock on.
+- **Your house:** Solstice Heights, east of downtown along the 140 street, has 24 single-storey houses. Each has a name plate (“MAYA'S HOUSE”), a bed, a wardrobe that changes your hairstyle and a laptop that saves. Only the owner's front door opens.
 
-## Multiplayer
+## Online play
 
-Players in the same room see each other's characters, cars, shots and hits. Two ways to connect, both under **Escape → Multiplayer**:
-
-- **Same device:** choose _This device · other browser tabs_ to link tabs on one machine, no server needed.
-- **Over a network:** start the relay, then choose _Relay server_ and enter its address and a room name in every client.
+`server/` is the backend: Node 24 runs its TypeScript directly, with no extra dependencies. It stores accounts, sessions and saves in SQLite (`node:sqlite`), serves the API, runs the shared world over WebSocket and, in production, serves `dist/`.
 
 ```sh
-npm run relay                         # ws://127.0.0.1:8787
-HOST=0.0.0.0 PORT=8787 npm run relay  # reachable from other machines
+cp .env.example .env     # optional: port, database path, Google client id, TURN servers
+npm run dev:online       # development: server + Vite
+npm run build && npm start   # production: one process on PORT (default 8787)
+npm run test:server      # accounts, saves, homes, chat, voice pairing, crews and jobs
 ```
 
-You can also join straight from a link: `http://127.0.0.1:5173/?server=ws://HOST:8787&room=bay-city`. The relay only forwards messages. It caps message size and rate and room size, and stamps every sender's id itself so players can't impersonate each other. Each client runs its own world, so traffic, pedestrians and police are not shared yet.
+- **Sign in** with email and password, or with Google once `GOOGLE_CLIENT_ID` is set (create an OAuth “Web application” client and add the site's origin as an authorized JavaScript origin). Passwords are hashed with scrypt; sessions are random tokens stored hashed, in `HttpOnly`, `SameSite=Lax` cookies (`Secure` with `COOKIE_SECURE=1` behind HTTPS). Logins are rate limited per address and per email, state-changing requests must come from the game's own origin, and responses carry a strict Content-Security-Policy. Serve production over HTTPS.
+- **Name your player** (3–16 letters or digits, unique), choose your look, and enter. You spawn inside your own house with your saved car in the driveway. Others see your name on your house; its door stays locked to them, and the server sends intruders back outside.
+- **Saving happens only at home:** use the laptop on your desk. Cash, XP, missions, records, your look and the car parked in your driveway are saved to your account. Progress since your last save is lost if you leave without saving. The server rejects saves made outside your house and caps money a modified client could invent.
+- **Shared world:** up to 16 players per world; more open new worlds. Everyone sees each other's characters, cars, gunfire and emotes. Player damage is off in Solstice Heights and for anyone in passive mode (pause menu). Each client still runs its own traffic, pedestrians and police.
+- **Chat:** press Enter. Messages go to the whole world, `/c` to your crew, `/w name` to one player. Chat is rate limited and stripped of markup.
+- **Proximity voice:** turn it on in the pause menu (push to talk on V, or open microphone). The server only pairs players within 45 m and drops them beyond 55 m; voices are positioned in 3D and fade out with distance, so far-away players are never heard. Audio flows peer to peer over WebRTC; set `ICE_SERVERS` with a TURN server for players behind strict networks. Mute anyone from the player list.
+- **Crews and co-op jobs:** invite players from the player list (P), accept with Y, then the crew leader starts a job (J): _Convoy to Pine Hollow_ (every checkpoint needs the whole crew), _Supply Run_ (split up across six drops), _Creature Cull_ (defeat creatures around the villages together) and _Crew Street Race_ (winner earns double). The server checks progress from players' positions and pays everyone who completes it.
+- **Also:** send money to other players, a leaderboard of saved progress, join/leave notices, name tags that show who is speaking, and crewmates highlighted on the map.
 
 ## Assets
 
@@ -94,6 +115,7 @@ See [ASSETS.md](ASSETS.md) for model sources and included license texts. The ori
 
 ```sh
 npm run assets:prepare
+npm run assets:vehicles   # downloads the free car models, checks their hashes and converts them
 ```
 
 The CC0 Poly Haven textures and props in `public/assets/cc0/` can be downloaded again with `npm run assets:cc0` (needs Python 3 with Pillow).
@@ -109,9 +131,10 @@ npm run typecheck
 npm run build
 npm run format:check
 npm run test:systems   # Real asset buffers and simulation tests, no browser/server
+npm run test:server    # Backend: accounts, saves, homes, chat, voice pairing, co-op
 npm test              # Browser gameplay plus system tests
 ```
 
 Browser tests require Chromium (`npx playwright install chromium`) or `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH`, and permission to start the local Vite server. They use Low graphics. In development only, `window.solstice.getState()` exposes a read-only diagnostic snapshot.
 
-`Game` coordinates a fixed 60 Hz simulation. `ReferenceAssets` loads shared models; `RigAnimator` retargets and blends library clips; `Avatar` owns cloned skeletons, appearance and weapon sockets. `Combat`, `Monsters` and `Progression` own shooting, encounters and rewards. `City`, `Terrain` and `MedievalVillage` build scenery and collision geometry. `HUD` and `Minimap` display gameplay state.
+`Game` coordinates a fixed 60 Hz simulation. `server/` holds the backend (`index.ts` HTTP and sessions, `auth.ts`, `db.ts`, `world.ts` for the shared world, `coop.ts` for jobs, `websocket.ts`); `shared/` holds the message protocol and house layout used by both sides; `src/net/` and `src/ui/Social.ts` are the client side. `ReferenceAssets` loads shared models; `RigAnimator` retargets and blends library clips; `Avatar` owns cloned skeletons, appearance and weapon sockets. `Combat`, `Monsters` and `Progression` own shooting, encounters and rewards. `City`, `Terrain` and `MedievalVillage` build scenery and collision geometry. `HUD` and `Minimap` display gameplay state.
