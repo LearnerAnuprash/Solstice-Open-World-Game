@@ -136,9 +136,9 @@ npm run deploy:status   # address and health
 npm run deploy:infra -- --instance-type t4g.medium   # resize later (about a minute of downtime)
 ```
 
-`SOLSTICE_REGION` picks the region (default `ap-southeast-2`). Set `GOOGLE_CLIENT_ID` when running `npm run deploy` to turn on Google sign-in, and add the CloudFront address to the OAuth client's authorized JavaScript origins. Every deploy re-applies `deploy/aws/bootstrap.sh` on the server, which installs Node and coturn, writes the configuration and keeps the last three releases. The voice relay's secret is generated on the server and never leaves it.
+`SOLSTICE_REGION` picks the region (default `ap-south-1`, Mumbai, close to the players in India). Set `GOOGLE_CLIENT_ID` when running `npm run deploy` to turn on Google sign-in, and add the CloudFront address to the OAuth client's authorized JavaScript origins. Every deploy re-applies `deploy/aws/bootstrap.sh` on the server, which installs Node and coturn, writes the configuration and keeps the last three releases. The voice relay's secret is generated on the server and never leaves it.
 
-Cost in Sydney is about $0.68 a day: the server about $0.51, its public IP $0.12, disks and backups about $0.05. CloudFront and data transfer at this scale stay within AWS's always-free allowances. Each 16-player world needs little CPU, so `t4g.medium` comfortably holds several worlds. Running more than one server would need a shared database instead of SQLite.
+Cost in Mumbai is about $0.44 a day: the server about $0.27, its public IP $0.12, disks and backups about $0.05. CloudFront and data transfer at this scale stay within AWS's always-free allowances. Each 16-player world needs little CPU, so `t4g.medium` comfortably holds several worlds. Running more than one server would need a shared database instead of SQLite.
 
 ### CI and automatic deploys
 
