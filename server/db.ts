@@ -3,12 +3,46 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { Appearance, Garage, Progress } from '../shared/protocol.ts';
+import { emailKey } from '../shared/email.ts';
 
 export interface UserRow {
   id: number;
   email: string;
   password: string | null;
   google_sub: string | null;
+  created_at: number;
+  /** The login name, and the player's name in the world. Null until chosen. */
+  username: string | null;
+  first_name: string | null;
+  last_name: string | null;
+  /** The mailbox the address delivers to (see emailKey); unique, so one inbox is one account. */
+  email_key: string | null;
+  /** When a code sent to the address was last entered. */
+  verified_at: number | null;
+}
+export interface NewUser {
+  email: string;
+  password: string | null;
+  googleSub?: string | null;
+  username?: string | null;
+  firstName?: string | null;
+  lastName?: string | null;
+  verified?: boolean;
+}
+/** A code sent by email that finishes a sign-up or a sign-in. */
+export interface ChallengeRow {
+  ticket_hash: string;
+  purpose: 'register' | 'login';
+  email: string;
+  email_key: string;
+  user_id: number | null;
+  /** Sign-ups: the account to create once the code is entered (password already hashed). */
+  pending: string | null;
+  code_hash: string;
+  attempts: number;
+  remember: number;
+  code_expires_at: number;
+  expires_at: number;
   created_at: number;
 }
 export interface ProfileRow {
@@ -69,12 +103,81 @@ export class Store {
     const columns = this.db.prepare('PRAGMA table_info(profiles)').all() as { name: string }[];
     if (!columns.some((c) => c.name === 'garage'))
       this.db.exec('ALTER TABLE profiles ADD COLUMN garage TEXT');
+    this.migrateAccounts();
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS email_codes (
+        ticket_hash TEXT PRIMARY KEY,
+        purpose TEXT NOT NULL,
+        email TEXT NOT NULL,
+        email_key TEXT NOT NULL,
+        user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+        pending TEXT,
+        code_hash TEXT NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        remember INTEGER NOT NULL DEFAULT 0,
+        code_expires_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS email_codes_key ON email_codes(email_key);
+    `);
+  }
+  /**
+   * Usernames, names and verified mailboxes arrived with email codes. Existing players keep
+   * their player name as their username, and every address gets its mailbox key.
+   */
+  private migrateAccounts() {
+    const columns = new Set(
+      (this.db.prepare('PRAGMA table_info(users)').all() as { name: string }[]).map((c) => c.name),
+    );
+    for (const [name, type] of [
+      ['username', 'TEXT COLLATE NOCASE'],
+      ['first_name', 'TEXT'],
+      ['last_name', 'TEXT'],
+      ['email_key', 'TEXT'],
+      ['verified_at', 'INTEGER'],
+    ])
+      if (!columns.has(name)) this.db.exec(`ALTER TABLE users ADD COLUMN ${name} ${type}`);
+    const missing = this.db
+      .prepare('SELECT id, email FROM users WHERE email_key IS NULL ORDER BY id')
+      .all() as { id: number; email: string }[];
+    const taken = this.db.prepare('SELECT 1 FROM users WHERE email_key = ?');
+    const setKey = this.db.prepare('UPDATE users SET email_key = ? WHERE id = ?');
+    for (const row of missing) {
+      const key = emailKey(row.email);
+      // Two old accounts on one mailbox both keep working; only the older one gets the key.
+      if (!taken.get(key)) setKey.run(key, row.id);
+    }
+    this.db.exec(`
+      UPDATE users SET username = (SELECT name FROM profiles WHERE profiles.user_id = users.id)
+        WHERE username IS NULL;
+      CREATE UNIQUE INDEX IF NOT EXISTS users_username ON users(username COLLATE NOCASE);
+      CREATE UNIQUE INDEX IF NOT EXISTS users_email_key ON users(email_key);
+    `);
   }
   close() {
     this.db.close();
   }
   userByEmail(email: string) {
     return this.db.prepare('SELECT * FROM users WHERE email = ?').get(email) as UserRow | undefined;
+  }
+  /** The account on this mailbox, whichever spelling of the address it signed up with. */
+  userByMailbox(email: string) {
+    return (this.db.prepare('SELECT * FROM users WHERE email_key = ?').get(emailKey(email)) ??
+      this.userByEmail(email)) as UserRow | undefined;
+  }
+  userByUsername(username: string) {
+    return this.db
+      .prepare('SELECT * FROM users WHERE username = ? COLLATE NOCASE')
+      .get(username) as UserRow | undefined;
+  }
+  /** Taken as a username or as a player name, by anyone but `exceptUser`. */
+  usernameTaken(name: string, exceptUser = 0) {
+    return (
+      !!this.db
+        .prepare('SELECT 1 FROM users WHERE username = ? COLLATE NOCASE AND id != ?')
+        .get(name, exceptUser) || this.nameTaken(name, exceptUser)
+    );
   }
   userByGoogle(sub: string) {
     return this.db.prepare('SELECT * FROM users WHERE google_sub = ?').get(sub) as
@@ -83,11 +186,70 @@ export class Store {
   userById(id: number) {
     return this.db.prepare('SELECT * FROM users WHERE id = ?').get(id) as UserRow | undefined;
   }
-  createUser(email: string, password: string | null, googleSub: string | null) {
+  createUser(user: NewUser) {
+    const now = Date.now();
     const result = this.db
-      .prepare('INSERT INTO users (email, password, google_sub, created_at) VALUES (?, ?, ?, ?)')
-      .run(email, password, googleSub, Date.now());
+      .prepare(
+        `INSERT INTO users (email, email_key, password, google_sub, username, first_name, last_name,
+          verified_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        user.email,
+        emailKey(user.email),
+        user.password,
+        user.googleSub ?? null,
+        user.username ?? null,
+        user.firstName ?? null,
+        user.lastName ?? null,
+        user.verified ? now : null,
+        now,
+      );
     return this.userById(Number(result.lastInsertRowid))!;
+  }
+  markVerified(userId: number) {
+    this.db.prepare('UPDATE users SET verified_at = ? WHERE id = ?').run(Date.now(), userId);
+  }
+  // ----- Email codes -----
+  createChallenge(row: Omit<ChallengeRow, 'attempts' | 'created_at'>) {
+    // One open code per mailbox: asking again replaces the last one.
+    this.db.prepare('DELETE FROM email_codes WHERE email_key = ?').run(row.email_key);
+    this.db
+      .prepare(
+        `INSERT INTO email_codes (ticket_hash, purpose, email, email_key, user_id, pending, code_hash,
+          remember, code_expires_at, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        row.ticket_hash,
+        row.purpose,
+        row.email,
+        row.email_key,
+        row.user_id,
+        row.pending,
+        row.code_hash,
+        row.remember,
+        row.code_expires_at,
+        row.expires_at,
+        Date.now(),
+      );
+  }
+  challenge(ticketHash: string) {
+    return this.db.prepare('SELECT * FROM email_codes WHERE ticket_hash = ?').get(ticketHash) as
+      ChallengeRow | undefined;
+  }
+  renewChallenge(ticketHash: string, codeHash: string, codeExpiresAt: number) {
+    this.db
+      .prepare(
+        'UPDATE email_codes SET code_hash = ?, code_expires_at = ?, attempts = 0 WHERE ticket_hash = ?',
+      )
+      .run(codeHash, codeExpiresAt, ticketHash);
+  }
+  failedAttempt(ticketHash: string) {
+    this.db
+      .prepare('UPDATE email_codes SET attempts = attempts + 1 WHERE ticket_hash = ?')
+      .run(ticketHash);
+  }
+  deleteChallenge(ticketHash: string) {
+    this.db.prepare('DELETE FROM email_codes WHERE ticket_hash = ?').run(ticketHash);
   }
   linkGoogle(userId: number, sub: string) {
     this.db.prepare('UPDATE users SET google_sub = ? WHERE id = ?').run(sub, userId);
@@ -116,6 +278,7 @@ export class Store {
   }
   purgeSessions() {
     this.db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(Date.now());
+    this.db.prepare('DELETE FROM email_codes WHERE expires_at < ?').run(Date.now());
   }
   profile(userId: number): ProfileRow | null {
     const row = this.db.prepare('SELECT * FROM profiles WHERE user_id = ?').get(userId) as
@@ -138,17 +301,40 @@ export class Store {
       .prepare('SELECT 1 FROM profiles WHERE name = ? AND user_id != ?')
       .get(name, exceptUser);
   }
+  /** The player name is the username: setting one sets both. */
   createProfile(userId: number, name: string, appearance: Appearance) {
-    this.db
-      .prepare(
-        'INSERT INTO profiles (user_id, name, appearance, progress, created_at) VALUES (?, ?, ?, ?, ?)',
-      )
-      .run(userId, name, JSON.stringify(appearance), JSON.stringify(DEFAULT_PROGRESS), Date.now());
+    this.db.exec('BEGIN');
+    try {
+      this.db
+        .prepare(
+          'INSERT INTO profiles (user_id, name, appearance, progress, created_at) VALUES (?, ?, ?, ?, ?)',
+        )
+        .run(
+          userId,
+          name,
+          JSON.stringify(appearance),
+          JSON.stringify(DEFAULT_PROGRESS),
+          Date.now(),
+        );
+      this.db.prepare('UPDATE users SET username = ? WHERE id = ?').run(name, userId);
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
   }
   updateIdentity(userId: number, name: string, appearance: Appearance) {
-    this.db
-      .prepare('UPDATE profiles SET name = ?, appearance = ? WHERE user_id = ?')
-      .run(name, JSON.stringify(appearance), userId);
+    this.db.exec('BEGIN');
+    try {
+      this.db
+        .prepare('UPDATE profiles SET name = ?, appearance = ? WHERE user_id = ?')
+        .run(name, JSON.stringify(appearance), userId);
+      this.db.prepare('UPDATE users SET username = ? WHERE id = ?').run(name, userId);
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
   }
   setHome(userId: number, plot: number) {
     this.db.prepare('UPDATE profiles SET home_plot = ? WHERE user_id = ?').run(plot, userId);
