@@ -569,7 +569,8 @@ export class Game implements MissionWorld {
     element('account-line').classList.toggle('hidden', !online);
     if (!this.session) return;
     element('account-email').textContent = `Signed in as ${this.session.account.email}`;
-    element<HTMLInputElement>('player-name').value = this.session.account.profile?.name ?? '';
+    element<HTMLInputElement>('player-name').value =
+      this.session.account.profile?.name ?? this.session.account.username ?? '';
     element('play-mode-badge').textContent = 'ONLINE';
     element('welcome-tagline').textContent = 'YOUR HOUSE IN SOLSTICE HEIGHTS IS WAITING.';
     element('appearance-save-note').textContent =

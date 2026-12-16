@@ -3,13 +3,31 @@ import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import type { AddressInfo } from 'node:net';
+import { createServer as createTcpServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startServer } from '../index.ts';
 import { HOME_PLOTS, garageBay, garageKeypad, homeDoor, homeSpawn } from '../../shared/homes.ts';
 import { CREATURE_DENS, CREATURE_FIELDS, TRAFFIC_FIELDS } from '../../shared/npcs.ts';
 import type { ServerMessage } from '../../shared/protocol.ts';
+import { CodeThrottle } from '../auth.ts';
+import { allowedProvider, emailKey, maskEmail } from '../../shared/email.ts';
+import { SmtpMailer, codeEmail, type MailMessage, type Mailer } from '../mail.ts';
+
+/** Keeps the emails instead of sending them. */
+class TestMailer implements Mailer {
+  readonly kind = 'smtp' as const;
+  readonly sent: MailMessage[] = [];
+  async send(message: MailMessage) {
+    this.sent.push(message);
+  }
+  code(to: string) {
+    const message = this.sent.findLast((m) => m.to === to);
+    assert.ok(message, `no email to ${to}`);
+    return /^(\d{6}) /.exec(message.subject)![1];
+  }
+}
+const mail = new TestMailer();
 
 let base = '';
 let origin = '';
@@ -27,6 +45,8 @@ before(async () => {
     ice: [],
     staticDir: null,
     registrations: 100,
+    mailer: mail,
+    emailDomains: ['example.com'],
   });
   await new Promise<void>((done) => instance.server.once('listening', () => done()));
   const port = (instance.server.address() as AddressInfo).port;
@@ -63,9 +83,27 @@ async function post(
   };
 }
 
+/** Sign up and enter the emailed code; returns the session cookie. */
+async function register(email: string, username: string, extra: Record<string, unknown> = {}) {
+  const started = await post('/api/auth/register', {
+    firstName: username,
+    username,
+    email,
+    password: 'bay-city-9',
+    remember: true,
+    ...extra,
+  });
+  assert.equal(started.status, 202, JSON.stringify(started.body));
+  const verified = await post('/api/auth/verify', {
+    ticket: started.body.ticket,
+    code: mail.code(email),
+  });
+  assert.equal(verified.status, 200, JSON.stringify(verified.body));
+  return verified;
+}
+
 async function account(email: string, name: string) {
-  const registered = await post('/api/auth/register', { email, password: 'bay-city-9' });
-  assert.equal(registered.status, 201, JSON.stringify(registered.body));
+  const registered = await register(email, name);
   const profile = await post('/api/profile', { name, appearance }, registered.cookie);
   assert.equal(profile.status, 200, JSON.stringify(profile.body));
   return registered.cookie;
@@ -145,53 +183,196 @@ class Client {
 }
 
 describe('accounts', () => {
-  test('registration validates email and password strength', async () => {
-    assert.equal(
-      (await post('/api/auth/register', { email: 'not-an-email', password: 'bay-city-9' })).status,
-      400,
-    );
-    assert.equal(
-      (await post('/api/auth/register', { email: 'weak@example.com', password: 'short' })).status,
-      400,
-    );
-    const ok = await post('/api/auth/register', {
-      email: 'Ana@Example.com',
+  const signUp = (body: Record<string, unknown>) =>
+    post('/api/auth/register', {
+      firstName: 'Ana',
+      username: 'ana_bay',
+      email: 'ana@example.com',
       password: 'bay-city-9',
+      ...body,
     });
-    assert.equal(ok.status, 201);
+
+  test('sign-up checks names, email and password before sending a code', async () => {
+    assert.equal((await signUp({ email: 'not-an-email' })).status, 400);
+    assert.equal((await signUp({ password: 'short' })).status, 400);
+    assert.equal((await signUp({ firstName: '  <> ' })).status, 400);
+    for (const username of ['ab', 'has space', '1234', 'admin', 'x'.repeat(17)])
+      assert.equal((await signUp({ username })).status, 400, username);
+    const sent = mail.sent.length;
+    for (const email of ['ana@yopmail.com', 'ana@tempmail.dev', 'ana@mailinator.com']) {
+      const refused = await signUp({ email });
+      assert.equal(refused.status, 400, email);
+      assert.match(String(refused.body.error), /Gmail/);
+    }
+    assert.equal(mail.sent.length, sent, 'no email for a refused sign-up');
+  });
+
+  test('an account exists only once its emailed code is entered', async () => {
+    const started = await signUp({ email: 'Ana@Example.com', remember: true });
+    assert.equal(started.status, 202, JSON.stringify(started.body));
+    assert.equal(started.setCookie, '', 'no session before the code');
+    assert.equal(started.body.email, 'ana@example.com');
+    assert.equal(started.body.resendIn, 0, 'one resend is allowed straight away');
+    assert.equal(instance.store.userByMailbox('ana@example.com'), undefined);
+    const email = mail.sent.at(-1)!;
+    assert.equal(email.to, 'ana@example.com');
+    assert.match(email.subject, /^\d{6} is your SOLSTICE confirmation code$/);
+    assert.match(email.text, /Hi Ana,/);
+    assert.doesNotMatch(email.text + email.html, /—/, 'no em dashes');
+
+    const wrong = await post('/api/auth/verify', { ticket: started.body.ticket, code: '000000' });
+    assert.equal(wrong.status, 400);
+    assert.match(String(wrong.body.error), /4 tries left/);
+    const ok = await post('/api/auth/verify', {
+      ticket: started.body.ticket,
+      code: mail.code('ana@example.com'),
+    });
+    assert.equal(ok.status, 200, JSON.stringify(ok.body));
     assert.match(ok.setCookie, /HttpOnly/);
     assert.match(ok.setCookie, /SameSite=Lax/);
-    assert.equal(ok.body.email, 'ana@example.com');
-    assert.equal(
-      (await post('/api/auth/register', { email: 'ana@example.com', password: 'bay-city-9' }))
-        .status,
-      409,
-    );
+    assert.match(ok.setCookie, /Max-Age=2592000/, 'remembered for 30 days');
+    assert.equal(ok.body.username, 'ana_bay');
+    assert.equal(ok.body.firstName, 'Ana');
+    const user = instance.store.userByMailbox('ana@example.com')!;
+    assert.ok(user.verified_at);
+    assert.ok(user.password!.startsWith('scrypt$') && !user.password!.includes('bay-city-9'));
+    // The code works once.
+    const again = await post('/api/auth/verify', {
+      ticket: started.body.ticket,
+      code: mail.code('ana@example.com'),
+    });
+    assert.equal(again.status, 410);
   });
-  test('login checks the password and never stores it in plain text', async () => {
+
+  test('one mailbox and one username are one account', async () => {
+    assert.equal((await signUp({ username: 'someone_else' })).status, 409, 'same email');
+    assert.equal((await signUp({ email: 'other@example.com', username: 'ANA_BAY' })).status, 409);
+    await register('ana.bay@gmail.com', 'gmail_ana');
+    for (const email of [
+      'anabay@gmail.com',
+      'a.n.a.b.a.y+games@gmail.com',
+      'anabay@googlemail.com',
+    ])
+      assert.equal((await signUp({ email, username: 'gmail_ana2' })).status, 409, email);
+    const free = await fetch(base + '/api/auth/username?name=fresh_name');
+    assert.deepEqual(await free.json(), { available: true, problem: null });
+    const taken = (await (await fetch(base + '/api/auth/username?name=Ana_Bay')).json()) as {
+      available: boolean;
+    };
+    assert.equal(taken.available, false);
+  });
+
+  test('sign-in takes an email or username, then the emailed code', async () => {
     assert.equal(
-      (await post('/api/auth/login', { email: 'ana@example.com', password: 'wrong-pass-1' }))
+      (await post('/api/auth/login', { login: 'ana@example.com', password: 'wrong-pass-1' }))
         .status,
       401,
     );
     assert.equal(
-      (await post('/api/auth/login', { email: 'nobody@example.com', password: 'bay-city-9' }))
+      (await post('/api/auth/login', { login: 'nobody@example.com', password: 'bay-city-9' }))
         .status,
       401,
     );
-    const ok = await post('/api/auth/login', { email: 'ana@example.com', password: 'bay-city-9' });
+    const started = await post('/api/auth/login', { login: 'Ana_Bay', password: 'bay-city-9' });
+    assert.equal(started.status, 202, JSON.stringify(started.body));
+    assert.equal(started.setCookie, '');
+    assert.equal(started.body.email, 'an***@example.com');
+    assert.match(mail.sent.at(-1)!.subject, /sign-in code/);
+    const ok = await post('/api/auth/verify', {
+      ticket: started.body.ticket,
+      code: mail.code('ana@example.com'),
+    });
     assert.equal(ok.status, 200);
-    const stored = instance.store.userByEmail('ana@example.com')!.password!;
-    assert.ok(stored.startsWith('scrypt$') && !stored.includes('bay-city-9'));
+    assert.doesNotMatch(ok.setCookie, /Max-Age/, 'not remembered: ends with the browser session');
     const me = await fetch(base + '/api/me', { headers: { Cookie: ok.cookie } });
     assert.equal(me.status, 200);
     assert.equal((await post('/api/auth/logout', {}, ok.cookie)).status, 200);
     assert.equal((await fetch(base + '/api/me', { headers: { Cookie: ok.cookie } })).status, 401);
+    // By email, in any spelling that reaches the same Gmail inbox.
+    const dotted = await post('/api/auth/login', {
+      login: 'anabay+x@gmail.com',
+      password: 'bay-city-9',
+    });
+    assert.equal(dotted.status, 202);
+    assert.equal(mail.sent.at(-1)!.to, 'ana.bay@gmail.com');
   });
+
+  test('one resend straight away, then 90 seconds between codes', async () => {
+    await register('resend@example.com', 'resender');
+    const started = await post('/api/auth/login', { login: 'resender', password: 'bay-city-9' });
+    assert.equal(started.status, 202);
+    const first = mail.code('resend@example.com');
+    const resent = await post('/api/auth/resend', { ticket: started.body.ticket });
+    assert.equal(resent.status, 200, JSON.stringify(resent.body));
+    assert.equal(resent.body.resendIn, 90);
+    const blocked = await post('/api/auth/resend', { ticket: started.body.ticket });
+    assert.equal(blocked.status, 429);
+    assert.ok(Number(blocked.body.retryAfter) > 85 && Number(blocked.body.retryAfter) <= 90);
+    assert.match(String(blocked.body.error), /Wait 1:[23]\d/);
+    // Starting over does not get around it.
+    const restart = await post('/api/auth/login', { login: 'resender', password: 'bay-city-9' });
+    assert.equal(restart.status, 429);
+    // Only the newest code works.
+    const latest = mail.code('resend@example.com');
+    if (latest !== first)
+      assert.equal(
+        (await post('/api/auth/verify', { ticket: started.body.ticket, code: first })).status,
+        400,
+      );
+    assert.equal(
+      (await post('/api/auth/verify', { ticket: started.body.ticket, code: latest })).status,
+      200,
+    );
+  });
+
+  test('the resend rule, over time', () => {
+    const throttle = new CodeThrottle();
+    const t = 1_000_000;
+    assert.equal(throttle.remaining('a', t), 0);
+    throttle.record('a', t);
+    assert.equal(throttle.remaining('a', t), 0, 'first resend is immediate');
+    throttle.record('a', t + 1000);
+    assert.equal(throttle.remaining('a', t + 1000), 90_000);
+    assert.equal(throttle.remaining('a', t + 61_000), 30_000);
+    assert.equal(throttle.remaining('a', t + 91_000), 0);
+    throttle.record('a', t + 91_000);
+    assert.equal(throttle.remaining('a', t + 91_000), 90_000, 'every later code waits too');
+    throttle.reset('a');
+    assert.equal(throttle.remaining('a', t + 92_000), 0, 'a finished sign-in starts over');
+  });
+
+  test('five wrong codes use the code up', async () => {
+    await register('guess@example.com', 'guesser');
+    const started = await post('/api/auth/login', { login: 'guesser', password: 'bay-city-9' });
+    for (let i = 0; i < 5; i++)
+      assert.equal(
+        (await post('/api/auth/verify', { ticket: started.body.ticket, code: '999999' })).status,
+        mail.code('guess@example.com') === '999999' ? 200 : 400,
+      );
+    const late = await post('/api/auth/verify', {
+      ticket: started.body.ticket,
+      code: mail.code('guess@example.com'),
+    });
+    assert.equal(late.status, 429);
+  });
+
+  test('email rules: providers, mailboxes and masking', () => {
+    assert.ok(allowedProvider('x@gmail.com'));
+    assert.ok(allowedProvider('x@outlook.com'));
+    assert.ok(!allowedProvider('x@yopmail.com'));
+    assert.ok(!allowedProvider('x@temp-mail.org'));
+    assert.ok(allowedProvider('x@school.edu', new Set(['school.edu'])));
+    assert.equal(emailKey('A.Na+Games@GoogleMail.com'), 'ana@gmail.com');
+    assert.equal(emailKey('ana+x@outlook.com'), 'ana@outlook.com');
+    assert.equal(emailKey('a.na@outlook.com'), 'a.na@outlook.com', 'only Gmail ignores dots');
+    assert.equal(emailKey('ana@pm.me'), 'ana@proton.me');
+    assert.equal(maskEmail('ana@gmail.com'), 'an***@gmail.com');
+  });
+
   test('cross-origin and non-JSON requests are refused', async () => {
     const foreign = await post(
       '/api/auth/login',
-      { email: 'ana@example.com', password: 'bay-city-9' },
+      { login: 'ana@example.com', password: 'bay-city-9' },
       '',
       { Origin: 'https://evil.example' },
     );
@@ -207,29 +388,121 @@ describe('accounts', () => {
     let status = 0;
     for (let i = 0; i < 12; i++)
       status = (
-        await post('/api/auth/login', { email: 'limit@example.com', password: 'nope-nope-1' }, '', {
+        await post('/api/auth/login', { login: 'limit@example.com', password: 'nope-nope-1' }, '', {
           'X-Forwarded-For': '1.2.3.4',
         })
       ).status;
     assert.equal(status, 429);
   });
-  test('player names are cleaned and unique', async () => {
-    const first = await post('/api/auth/register', {
-      email: 'n1@example.com',
-      password: 'bay-city-9',
-    });
+  test('player names are cleaned, unique, and become the username', async () => {
+    const first = await register('n1@example.com', 'first_one');
     assert.equal((await post('/api/profile', { name: 'x', appearance }, first.cookie)).status, 400);
     const named = await post('/api/profile', { name: '  <b>Rider</b> ', appearance }, first.cookie);
     assert.equal(named.status, 200);
     assert.equal((named.body.profile as { name: string }).name, 'bRiderb');
-    const second = await post('/api/auth/register', {
-      email: 'n2@example.com',
-      password: 'bay-city-9',
-    });
+    assert.equal(named.body.username, 'bRiderb');
+    const second = await register('n2@example.com', 'second_one');
     assert.equal(
       (await post('/api/profile', { name: 'BRIDERB', appearance }, second.cookie)).status,
       409,
     );
+    assert.equal(
+      (await post('/api/profile', { name: 'First_One', appearance }, second.cookie)).status,
+      200,
+      'the old username was released',
+    );
+  });
+});
+
+describe('email delivery', () => {
+  test('speaks SMTP: AUTH, the envelope and a two-part message', async () => {
+    const received: { lines: string[]; data: string } = { lines: [], data: '' };
+    const server = createTcpServer((socket) => {
+      let buffer = '';
+      let inData = false;
+      socket.write('220 test ESMTP\r\n');
+      socket.on('data', (chunk) => {
+        buffer += chunk.toString();
+        let index: number;
+        while ((index = buffer.indexOf('\r\n')) >= 0) {
+          const line = buffer.slice(0, index);
+          buffer = buffer.slice(index + 2);
+          if (inData) {
+            if (line === '.') {
+              inData = false;
+              socket.write('250 queued\r\n');
+            } else received.data += line + '\n';
+            continue;
+          }
+          received.lines.push(line);
+          if (line.startsWith('EHLO'))
+            socket.write('250-test\r\n250-SIZE 1000000\r\n250 AUTH PLAIN LOGIN\r\n');
+          else if (line.startsWith('AUTH PLAIN'))
+            socket.write(
+              Buffer.from(line.slice(11), 'base64').toString() === '\0bot@example.com\0app-pass'
+                ? '235 ok\r\n'
+                : '535 no\r\n',
+            );
+          else if (line === 'DATA') {
+            inData = true;
+            socket.write('354 go\r\n');
+          } else if (line === 'QUIT') socket.end('221 bye\r\n');
+          else socket.write('250 ok\r\n');
+        }
+      });
+    });
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+    const mailer = new SmtpMailer({
+      host: '127.0.0.1',
+      port: (server.address() as AddressInfo).port,
+      secure: false,
+      user: 'bot@example.com',
+      pass: 'app-pass',
+      from: 'SOLSTICE <bot@example.com>',
+    });
+    await mailer.send(
+      codeEmail({
+        to: 'kim@gmail.com',
+        code: '482913',
+        purpose: 'login',
+        name: 'Kim',
+        minutes: 10,
+      }),
+    );
+    server.close();
+    assert.ok(received.lines.includes('MAIL FROM:<bot@example.com>'));
+    assert.ok(received.lines.includes('RCPT TO:<kim@gmail.com>'));
+    assert.match(received.data, /^From: SOLSTICE <bot@example\.com>$/m);
+    assert.match(received.data, /^Subject: 482913 is your SOLSTICE sign-in code$/m);
+    assert.match(received.data, /multipart\/alternative/);
+    const parts = [...received.data.matchAll(/base64\n\n([A-Za-z0-9+/=\n]+)/g)].map((m) =>
+      Buffer.from(m[1].replace(/\n/g, ''), 'base64').toString(),
+    );
+    assert.equal(parts.length, 2);
+    assert.match(parts[0], /482 913/);
+    assert.match(parts[1], /<h1[^>]*>Your sign-in code<\/h1>/);
+  });
+
+  test('refuses to send a password in the clear to a remote server', async () => {
+    const server = createTcpServer((socket) => {
+      socket.write('220 test\r\n');
+      socket.on('data', () => socket.write('250 test\r\n'));
+    });
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+    // Pretend the server is remote by name; it still answers on this machine.
+    const mailer = new SmtpMailer({
+      host: 'localhost.',
+      port: (server.address() as AddressInfo).port,
+      secure: false,
+      user: 'bot@example.com',
+      pass: 'secret',
+      from: 'bot@example.com',
+    });
+    await assert.rejects(
+      mailer.send({ to: 'a@gmail.com', subject: 's', text: 't', html: 'h' }),
+      /STARTTLS/,
+    );
+    server.close();
   });
 });
 
@@ -717,6 +990,8 @@ describe('deployed behind a proxy, with a voice relay', () => {
       staticDir: dir,
       registrations: 100,
       logins: 10,
+      mailer: mail,
+      emailDomains: ['example.com'],
     });
     await new Promise<void>((done) => proxied.server.once('listening', () => done()));
     saved = { base, origin };
@@ -751,7 +1026,7 @@ describe('deployed behind a proxy, with a voice relay', () => {
       status = (
         await post(
           '/api/auth/login',
-          { email: `spoof${i}@example.com`, password: 'nope-nope-1' },
+          { login: `spoof${i}@example.com`, password: 'nope-nope-1' },
           '',
           { 'X-Forwarded-For': `10.0.0.${i}, 198.51.100.7` },
         )

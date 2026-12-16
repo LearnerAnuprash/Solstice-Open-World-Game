@@ -1,14 +1,17 @@
 // Deploys SOLSTICE to AWS: one ARM server behind CloudFront (deploy/aws/solstice.yaml).
 //
 //   npm run deploy:infra [-- --instance-type t4g.medium]   create or update the stack
+//   npm run deploy:infra -- --domain solstice.social         serve the game at a domain
 //   npm run deploy                                           build and ship a release
 //   npm run deploy:status                                    show the address and health
+//   npm run deploy:mail                                      send SMTP settings to the server
+//   npm run deploy:mail -- --ses                             send as noreply@ the domain (SES)
 //
 // Uses the AWS CLI with AWS_PROFILE (default "solstice", or the AWS_ACCESS_KEY_ID credentials
 // when those are set, as in GitHub Actions) and SOLSTICE_REGION (default ap-south-1, Mumbai).
 // Set GOOGLE_CLIENT_ID when deploying to turn on Google sign-in.
 import { execFileSync, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { appendFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -18,9 +21,11 @@ const REGION = process.env.SOLSTICE_REGION ?? 'ap-south-1';
 const PROFILE = process.env.AWS_PROFILE ?? (process.env.AWS_ACCESS_KEY_ID ? '' : 'solstice');
 const TEMPLATE = 'deploy/aws/solstice.yaml';
 const UBUNTU = '/aws/service/canonical/ubuntu/server/24.04/stable/current/arm64/hvm/ebs-gp3/ami-id';
+// CloudFront only takes certificates from this region.
+const CERT_REGION = 'us-east-1';
 
-function aws(args, { json = true, quiet = false, stream = false } = {}) {
-  const full = [...args, '--region', REGION, ...(PROFILE ? ['--profile', PROFILE] : [])];
+function aws(args, { json = true, quiet = false, stream = false, region = REGION } = {}) {
+  const full = [...args, '--region', region, ...(PROFILE ? ['--profile', PROFILE] : [])];
   if (json) full.push('--output', 'json');
   const result = spawnSync('aws', full, {
     encoding: 'utf8',
@@ -69,6 +74,8 @@ async function infra() {
   const overrides = [];
   const type = option('instance-type');
   if (type) overrides.push(`InstanceType=${type}`);
+  const domain = option('domain');
+  if (domain) overrides.push(...(await prepareDomain(domain.toLowerCase().replace(/\.$/, ''))));
   if (!existing) {
     // First creation: pick the network and pin the current Ubuntu image.
     const attributes = aws(['ec2', 'describe-account-attributes']).AccountAttributes;
@@ -121,6 +128,121 @@ async function infra() {
     { json: false, stream: true },
   );
   status();
+}
+
+/**
+ * Gets a domain ready for CloudFront: its Route 53 hosted zone (made here if missing, and kept
+ * outside the stack so its nameservers never change) and an issued us-east-1 certificate for
+ * it and www, requested and validated through that zone if needed. Returns the parameters.
+ */
+async function prepareDomain(domain) {
+  if (!/^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/.test(domain))
+    throw new Error(`"${domain}" does not look like a domain name.`);
+  const www = `www.${domain}`;
+  let zone = aws(['route53', 'list-hosted-zones-by-name', '--dns-name', domain]).HostedZones.find(
+    (z) => z.Name === `${domain}.` && !z.Config?.PrivateZone,
+  );
+  if (!zone) {
+    const made = aws([
+      'route53',
+      'create-hosted-zone',
+      '--name',
+      domain,
+      '--caller-reference',
+      `solstice-${domain}-${Date.now()}`,
+    ]);
+    zone = made.HostedZone;
+    console.log(
+      `Made a Route 53 hosted zone for ${domain}. At your registrar, set its nameservers to:`,
+    );
+    for (const ns of made.DelegationSet.NameServers) console.log(`  ${ns}`);
+  }
+  const zoneId = zone.Id.replace('/hostedzone/', '');
+
+  const covers = (summary) =>
+    summary.DomainName === domain && (summary.SubjectAlternativeNameSummaries ?? []).includes(www);
+  const listed = aws(
+    [
+      'acm',
+      'list-certificates',
+      '--certificate-statuses',
+      'ISSUED',
+      'PENDING_VALIDATION',
+      '--includes',
+      'keyTypes=RSA_2048',
+    ],
+    { region: CERT_REGION },
+  ).CertificateSummaryList.filter(covers);
+  let arn = (listed.find((c) => c.Status === 'ISSUED') ?? listed[0])?.CertificateArn;
+  if (!arn) {
+    console.log(`Requesting a certificate for ${domain} and ${www}…`);
+    arn = aws(
+      [
+        'acm',
+        'request-certificate',
+        '--domain-name',
+        domain,
+        '--subject-alternative-names',
+        www,
+        '--validation-method',
+        'DNS',
+        '--tags',
+        'Key=Project,Value=solstice',
+      ],
+      { region: CERT_REGION },
+    ).CertificateArn;
+  }
+
+  const started = Date.now();
+  for (let shown = false; ;) {
+    const cert = aws(['acm', 'describe-certificate', '--certificate-arn', arn], {
+      region: CERT_REGION,
+    }).Certificate;
+    if (cert.Status === 'ISSUED') break;
+    if (cert.Status !== 'PENDING_VALIDATION')
+      throw new Error(`The certificate for ${domain} is ${cert.Status}: ${arn}`);
+    const records = new Map(
+      cert.DomainValidationOptions.filter((o) => o.ResourceRecord).map((o) => [
+        o.ResourceRecord.Name,
+        o.ResourceRecord,
+      ]),
+    );
+    // ACM fills these in a few seconds after the request.
+    if (records.size && !shown) {
+      aws([
+        'route53',
+        'change-resource-record-sets',
+        '--hosted-zone-id',
+        zoneId,
+        '--change-batch',
+        JSON.stringify({
+          Comment: 'ACM validation',
+          Changes: [...records.values()].map((r) => ({
+            Action: 'UPSERT',
+            ResourceRecordSet: {
+              Name: r.Name,
+              Type: r.Type,
+              TTL: 300,
+              ResourceRecords: [{ Value: r.Value }],
+            },
+          })),
+        }),
+      ]);
+      console.log(
+        `Waiting for the certificate for ${domain}. It is issued once the registrar's nameservers ` +
+          'point at Route 53 (usually minutes, rarely up to two days).',
+      );
+      shown = true;
+    }
+    if (Date.now() - started > 20 * 60_000)
+      throw new Error(
+        `The certificate is still waiting for DNS. Check that ${domain} uses these nameservers, ` +
+          `then run this again:\n  ${aws(['route53', 'get-hosted-zone', '--id', zoneId]).DelegationSet.NameServers.join('\n  ')}`,
+      );
+    await sleep(15_000);
+  }
+  console.log(`Certificate for ${domain} and ${www} is issued.`);
+  return [`DomainName=${domain}`, `HostedZoneId=${zoneId}`, `CertificateArn=${arn}`];
 }
 
 async function release() {
@@ -233,6 +355,8 @@ async function waitForCommand(command, instance) {
 function status() {
   const out = outputs();
   console.log(`\nGame:     ${out.Url}`);
+  if (out.CloudFrontUrl && out.CloudFrontUrl !== out.Url)
+    console.log(`Also at:  ${out.CloudFrontUrl}`);
   // The game's address for the GitHub deployment record.
   if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `url=${out.Url}\n`);
   console.log(`Server:   ${out.InstanceId} at ${out.PublicIp}`);
@@ -247,10 +371,193 @@ function status() {
   }
 }
 
+/**
+ * Puts the SMTP settings for sign-in codes on the server, written to /etc/solstice/mail.env
+ * (readable by root and the game only). A systemd drop-in loads that file, so releases never
+ * overwrite it. Run it again to change them.
+ *
+ * Plain: SMTP_* (and EMAIL_DOMAINS) from the environment or .env, e.g. a Gmail app password.
+ * --ses: noreply@ the stack's domain through Amazon SES. Makes a new key for the stack's SMTP
+ * user, turns it into the SES SMTP password here, checks it with SES's mailbox simulator,
+ * sends it to the server and deletes the old keys. The key is never written to this machine.
+ */
+async function mail() {
+  const out = outputs();
+  const ses = process.argv.includes('--ses');
+  let settings;
+  let created = null;
+  let stale = [];
+  if (ses) {
+    if (!out.SmtpUser)
+      throw new Error(
+        'The stack has no domain to send from: run npm run deploy:infra -- --domain NAME.',
+      );
+    const domain = out.MailFrom.split('@')[1];
+    const identity = aws(['sesv2', 'get-email-identity', '--email-identity', domain]);
+    if (!identity.VerifiedForSendingStatus)
+      throw new Error(
+        `SES has not verified ${domain} yet (DKIM ${identity.DkimAttributes?.Status ?? 'unknown'}). ` +
+          'It checks the DNS records on its own within the hour; run this again then.',
+      );
+    stale = aws(['iam', 'list-access-keys', '--user-name', out.SmtpUser]).AccessKeyMetadata.sort(
+      (a, b) => a.CreateDate.localeCompare(b.CreateDate),
+    );
+    // IAM allows two keys per user: make room for the new one.
+    while (stale.length >= 2) {
+      const oldest = stale.shift();
+      aws([
+        'iam',
+        'delete-access-key',
+        '--user-name',
+        out.SmtpUser,
+        '--access-key-id',
+        oldest.AccessKeyId,
+      ]);
+    }
+    created = aws(['iam', 'create-access-key', '--user-name', out.SmtpUser]).AccessKey;
+    settings = {
+      SMTP_HOST: `email-smtp.${REGION}.amazonaws.com`,
+      SMTP_PORT: '587',
+      SMTP_USER: created.AccessKeyId,
+      SMTP_PASS: sesSmtpPassword(created.SecretAccessKey, REGION),
+      SMTP_FROM: `SOLSTICE <${out.MailFrom}>`,
+      EMAIL_DOMAINS: process.env.EMAIL_DOMAINS,
+    };
+  } else {
+    for (const key of ['SMTP_HOST', 'SMTP_USER', 'SMTP_PASS'])
+      if (!process.env[key]) throw new Error(`Set ${key} (in .env or the environment) first.`);
+    settings = Object.fromEntries(
+      [
+        'SMTP_HOST',
+        'SMTP_PORT',
+        'SMTP_SECURE',
+        'SMTP_USER',
+        'SMTP_PASS',
+        'SMTP_FROM',
+        'EMAIL_DOMAINS',
+      ].map((key) => [key, process.env[key]]),
+    );
+  }
+
+  try {
+    if (ses) await checkSes(settings);
+    await sendMailSettings(out, settings);
+  } catch (error) {
+    if (created)
+      aws(
+        [
+          'iam',
+          'delete-access-key',
+          '--user-name',
+          out.SmtpUser,
+          '--access-key-id',
+          created.AccessKeyId,
+        ],
+        {
+          quiet: true,
+        },
+      );
+    throw error;
+  }
+  for (const key of stale)
+    aws([
+      'iam',
+      'delete-access-key',
+      '--user-name',
+      out.SmtpUser,
+      '--access-key-id',
+      key.AccessKeyId,
+    ]);
+  if (ses && !aws(['sesv2', 'get-account']).ProductionAccessEnabled)
+    console.log(
+      '\nSES is still in its sandbox: it only delivers to addresses verified in SES, 200 a day.\n' +
+        'Ask AWS for production access (SES console → Account dashboard) so players get their codes.',
+    );
+}
+
+/** The SES SMTP password for an IAM secret key (AWS's documented SigV4 derivation). */
+function sesSmtpPassword(secret, region) {
+  let key = Buffer.from(`AWS4${secret}`, 'utf8');
+  for (const part of ['11111111', region, 'ses', 'aws4_request', 'SendRawEmail'])
+    key = createHmac('sha256', key).update(part).digest();
+  return Buffer.concat([Buffer.from([0x04]), key]).toString('base64');
+}
+
+/** Sends one message to SES's mailbox simulator, which accepts mail even in the sandbox. */
+async function checkSes(settings) {
+  const { mailerFromEnv } = await import('../server/mail.ts');
+  const mailer = mailerFromEnv(settings);
+  console.log(`Checking the new SES key with ${settings.SMTP_FROM}…`);
+  // A new IAM key takes a few seconds to reach SES.
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await mailer.send({
+        to: 'success@simulator.amazonses.com',
+        subject: 'SOLSTICE mail check',
+        text: 'deploy:mail checking the SES settings.',
+        html: '<p>deploy:mail checking the SES settings.</p>',
+      });
+      return;
+    } catch (error) {
+      if (attempt >= 12 || error?.code !== 535) throw error;
+      await sleep(5000);
+    }
+  }
+}
+
+async function sendMailSettings(out, settings) {
+  const lines = Object.entries(settings)
+    .filter(([, value]) => value)
+    .map(([key, value]) => {
+      if (/[\r\n]/.test(value)) throw new Error(`${key} cannot contain a line break.`);
+      // systemd EnvironmentFile: double quotes keep spaces; escape what is special inside them.
+      return `${key}="${value.replace(/[\\"$`]/g, '\\$&')}"`;
+    });
+  const file = Buffer.from(lines.join('\n') + '\n').toString('base64');
+  const dropIn = Buffer.from('[Service]\nEnvironmentFile=-/etc/solstice/mail.env\n').toString(
+    'base64',
+  );
+  const commands = [
+    'set -eu',
+    'umask 077',
+    `echo '${file}' | base64 -d >/tmp/solstice-mail.env`,
+    'install -m 640 -o root -g solstice /tmp/solstice-mail.env /etc/solstice/mail.env',
+    'rm -f /tmp/solstice-mail.env',
+    'mkdir -p /etc/systemd/system/solstice.service.d',
+    `echo '${dropIn}' | base64 -d >/etc/systemd/system/solstice.service.d/mail.conf`,
+    'chmod 644 /etc/systemd/system/solstice.service.d/mail.conf',
+    'systemctl daemon-reload',
+    'systemctl restart solstice',
+    'for i in $(seq 30); do curl -fsS http://127.0.0.1:8787/health >/dev/null 2>&1 && break; sleep 1; done',
+    "journalctl -u solstice -n 20 --no-pager | grep -E 'Sign-in codes|SMTP' | tail -1",
+  ];
+  console.log(`Sending mail settings for ${settings.SMTP_USER} via ${settings.SMTP_HOST}…`);
+  await waitForAgent(out.InstanceId);
+  const sent = aws([
+    'ssm',
+    'send-command',
+    '--instance-ids',
+    out.InstanceId,
+    '--document-name',
+    'AWS-RunShellScript',
+    '--comment',
+    'SOLSTICE mail settings',
+    '--parameters',
+    JSON.stringify({ commands }),
+  ]).Command.CommandId;
+  const result = await waitForCommand(sent, out.InstanceId);
+  process.stdout.write(result.StandardOutputContent ?? '');
+  if (result.Status !== 'Success') {
+    process.stderr.write(result.StandardErrorContent ?? '');
+    throw new Error(`Could not set the mail settings (${result.Status}).`);
+  }
+  console.log('Mail settings are on the server, and the game server has restarted.');
+}
+
 const command = process.argv[2];
-const run = { infra, release, status }[command];
+const run = { infra, release, status, mail }[command];
 if (!run) {
-  console.error('Usage: node scripts/deploy-aws.mjs infra|release|status');
+  console.error('Usage: node scripts/deploy-aws.mjs infra|release|status|mail');
   process.exit(1);
 }
 try {
