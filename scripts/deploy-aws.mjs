@@ -5,7 +5,7 @@
 //   npm run deploy:status                                    show the address and health
 //
 // Uses the AWS CLI with AWS_PROFILE (default "solstice", or the AWS_ACCESS_KEY_ID credentials
-// when those are set, as in GitHub Actions) and SOLSTICE_REGION (default ap-southeast-2).
+// when those are set, as in GitHub Actions) and SOLSTICE_REGION (default ap-south-1, Mumbai).
 // Set GOOGLE_CLIENT_ID when deploying to turn on Google sign-in.
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -14,7 +14,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const STACK = process.env.SOLSTICE_STACK ?? 'solstice';
-const REGION = process.env.SOLSTICE_REGION ?? 'ap-southeast-2';
+const REGION = process.env.SOLSTICE_REGION ?? 'ap-south-1';
 const PROFILE = process.env.AWS_PROFILE ?? (process.env.AWS_ACCESS_KEY_ID ? '' : 'solstice');
 const TEMPLATE = 'deploy/aws/solstice.yaml';
 const UBUNTU = '/aws/service/canonical/ubuntu/server/24.04/stable/current/arm64/hvm/ebs-gp3/ami-id';
