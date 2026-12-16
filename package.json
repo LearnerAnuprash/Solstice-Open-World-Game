@@ -20,11 +20,13 @@
     "test:server": "node --test 'server/test/*.test.ts'",
     "deploy:infra": "node scripts/deploy-aws.mjs infra",
     "deploy": "node scripts/deploy-aws.mjs release",
-    "deploy:status": "node scripts/deploy-aws.mjs status"
+    "deploy:status": "node scripts/deploy-aws.mjs status",
+    "deploy:mail": "node --env-file-if-exists=.env scripts/deploy-aws.mjs mail"
   },
   "license": "UNLICENSED",
   "type": "module",
   "dependencies": {
+    "@fontsource-variable/jost": "^5.3.1",
     "three": "^0.187.0"
   },
   "devDependencies": {

@@ -3,6 +3,7 @@ import {
   createHash,
   createPublicKey,
   randomBytes,
+  randomInt,
   scrypt,
   timingSafeEqual,
   verify,
@@ -173,4 +174,98 @@ export async function verifyGoogleCredential(
   if (payload.email_verified !== true || typeof payload.email !== 'string') return null;
   if (typeof payload.sub !== 'string') return null;
   return { sub: payload.sub, email: payload.email.toLowerCase() };
+}
+
+// ----- Usernames, names and email codes ----------------------------------------------
+
+const RESERVED = new Set([
+  'admin',
+  'administrator',
+  'moderator',
+  'mod',
+  'solstice',
+  'support',
+  'system',
+  'staff',
+  'police',
+  'server',
+]);
+
+/** Usernames sign you in and name you in the world: 3 to 16 letters, digits, `_` or `.`. */
+export function usernameProblem(value: unknown) {
+  if (typeof value !== 'string' || !value.trim()) return 'Choose a username.';
+  const name = value.trim();
+  if (name.length < 3) return 'Usernames need at least 3 characters.';
+  if (name.length > 16) return 'Usernames can be at most 16 characters.';
+  if (!/^[A-Za-z0-9_.]+$/.test(name)) return 'Use only letters, numbers, dots and underscores.';
+  if (!/[A-Za-z]/.test(name)) return 'Usernames need at least one letter.';
+  if (RESERVED.has(name.toLowerCase())) return 'That username is reserved. Pick another one.';
+  return null;
+}
+
+/** A first or last name as typed, without markup or control characters. */
+export function personName(value: unknown, max = 40) {
+  if (typeof value !== 'string') return '';
+  return value
+    .normalize('NFKC')
+    .replace(/[^\p{L}\p{M} '.-]/gu, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, max);
+}
+
+export const newCode = () => randomInt(0, 1_000_000).toString().padStart(6, '0');
+/** Codes are stored hashed with their ticket, so a copy of the database cannot replay them. */
+export const codeHash = (ticket: string, code: string) =>
+  createHash('sha256').update(`${ticket}:${code}`).digest('hex');
+export function codeMatches(ticket: string, code: string, stored: string) {
+  const given = Buffer.from(codeHash(ticket, code), 'hex');
+  const expected = Buffer.from(stored, 'hex');
+  return given.length === expected.length && timingSafeEqual(given, expected);
+}
+
+/**
+ * How often one mailbox may be sent a code. The first code and one resend go out at once;
+ * every code after that waits `wait` after the previous one. At most `hourly` an hour.
+ * A quiet half hour, or a successful sign-in, starts the count again.
+ */
+export class CodeThrottle {
+  private readonly state = new Map<string, { streak: number; last: number; sent: number[] }>();
+  readonly wait: number;
+  private readonly hourly: number;
+  private readonly quiet: number;
+  constructor(wait = 90_000, hourly = 8, quiet = 30 * 60_000) {
+    this.wait = wait;
+    this.hourly = hourly;
+    this.quiet = quiet;
+  }
+  /** Milliseconds until this mailbox may be sent another code; 0 means now. */
+  remaining(key: string, now = Date.now()) {
+    const entry = this.entry(key, now);
+    const hour = entry.sent.length >= this.hourly ? entry.sent[0] + 3600_000 - now : 0;
+    const resend = entry.streak >= 2 ? entry.last + this.wait - now : 0;
+    return Math.max(0, hour, resend);
+  }
+  record(key: string, now = Date.now()) {
+    const entry = this.entry(key, now);
+    entry.streak++;
+    entry.last = now;
+    entry.sent.push(now);
+    this.state.set(key, entry);
+    if (this.state.size > 50000) this.sweep(now);
+  }
+  reset(key: string) {
+    const entry = this.state.get(key);
+    if (entry) entry.streak = 0;
+  }
+  private entry(key: string, now: number) {
+    const entry = this.state.get(key) ?? { streak: 0, last: 0, sent: [] };
+    entry.sent = entry.sent.filter((t) => now - t < 3600_000);
+    if (now - entry.last > this.quiet) entry.streak = 0;
+    return entry;
+  }
+  private sweep(now: number) {
+    for (const [key, entry] of this.state)
+      if (now - entry.last > Math.max(this.quiet, 3600_000)) this.state.delete(key);
+  }
 }

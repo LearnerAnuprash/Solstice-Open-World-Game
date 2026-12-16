@@ -2,6 +2,8 @@ import type { Appearance, Progress } from '../../shared/protocol.js';
 
 export interface Account {
   email: string;
+  username: string | null;
+  firstName: string | null;
   google: boolean;
   profile: {
     name: string;
@@ -13,13 +15,38 @@ export interface Account {
 export interface ServerConfig {
   google: string | null;
   online: number;
+  /** `log` when the server prints codes instead of emailing them (no SMTP set up). */
+  mail?: 'smtp' | 'log';
+  /** Email domains accepted besides the big providers. */
+  emailDomains?: string[];
+}
+/** A sign-up or sign-in waiting for the code that was just emailed. */
+export interface CodeChallenge {
+  ticket: string;
+  purpose: 'register' | 'login';
+  /** Where the code went; masked when signing in. */
+  email: string;
+  /** Seconds until another code can be sent. */
+  resendIn: number;
+  expiresIn: number;
+}
+export interface Registration {
+  firstName: string;
+  lastName: string;
+  username: string;
+  email: string;
+  password: string;
+  remember: boolean;
 }
 
 export class ApiError extends Error {
   readonly status: number;
-  constructor(status: number, message: string) {
+  /** The rest of the error body: `field`, `retryAfter`, `restart`. */
+  readonly data: Record<string, unknown>;
+  constructor(status: number, message: string, data: Record<string, unknown> = {}) {
     super(message);
     this.status = status;
+    this.data = data;
   }
 }
 
@@ -38,7 +65,8 @@ async function request<T>(path: string, body?: unknown, timeout = 8000): Promise
     if (!type.includes('application/json'))
       throw new ApiError(0, 'The game server is not running.');
     const data = (await response.json()) as T & { error?: string };
-    if (!response.ok) throw new ApiError(response.status, data.error ?? 'Something went wrong.');
+    if (!response.ok)
+      throw new ApiError(response.status, data.error ?? 'Something went wrong.', data);
     return data;
   } catch (error) {
     if (error instanceof ApiError) throw error;
@@ -66,11 +94,20 @@ export const api = {
       throw error;
     }
   },
-  register: (email: string, password: string) =>
-    request<Account>('/api/auth/register', { email, password }),
-  login: (email: string, password: string) =>
-    request<Account>('/api/auth/login', { email, password }),
-  google: (credential: string) => request<Account>('/api/auth/google', { credential }),
+  /** Sending the email can take a few seconds, so these wait longer than other calls. */
+  register: (details: Registration) =>
+    request<CodeChallenge>('/api/auth/register', details, 25_000),
+  login: (login: string, password: string, remember: boolean) =>
+    request<CodeChallenge>('/api/auth/login', { login, password, remember }, 25_000),
+  verify: (ticket: string, code: string) => request<Account>('/api/auth/verify', { ticket, code }),
+  resend: (ticket: string) =>
+    request<{ resendIn: number; expiresIn: number }>('/api/auth/resend', { ticket }, 25_000),
+  username: (name: string) =>
+    request<{ available: boolean; problem: string | null }>(
+      `/api/auth/username?name=${encodeURIComponent(name)}`,
+    ),
+  google: (credential: string, remember: boolean) =>
+    request<Account>('/api/auth/google', { credential, remember }),
   logout: () => request<{ ok: boolean }>('/api/auth/logout', {}),
   profile: (name: string, appearance: Appearance) =>
     request<Account>('/api/profile', { name, appearance }),

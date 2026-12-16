@@ -6,15 +6,23 @@ import { createReadStream, existsSync, statSync } from 'node:fs';
 import { extname, join, normalize, resolve, sep } from 'node:path';
 import { Store } from './db.ts';
 import {
+  CodeThrottle,
   RateLimiter,
+  codeHash,
+  codeMatches,
   hashPassword,
+  newCode,
   newToken,
   normalizeEmail,
   passwordProblem,
+  personName,
   tokenHash,
+  usernameProblem,
   verifyGoogleCredential,
   verifyPassword,
 } from './auth.ts';
+import { allowedProvider, emailKey, maskEmail, parseDomains } from '../shared/email.ts';
+import { LogMailer, codeEmail, mailerFromEnv, type CodePurpose, type Mailer } from './mail.ts';
 import { accept, reject } from './websocket.ts';
 import { Hub, type IceProvider, type IceServer } from './world.ts';
 import { cleanName, parseAppearance } from '../shared/protocol.ts';
@@ -44,6 +52,10 @@ export interface ServerOptions {
    */
   registrations?: number;
   logins?: number;
+  /** Delivers sign-in codes. Without one they are printed in the server log. */
+  mailer?: Mailer;
+  /** Email domains accepted besides the big providers (EMAIL_DOMAINS), such as a school's. */
+  emailDomains?: string[];
 }
 
 export interface TurnOptions {
@@ -61,7 +73,15 @@ export function turnCredentials(turn: TurnOptions, userId: number, now = Date.no
 }
 
 const SESSION_COOKIE = 'solstice_session';
-const SESSION_TTL = 30 * 24 * 3600 * 1000;
+/** "Remember me on this device": signed in for 30 days. */
+const REMEMBERED_SESSION = 30 * 24 * 3600 * 1000;
+/** Otherwise the cookie ends with the browser session, and the server forgets it within a day. */
+const BROWSER_SESSION = 24 * 3600 * 1000;
+/** A code is good for 10 minutes; the sign-in it belongs to can be finished for 30. */
+const CODE_TTL = 10 * 60_000;
+const TICKET_TTL = 30 * 60_000;
+const CODE_ATTEMPTS = 5;
+const MAIL_PROVIDERS = 'Gmail, Outlook, Yahoo, iCloud or Proton';
 const MAX_BODY = 16 * 1024;
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -74,6 +94,7 @@ const MIME: Record<string, string> = {
   '.jpg': 'image/jpeg',
   '.webp': 'image/webp',
   '.svg': 'image/svg+xml',
+  '.woff2': 'font/woff2',
   '.ico': 'image/x-icon',
   '.wasm': 'application/wasm',
   '.mp3': 'audio/mpeg',
@@ -107,6 +128,11 @@ function securityHeaders(response: ServerResponse) {
   response.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
   response.setHeader('Permissions-Policy', 'microphone=(self), camera=(), geolocation=()');
 }
+
+const clock = (ms: number) => {
+  const seconds = Math.ceil(ms / 1000);
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+};
 
 function json(response: ServerResponse, status: number, body: unknown) {
   response.writeHead(status, {
@@ -156,6 +182,11 @@ export function startServer(options: ServerOptions) {
   const loginLimit = new RateLimiter(options.logins ?? 30, 15 * 60_000);
   const emailLimit = new RateLimiter(8, 15 * 60_000);
   const registerLimit = new RateLimiter(options.registrations ?? 20, 60 * 60_000);
+  const verifyLimit = new RateLimiter(60, 15 * 60_000);
+  const lookupLimit = new RateLimiter(120, 60_000);
+  const throttle = new CodeThrottle();
+  const mailer = options.mailer ?? new LogMailer();
+  const extraDomains = new Set((options.emailDomains ?? []).map((d) => d.toLowerCase()));
   const staticRoot = options.staticDir ? resolve(options.staticDir) : null;
   const purge = setInterval(() => store.purgeSessions(), 3600_000);
   purge.unref();
@@ -185,12 +216,18 @@ export function startServer(options: ServerOptions) {
     if (!token || token.length > 100) return null;
     return store.sessionUser(tokenHash(token));
   };
-  const startSession = (request: IncomingMessage, response: ServerResponse, userId: number) => {
+  const startSession = (
+    request: IncomingMessage,
+    response: ServerResponse,
+    userId: number,
+    remember: boolean,
+  ) => {
     const token = newToken();
-    store.createSession(tokenHash(token), userId, SESSION_TTL);
+    store.createSession(tokenHash(token), userId, remember ? REMEMBERED_SESSION : BROWSER_SESSION);
     response.setHeader(
       'Set-Cookie',
-      `${SESSION_COOKIE}=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${SESSION_TTL / 1000}` +
+      `${SESSION_COOKIE}=${token}; HttpOnly; SameSite=Lax; Path=/` +
+        (remember ? `; Max-Age=${REMEMBERED_SESSION / 1000}` : '') +
         (secure(request) ? '; Secure' : ''),
     );
   };
@@ -199,6 +236,8 @@ export function startServer(options: ServerOptions) {
     const profile = store.profile(userId);
     return {
       email: user.email,
+      username: user.username,
+      firstName: user.first_name,
       google: !!user.google_sub,
       profile: profile && {
         name: profile.name,
@@ -209,10 +248,95 @@ export function startServer(options: ServerOptions) {
     };
   };
 
-  async function api(request: IncomingMessage, response: ServerResponse, path: string) {
+  const tooSoon = (response: ServerResponse, wait: number) => {
+    response.setHeader('Retry-After', String(Math.ceil(wait / 1000)));
+    return json(response, 429, {
+      error: `Wait ${clock(wait)} before asking for another code.`,
+      retryAfter: Math.ceil(wait / 1000),
+    });
+  };
+  /** Email a fresh code. False when the mail server would not take it. */
+  const mailCode = async (
+    email: string,
+    code: string,
+    purpose: CodePurpose,
+    name: string | null,
+  ) => {
+    try {
+      await mailer.send(codeEmail({ to: email, code, purpose, name, minutes: CODE_TTL / 60_000 }));
+      return true;
+    } catch (error) {
+      console.error(`Could not email a code: ${error instanceof Error ? error.message : error}`);
+      return false;
+    }
+  };
+  /** Start a sign-up or sign-in that finishes with the code just emailed. */
+  const startChallenge = async (
+    response: ServerResponse,
+    challenge: {
+      purpose: CodePurpose;
+      email: string;
+      userId: number | null;
+      pending: unknown;
+      remember: boolean;
+      name: string | null;
+      shownEmail: string;
+    },
+  ) => {
+    const key = emailKey(challenge.email);
+    const wait = throttle.remaining(key);
+    if (wait) return tooSoon(response, wait);
+    const ticket = newToken();
+    const code = newCode();
+    const now = Date.now();
+    if (!(await mailCode(challenge.email, code, challenge.purpose, challenge.name)))
+      return json(response, 502, {
+        error: 'We could not send the email just now. Try again in a minute.',
+      });
+    store.createChallenge({
+      ticket_hash: tokenHash(ticket),
+      purpose: challenge.purpose,
+      email: challenge.email,
+      email_key: key,
+      user_id: challenge.userId,
+      pending: challenge.pending === null ? null : JSON.stringify(challenge.pending),
+      code_hash: codeHash(ticket, code),
+      remember: challenge.remember ? 1 : 0,
+      code_expires_at: now + CODE_TTL,
+      expires_at: now + TICKET_TTL,
+    });
+    throttle.record(key, now);
+    return json(response, 202, {
+      ticket,
+      purpose: challenge.purpose,
+      email: challenge.shownEmail,
+      resendIn: Math.ceil(throttle.remaining(key, now) / 1000),
+      expiresIn: CODE_TTL / 1000,
+    });
+  };
+
+  async function api(request: IncomingMessage, response: ServerResponse, url: URL) {
+    const path = url.pathname;
     const method = request.method ?? 'GET';
     if (method === 'GET' && path === '/api/config')
-      return json(response, 200, { google: options.googleClientId, online: hub.count });
+      return json(response, 200, {
+        google: options.googleClientId,
+        online: hub.count,
+        mail: mailer.kind,
+        emailDomains: [...extraDomains],
+      });
+    if (method === 'GET' && path === '/api/auth/username') {
+      if (!lookupLimit.take(clientIp(request)))
+        return json(response, 429, { error: 'Slow down a little.' });
+      const name = (url.searchParams.get('name') ?? '').trim();
+      const problem = usernameProblem(name);
+      if (problem) return json(response, 200, { available: false, problem });
+      const taken = store.usernameTaken(name);
+      return json(response, 200, {
+        available: !taken,
+        problem: taken ? 'That username is taken.' : null,
+      });
+    }
     if (method === 'GET' && path === '/api/leaderboard')
       return json(response, 200, { players: store.leaderboard(10) });
     if (method === 'GET' && path === '/api/me') {
@@ -238,32 +362,173 @@ export function startServer(options: ServerOptions) {
     switch (path) {
       case '/api/auth/register': {
         if (!registerLimit.take(ip))
-          return json(response, 429, { error: 'Too many new accounts from here. Try later.' });
+          return json(response, 429, { error: 'Too many sign-ups from here. Try again later.' });
+        const firstName = personName(body.firstName);
+        const lastName = personName(body.lastName);
+        if (!firstName)
+          return json(response, 400, { error: 'Enter your first name.', field: 'firstName' });
+        const username = typeof body.username === 'string' ? body.username.trim() : '';
+        const nameProblem = usernameProblem(username);
+        if (nameProblem) return json(response, 400, { error: nameProblem, field: 'username' });
         const email = normalizeEmail(body.email);
-        if (!email) return json(response, 400, { error: 'Enter a valid email address.' });
+        if (!email)
+          return json(response, 400, { error: 'Enter a valid email address.', field: 'email' });
+        if (!allowedProvider(email, extraDomains))
+          return json(response, 400, {
+            error: `Use an address from a real email provider, like ${MAIL_PROVIDERS}. Temporary inboxes are not accepted.`,
+            field: 'email',
+          });
         const problem = passwordProblem(body.password);
-        if (problem) return json(response, 400, { error: problem });
-        if (store.userByEmail(email))
+        if (problem) return json(response, 400, { error: problem, field: 'password' });
+        if (store.userByMailbox(email))
           return json(response, 409, {
             error: 'That email already has an account. Sign in instead.',
+            field: 'email',
           });
-        const user = store.createUser(email, await hashPassword(body.password as string), null);
-        startSession(request, response, user.id);
-        return json(response, 201, account(user.id));
+        if (store.usernameTaken(username))
+          return json(response, 409, { error: 'That username is taken.', field: 'username' });
+        const key = emailKey(email);
+        const wait = throttle.remaining(key);
+        if (wait) return tooSoon(response, wait);
+        return startChallenge(response, {
+          purpose: 'register',
+          email,
+          userId: null,
+          pending: {
+            username,
+            firstName,
+            lastName: lastName || null,
+            password: await hashPassword(body.password as string),
+          },
+          remember: body.remember === true,
+          name: firstName,
+          shownEmail: email,
+        });
       }
       case '/api/auth/login': {
-        const email = normalizeEmail(body.email);
-        if (!loginLimit.take(ip) || (email && !emailLimit.take(email)))
+        const given = typeof body.login === 'string' ? body.login : body.email;
+        const login = typeof given === 'string' ? given.trim().slice(0, 254) : '';
+        const email = login.includes('@') ? normalizeEmail(login) : null;
+        const limitKey = email ? emailKey(email) : login.toLowerCase();
+        if (!loginLimit.take(ip) || (limitKey && !emailLimit.take(limitKey)))
           return json(response, 429, {
             error: 'Too many attempts. Wait a few minutes and try again.',
           });
         const password = typeof body.password === 'string' ? body.password.slice(0, 128) : '';
-        const user = email ? store.userByEmail(email) : undefined;
+        const user = email
+          ? store.userByMailbox(email)
+          : login
+            ? store.userByUsername(login)
+            : undefined;
         const valid = await verifyPassword(password, user?.password ?? null);
-        if (!user || !valid) return json(response, 401, { error: 'Wrong email or password.' });
-        if (email) emailLimit.clear(email);
-        startSession(request, response, user.id);
-        return json(response, 200, account(user.id));
+        if (!user || !valid)
+          return json(response, 401, { error: 'Wrong email, username or password.' });
+        if (limitKey) emailLimit.clear(limitKey);
+        return startChallenge(response, {
+          purpose: 'login',
+          email: user.email,
+          userId: user.id,
+          pending: null,
+          remember: body.remember === true,
+          name: user.first_name ?? user.username,
+          shownEmail: maskEmail(user.email),
+        });
+      }
+      case '/api/auth/verify': {
+        if (!verifyLimit.take(ip))
+          return json(response, 429, { error: 'Too many attempts. Wait a few minutes.' });
+        const ticket =
+          typeof body.ticket === 'string' && body.ticket.length <= 100 ? body.ticket : '';
+        const code = typeof body.code === 'string' ? body.code.replace(/\D/g, '') : '';
+        const row = ticket ? store.challenge(tokenHash(ticket)) : undefined;
+        const now = Date.now();
+        if (!row || row.expires_at < now)
+          return json(response, 410, { error: 'This sign-in timed out. Start again.' });
+        if (row.attempts >= CODE_ATTEMPTS)
+          return json(response, 429, { error: 'Too many wrong codes. Send a new code.' });
+        if (row.code_expires_at < now)
+          return json(response, 400, { error: 'That code has expired. Send a new one.' });
+        if (code.length !== 6 || !codeMatches(ticket, code, row.code_hash)) {
+          store.failedAttempt(row.ticket_hash);
+          const left = CODE_ATTEMPTS - row.attempts - 1;
+          return json(response, 400, {
+            error:
+              left > 0
+                ? `That code is not right. ${left} ${left === 1 ? 'try' : 'tries'} left.`
+                : 'That code is not right. Send a new code to try again.',
+          });
+        }
+        store.deleteChallenge(row.ticket_hash);
+        throttle.reset(row.email_key);
+        let userId: number;
+        if (row.purpose === 'register') {
+          const pending = JSON.parse(row.pending ?? '{}') as {
+            username: string;
+            firstName: string;
+            lastName: string | null;
+            password: string;
+          };
+          if (store.userByMailbox(row.email))
+            return json(response, 409, {
+              error: 'That email already has an account. Sign in instead.',
+              restart: true,
+            });
+          if (store.usernameTaken(pending.username))
+            return json(response, 409, {
+              error: `Someone just took ${pending.username}. Pick another username.`,
+              restart: true,
+            });
+          try {
+            userId = store.createUser({
+              email: row.email,
+              password: pending.password,
+              username: pending.username,
+              firstName: pending.firstName,
+              lastName: pending.lastName,
+              verified: true,
+            }).id;
+          } catch {
+            return json(response, 409, {
+              error: 'That email or username was just taken. Start again.',
+              restart: true,
+            });
+          }
+        } else {
+          if (!row.user_id || !store.userById(row.user_id))
+            return json(response, 410, { error: 'This sign-in timed out. Start again.' });
+          userId = row.user_id;
+          store.markVerified(userId);
+        }
+        startSession(request, response, userId, row.remember === 1);
+        return json(response, 200, account(userId));
+      }
+      case '/api/auth/resend': {
+        const ticket =
+          typeof body.ticket === 'string' && body.ticket.length <= 100 ? body.ticket : '';
+        const row = ticket ? store.challenge(tokenHash(ticket)) : undefined;
+        const now = Date.now();
+        if (!row || row.expires_at < now)
+          return json(response, 410, { error: 'This sign-in timed out. Start again.' });
+        const wait = throttle.remaining(row.email_key, now);
+        if (wait) return tooSoon(response, wait);
+        const code = newCode();
+        const name =
+          row.purpose === 'register'
+            ? ((JSON.parse(row.pending ?? '{}') as { firstName?: string }).firstName ?? null)
+            : (() => {
+                const user = row.user_id ? store.userById(row.user_id) : undefined;
+                return user?.first_name ?? user?.username ?? null;
+              })();
+        if (!(await mailCode(row.email, code, row.purpose, name)))
+          return json(response, 502, {
+            error: 'We could not send the email just now. Try again in a minute.',
+          });
+        store.renewChallenge(row.ticket_hash, codeHash(ticket, code), now + CODE_TTL);
+        throttle.record(row.email_key, now);
+        return json(response, 200, {
+          resendIn: Math.ceil(throttle.remaining(row.email_key, now) / 1000),
+          expiresIn: CODE_TTL / 1000,
+        });
       }
       case '/api/auth/google': {
         if (!options.googleClientId)
@@ -280,14 +545,20 @@ export function startServer(options: ServerOptions) {
         if (!identity) return json(response, 401, { error: 'Google sign-in failed.' });
         let user = store.userByGoogle(identity.sub);
         if (!user) {
-          const existing = store.userByEmail(identity.email);
+          const existing = store.userByMailbox(identity.email);
           // Google verified this address, so it may claim the account with that email.
           if (existing) {
             store.linkGoogle(existing.id, identity.sub);
             user = existing;
-          } else user = store.createUser(identity.email, null, identity.sub);
+          } else
+            user = store.createUser({
+              email: identity.email,
+              password: null,
+              googleSub: identity.sub,
+              verified: true,
+            });
         }
-        startSession(request, response, user.id);
+        startSession(request, response, user.id, body.remember === true);
         return json(response, 200, account(user.id));
       }
       case '/api/auth/logout': {
@@ -307,12 +578,16 @@ export function startServer(options: ServerOptions) {
         if (name.length < 3)
           return json(response, 400, { error: 'Names need at least 3 letters or digits.' });
         if (!appearance) return json(response, 400, { error: 'Pick an appearance.' });
-        if (store.nameTaken(name, user.id))
+        if (store.usernameTaken(name, user.id))
           return json(response, 409, { error: `${name} is taken. Try another name.` });
         if (hub.isOnline(user.id))
           return json(response, 409, { error: 'You are already in the world on another tab.' });
-        if (store.profile(user.id)) store.updateIdentity(user.id, name, appearance);
-        else store.createProfile(user.id, name, appearance);
+        try {
+          if (store.profile(user.id)) store.updateIdentity(user.id, name, appearance);
+          else store.createProfile(user.id, name, appearance);
+        } catch {
+          return json(response, 409, { error: `${name} is taken. Try another name.` });
+        }
         return json(response, 200, account(user.id));
       }
     }
@@ -368,7 +643,7 @@ export function startServer(options: ServerOptions) {
     const url = new URL(request.url ?? '/', 'http://localhost');
     if (url.pathname === '/health') return json(response, 200, { ok: true, online: hub.count });
     if (url.pathname.startsWith('/api/'))
-      return void api(request, response, url.pathname).catch((error: unknown) => {
+      return void api(request, response, url).catch((error: unknown) => {
         console.error(error);
         if (!response.headersSent) json(response, 500, { error: 'Server error.' });
       });
@@ -447,12 +722,19 @@ if (import.meta.main) {
     registrations: positive(process.env.REGISTRATIONS_PER_HOUR),
     logins: positive(process.env.LOGINS_PER_15_MIN),
     staticDir: existsSync('dist/index.html') ? 'dist' : null,
+    mailer: mailerFromEnv(process.env),
+    emailDomains: [...parseDomains(process.env.EMAIL_DOMAINS)],
   };
   const { close } = startServer(options);
   console.log(
     `SOLSTICE server on http://${options.host}:${options.port}` +
       (options.staticDir ? ' (serving dist/)' : ' (API only; run `npm run dev` for the game)') +
-      (options.googleClientId ? '' : '\nGoogle sign-in is off: set GOOGLE_CLIENT_ID to enable it.'),
+      (options.googleClientId
+        ? ''
+        : '\nGoogle sign-in is off: set GOOGLE_CLIENT_ID to enable it.') +
+      (options.mailer?.kind === 'smtp'
+        ? `\nSign-in codes are emailed through ${process.env.SMTP_HOST}.`
+        : '\nSMTP is not set up: sign-in codes are printed here instead of emailed (see SMTP_HOST in .env.example).'),
   );
   const shutdown = () => void close().then(() => process.exit(0));
   process.on('SIGINT', shutdown);

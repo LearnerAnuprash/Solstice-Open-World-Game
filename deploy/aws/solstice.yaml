@@ -33,9 +33,29 @@ Parameters:
       immutable owner and repository IDs, so a renamed or recreated repository cannot
       deploy. Its "production" environment deploys releases (.github/workflows/deploy.yml).
       Empty turns deploys from GitHub off.
+  DomainName:
+    Type: String
+    Default: ''
+    Description: >-
+      The game's own domain, e.g. solstice.social, served at the apex with www redirecting
+      to it. Its DNS must be a Route 53 hosted zone in this account (HostedZoneId), kept
+      outside this stack so that the nameservers never change. Also sends the sign-in code
+      emails from noreply@ this domain through Amazon SES. Empty: CloudFront address only.
+      Set by npm run deploy:infra -- --domain NAME.
+  HostedZoneId:
+    Type: String
+    Default: ''
+    Description: The Route 53 hosted zone of DomainName.
+  CertificateArn:
+    Type: String
+    Default: ''
+    Description: >-
+      An issued ACM certificate in us-east-1 (CloudFront only uses that region) covering
+      DomainName and www.DomainName.
 
 Conditions:
   DeployFromGitHub: !Not [!Equals [!Ref GitHubSubjectPrefix, '']]
+  HasDomain: !Not [!Equals [!Ref DomainName, '']]
 
 Resources:
   ReleaseBucket:
@@ -210,6 +230,16 @@ Resources:
         HttpVersion: http2and3
         IPV6Enabled: true
         PriceClass: PriceClass_All
+        Aliases: !If
+          - HasDomain
+          - [!Ref DomainName, !Sub 'www.${DomainName}']
+          - !Ref AWS::NoValue
+        ViewerCertificate: !If
+          - HasDomain
+          - AcmCertificateArn: !Ref CertificateArn
+            SslSupportMethod: sni-only
+            MinimumProtocolVersion: TLSv1.2_2021
+          - CloudFrontDefaultCertificate: true
         Origins:
           - Id: game
             # The public DNS name of the Elastic IP, e.g. ec2-13-232-1-2.ap-south-1.compute.amazonaws.com
@@ -229,6 +259,12 @@ Resources:
           CachedMethods: [GET, HEAD]
           Compress: true
           CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6 # Managed-CachingOptimized
+          # Pages load through here, so www is redirected before anything else happens.
+          FunctionAssociations: !If
+            - HasDomain
+            - - EventType: viewer-request
+                FunctionARN: !GetAtt WwwRedirect.FunctionMetadata.FunctionARN
+            - !Ref AWS::NoValue
         # Accounts and the live world: never cached, all headers and cookies forwarded.
         CacheBehaviors:
           - PathPattern: /api/*
@@ -252,6 +288,114 @@ Resources:
             CachedMethods: [GET, HEAD]
             CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
             OriginRequestPolicyId: 216adef6-5c7f-47e4-b989-5492eafa07d3
+      Tags: [{ Key: Project, Value: solstice }]
+
+  # www.DOMAIN answers with a permanent redirect to the apex, so sign-ins, cookies and the
+  # Google origin all live on one address. Within CloudFront's always-free 2M runs a month.
+  WwwRedirect:
+    Type: AWS::CloudFront::Function
+    Condition: HasDomain
+    Properties:
+      Name: !Sub ${AWS::StackName}-www-redirect
+      AutoPublish: true
+      FunctionConfig:
+        Comment: !Sub Redirects www.${DomainName} to ${DomainName}
+        Runtime: cloudfront-js-2.0
+      FunctionCode: !Sub |
+        function handler(event) {
+          var request = event.request;
+          if (!request.headers.host || request.headers.host.value !== 'www.${DomainName}') return request;
+          return {
+            statusCode: 301,
+            statusDescription: 'Moved Permanently',
+            headers: { location: { value: 'https://${DomainName}' + request.uri } },
+          };
+        }
+
+  # The apex and www point at CloudFront (alias records: free, and allowed at the apex).
+  # Z2FDTNDATAQYW2 is the fixed hosted zone that every CloudFront distribution lives in.
+  SiteRecords:
+    Type: AWS::Route53::RecordSetGroup
+    Condition: HasDomain
+    Properties:
+      HostedZoneId: !Ref HostedZoneId
+      RecordSets:
+        - Name: !Ref DomainName
+          Type: A
+          AliasTarget: { DNSName: !GetAtt Distribution.DomainName, HostedZoneId: Z2FDTNDATAQYW2 }
+        - Name: !Ref DomainName
+          Type: AAAA
+          AliasTarget: { DNSName: !GetAtt Distribution.DomainName, HostedZoneId: Z2FDTNDATAQYW2 }
+        - Name: !Sub www.${DomainName}
+          Type: A
+          AliasTarget: { DNSName: !GetAtt Distribution.DomainName, HostedZoneId: Z2FDTNDATAQYW2 }
+        - Name: !Sub www.${DomainName}
+          Type: AAAA
+          AliasTarget: { DNSName: !GetAtt Distribution.DomainName, HostedZoneId: Z2FDTNDATAQYW2 }
+
+  # --- Sign-in code emails from noreply@DOMAIN through Amazon SES -------------------------
+  # DKIM signs every message as the domain; the custom MAIL FROM (mail.DOMAIN) makes SPF
+  # line up with it too, and DMARC tells inboxes to distrust anything else claiming to be us.
+  MailIdentity:
+    Type: AWS::SES::EmailIdentity
+    Condition: HasDomain
+    Properties:
+      EmailIdentity: !Ref DomainName
+      DkimSigningAttributes: { NextSigningKeyLength: RSA_2048_BIT }
+      MailFromAttributes:
+        MailFromDomain: !Sub mail.${DomainName}
+        BehaviorOnMxFailure: USE_DEFAULT_VALUE
+
+  MailRecords:
+    Type: AWS::Route53::RecordSetGroup
+    Condition: HasDomain
+    Properties:
+      HostedZoneId: !Ref HostedZoneId
+      RecordSets:
+        - Name: !GetAtt MailIdentity.DkimDNSTokenName1
+          Type: CNAME
+          TTL: '1800'
+          ResourceRecords: [!GetAtt MailIdentity.DkimDNSTokenValue1]
+        - Name: !GetAtt MailIdentity.DkimDNSTokenName2
+          Type: CNAME
+          TTL: '1800'
+          ResourceRecords: [!GetAtt MailIdentity.DkimDNSTokenValue2]
+        - Name: !GetAtt MailIdentity.DkimDNSTokenName3
+          Type: CNAME
+          TTL: '1800'
+          ResourceRecords: [!GetAtt MailIdentity.DkimDNSTokenValue3]
+        - Name: !Sub mail.${DomainName}
+          Type: MX
+          TTL: '1800'
+          ResourceRecords: [!Sub '10 feedback-smtp.${AWS::Region}.amazonses.com']
+        - Name: !Sub mail.${DomainName}
+          Type: TXT
+          TTL: '1800'
+          ResourceRecords: ['"v=spf1 include:amazonses.com ~all"']
+        - Name: !Sub _dmarc.${DomainName}
+          Type: TXT
+          TTL: '1800'
+          ResourceRecords: ['"v=DMARC1; p=quarantine; adkim=r; aspf=r"']
+
+  # The game server sends over SES SMTP with this user's key, which can only send as
+  # noreply@DOMAIN. npm run deploy:mail -- --ses makes the key, turns it into the SMTP
+  # password on this machine and puts it straight on the server; old keys are then deleted.
+  # (Recipients count as identities while SES is in its sandbox, hence identity/*.)
+  SmtpUser:
+    Type: AWS::IAM::User
+    Condition: HasDomain
+    Properties:
+      Policies:
+        - PolicyName: send-as-noreply
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [ses:SendRawEmail, ses:SendEmail]
+                Resource: !Sub arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/*
+                Condition:
+                  StringEquals:
+                    ses:FromAddress: !Sub noreply@${DomainName}
       Tags: [{ Key: Project, Value: solstice }]
 
   # Lets GitHub Actions sign in without stored keys. IAM allows one per URL per account.
@@ -308,6 +452,12 @@ Resources:
 Outputs:
   Url:
     Description: The game
+    Value: !If
+      - HasDomain
+      - !Sub https://${DomainName}
+      - !Sub https://${Distribution.DomainName}
+  CloudFrontUrl:
+    Description: The distribution's own address, which keeps working alongside the domain
     Value: !Sub https://${Distribution.DomainName}
   DistributionId:
     Value: !Ref Distribution
@@ -319,6 +469,12 @@ Outputs:
     Value: !Ref DataVolume
   ReleaseBucket:
     Value: !Ref ReleaseBucket
+  MailFrom:
+    Condition: HasDomain
+    Value: !Sub noreply@${DomainName}
+  SmtpUser:
+    Condition: HasDomain
+    Value: !Ref SmtpUser
   DeployRoleArn:
     Condition: DeployFromGitHub
     Description: The AWS_DEPLOY_ROLE_ARN variable of the GitHub "production" environment

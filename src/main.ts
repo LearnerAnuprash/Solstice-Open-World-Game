@@ -1,3 +1,4 @@
+import '@fontsource-variable/jost/wght.css';
 import './style.css';
 import { ReferenceAssetError } from './assets/ReferenceAssets.js';
 import { Game } from './game/Game.js';
