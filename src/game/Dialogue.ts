@@ -142,6 +142,11 @@ export const LINES = {
     "Evening. Body armor's behind the counter if you need it.",
     "Hey. Everything's on the shelves, first aid's up front.",
   ],
+  gunsmith: [
+    'Cash only. Ammo is by the box.',
+    'Looking for protection? Step up to the counter.',
+    "Everything on the wall is for sale. Don't touch what you can't afford.",
+  ],
   police: [
     'Police! Freeze!',
     'Get down on the ground, now!',

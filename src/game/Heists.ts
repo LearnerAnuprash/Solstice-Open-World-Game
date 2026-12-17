@@ -6,6 +6,7 @@ import type { Character } from '../entities/Character.js';
 import type { Wanted } from './Police.js';
 import type { AudioEngine } from './AudioEngine.js';
 import { LINES, pick } from './Dialogue.js';
+import { ECONOMY } from '../../shared/protocol.js';
 
 export interface Prompt {
   text: string;
@@ -21,7 +22,8 @@ export interface HeistContext {
   elapsed: number;
   cash: number;
   say: (agent: Agent, text: string, urgent?: boolean) => void;
-  earn: (amount: number, reason: string) => void;
+  /** Stolen cash: kept back until the police are lost, and gone if the thief goes down. */
+  stash: (amount: number, reason: string) => void;
   spend: (amount: number) => boolean;
   notify: (text: string) => void;
 }
@@ -31,6 +33,11 @@ interface StoreState {
   clerk: Agent | null;
   progress: number;
   robbedAt: number;
+  announced: boolean;
+}
+interface GunShopState {
+  venue: Venue;
+  clerk: Agent | null;
   announced: boolean;
 }
 interface BankState {
@@ -48,12 +55,14 @@ interface BankState {
 
 const STORE_COOLDOWN = 240;
 const BANK_RESET = 600;
-export const STACK_VALUE = 2500;
 export const SUPPLIES_PRICE = 200;
+/** How close to a gun shop counter the shop can be browsed (m). */
+export const COUNTER_REACH = 2.2;
 
 /** Store holdups, the bank vault, store purchases and the safehouse bed. */
 export class Heists {
   readonly stores: StoreState[] = [];
+  readonly gunShops: GunShopState[] = [];
   bank: BankState | null = null;
   safehouse: Venue | null = null;
   /** Incremented when a vault cash stack is collected, for missions. */
@@ -76,6 +85,8 @@ export class Heists {
           robbedAt: -Infinity,
           announced: false,
         });
+      else if (venue.kind === 'gunshop')
+        this.gunShops.push({ venue, clerk: null, announced: false });
       else if (venue.kind === 'safehouse') this.safehouse = venue;
       else if (venue.kind === 'bank') this.bank = this.prepareBank(venue);
     }
@@ -159,9 +170,14 @@ export class Heists {
           z: spot.z,
           angle: spot.angle,
           tag: venue.id,
-          name: spot.role.toUpperCase(),
+          name: venue.kind === 'gunshop' ? 'GUNSMITH' : spot.role.toUpperCase(),
+          ...(spot.armed ? { armed: true } : {}),
         }),
       );
+      if (venue.kind === 'gunshop') {
+        const shop = this.gunShops.find((s) => s.venue === venue)!;
+        shop.clerk = people[0] ?? null;
+      }
       if (venue.kind === 'store') {
         const store = this.stores.find((s) => s.venue === venue)!;
         store.clerk = people[0] ?? null;
@@ -215,6 +231,7 @@ export class Heists {
       if (result) prompt = result;
     }
     if (this.bank) prompt = this.updateBank(this.bank, dt, context, player) ?? prompt;
+    for (const shop of this.gunShops) prompt = this.updateGunShop(shop, context, player) ?? prompt;
     if (this.safehouse && !context.inVehicle) {
       const bed = this.safehouse.counter;
       if (Math.hypot(player.x - bed.x, player.z - bed.z) < 2.2 && Math.abs(player.y - bed.y) < 1.5)
@@ -258,11 +275,11 @@ export class Heists {
       clerk.mode = 'cower';
       store.progress = Math.min(1, store.progress + dt / 4.5);
       if (store.progress >= 1) {
-        const take = 350 + Math.floor(Math.random() * 11) * 50;
+        const take = 150 + Math.floor(Math.random() * 6) * 50;
         store.robbedAt = context.elapsed;
         store.progress = 0;
-        context.earn(take, `${store.venue.name} register`);
         this.wanted.report(2);
+        context.stash(take, `${store.venue.name} register`);
         return null;
       }
       return { text: 'Keep your aim on the clerk', progress: store.progress };
@@ -299,7 +316,7 @@ export class Heists {
           stack.taken = true;
           stack.mesh.visible = false;
           this.stacksTaken++;
-          context.earn(STACK_VALUE, 'Vault cash');
+          context.stash(this.stackValue, 'Vault cash');
           this.audio.cash();
         }
       }
@@ -368,8 +385,54 @@ export class Heists {
       bank.stacks.some((stack) => !stack.taken) &&
       Math.hypot(player.x - bank.venue.x, player.z - (vault.hinge.z - 5)) < 7
     )
-      return { text: `Walk over the cash · $${STACK_VALUE.toLocaleString()} a stack` };
+      return { text: `Walk over the cash · $${this.stackValue.toLocaleString()} a stack` };
     return null;
+  }
+  /** Every stack together is one bank job's take. */
+  get stackValue() {
+    return Math.floor(ECONOMY.bankTake / Math.max(1, this.bank?.stacks.length ?? 1));
+  }
+  /** The gunsmith greets customers, and fights back if a gun is pointed at them. */
+  private updateGunShop(
+    shop: GunShopState,
+    context: HeistContext,
+    player: THREE.Vector3,
+  ): Prompt | null {
+    const clerk = shop.clerk;
+    if (!clerk || clerk.mode === 'dead' || context.inVehicle) return null;
+    const counter = shop.venue.counter;
+    const near =
+      Math.hypot(player.x - counter.x, player.z - counter.z) < 9 &&
+      Math.abs(player.y - counter.y) < 2.5;
+    if (!near) {
+      shop.announced = false;
+      return null;
+    }
+    if (!shop.announced && clerk.mode === 'idle') {
+      shop.announced = true;
+      context.say(clerk, pick(LINES.gunsmith));
+    }
+    if (clerk.mode === 'idle' && this.aimingAt(context, clerk)) {
+      this.agents.provoke(clerk);
+      this.wanted.report(1);
+      return null;
+    }
+    return this.atCounter(shop, player)
+      ? { text: `${shop.venue.name} · weapons and ammunition`, key: 'E' }
+      : null;
+  }
+  private atCounter(shop: GunShopState, player: THREE.Vector3) {
+    const counter = shop.venue.counter;
+    return (
+      !!shop.clerk &&
+      shop.clerk.mode === 'idle' &&
+      Math.hypot(player.x - counter.x, player.z - counter.z) < COUNTER_REACH &&
+      Math.abs(player.y - counter.y) < 1.5
+    );
+  }
+  /** The gun shop whose counter the player stands at, ready to serve. */
+  shopAt(player: THREE.Vector3) {
+    return this.gunShops.find((shop) => this.atCounter(shop, player)) ?? null;
   }
   resetBank(bank = this.bank) {
     if (!bank) return;
@@ -387,10 +450,20 @@ export class Heists {
     }
     this.staff(bank.venue);
   }
-  /** Handle E: buy supplies at a store counter, or sleep at the safehouse. */
-  interact(context: HeistContext, sleep: () => void, supply: () => void) {
+  /** Handle E: browse a gun shop, buy supplies at a store counter, or sleep at the safehouse. */
+  interact(
+    context: HeistContext,
+    sleep: () => void,
+    supply: () => void,
+    browse: (shop: Venue, clerk: Agent) => void,
+  ) {
     if (context.inVehicle) return false;
     const player = context.character.position;
+    const shop = this.shopAt(player);
+    if (shop) {
+      browse(shop.venue, shop.clerk!);
+      return true;
+    }
     for (const store of this.stores) {
       const counter = store.venue.counter;
       if (

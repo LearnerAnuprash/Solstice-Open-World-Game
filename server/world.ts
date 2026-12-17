@@ -20,8 +20,11 @@ import {
 } from '../shared/homes.ts';
 import { NPC_RANGE, TRAFFIC_CARS } from '../shared/npcs.ts';
 import {
+  ECONOMY,
   LIMITS,
   PROTOCOL_VERSION,
+  WEAPON_PRICES,
+  parseLoadout,
   TIMES_OF_DAY,
   parseClientMessage,
   passengerSeats,
@@ -69,6 +72,13 @@ export class Player {
   /** Server-granted money and xp since the last save, so saves can be checked. */
   granted = { cash: 0, xp: 0 };
   paid = 0;
+  /** A crew reward waiting until this player has lost the police; lost if they go down. */
+  held: { cash: number; xp: number; reason: string } | null = null;
+  /**
+   * Money the client may have earned on its own (heists, solo missions) that a save can
+   * still add: a bank job's worth, refilling slowly. Each save uses up what it gained.
+   */
+  allowance = EARN_BURST;
   lastSaveCheck = Date.now();
   messages = 0;
   messageWindow = Date.now();
@@ -130,6 +140,10 @@ export class Player {
     };
   }
 }
+
+/** What saves may add beyond server-paid rewards: one bank job at once, then slowly more. */
+const EARN_BURST = ECONOMY.bankTake + 500;
+const EARN_PER_MINUTE = 300;
 
 /** A shared car and when it last changed hands, for evicting old ones. */
 interface Car extends CarInfo {
@@ -311,6 +325,7 @@ export class World {
       case 'state': {
         const { type: _type, ...state } = m;
         player.state = state;
+        this.settleHeld(player);
         // Up and about again: dead, driving, riding or walked away from the bed.
         const bed = player.bed;
         if (
@@ -504,22 +519,34 @@ export class World {
         type: 'save-denied',
         reason: 'You can only save inside your own house.',
       });
-    // Money and xp the client could have earned on its own since the last save: generous
-    // for heists and missions, but it stops a tampered client from inventing millions.
+    // Money and xp the client could have earned on its own since the last save: one bank
+    // job and steady work, but a tampered client cannot invent a fortune.
     const now = Date.now();
     const minutes = (now - player.lastSaveCheck) / 60_000;
-    const cashCap =
-      player.progress.cash + player.granted.cash - player.paid + 1500 + minutes * 6000;
+    const base = player.progress.cash + player.granted.cash - player.paid;
+    const allowance = Math.min(EARN_BURST, player.allowance + minutes * EARN_PER_MINUTE);
     const xpCap = player.progress.xp + player.granted.xp + 100 + minutes * 400;
+    // Weapons bought since the last save were paid for out of that money.
+    const before = new Set(player.progress.weapons ?? []);
+    let weapons = claimed.weapons;
+    let bought = weapons
+      .filter((slot) => !before.has(slot))
+      .reduce((sum, slot) => sum + WEAPON_PRICES[slot], 0);
+    if (bought > base + allowance) {
+      weapons = weapons.filter((slot) => before.has(slot));
+      bought = 0;
+    }
+    const cash = Math.min(claimed.cash, Math.max(0, Math.floor(base + allowance - bought)));
     const progress: Progress = {
       ...claimed,
+      ...parseLoadout(weapons, claimed.ammo),
       // Co-op and race counts are the server's own; the client cannot raise them.
       stats: {
         ...claimed.stats,
         coop: player.progress.stats.coop,
         races: player.progress.stats.races,
       },
-      cash: Math.min(claimed.cash, Math.max(0, Math.floor(cashCap))),
+      cash,
       xp: Math.min(claimed.xp, Math.floor(xpCap)),
     };
     player.savedAt = this.store.saveProgress(player.userId, progress, appearance);
@@ -527,9 +554,39 @@ export class World {
     player.appearance = appearance;
     player.granted = { cash: 0, xp: 0 };
     player.paid = 0;
+    player.allowance = Math.max(0, allowance - Math.max(0, cash + bought - base));
     player.lastSaveCheck = now;
     player.send({ type: 'saved', at: player.savedAt });
     this.broadcast({ type: 'player', player: player.info() }, player);
+  }
+  /**
+   * Pay a crew reward: at once if nobody is after this player, or kept back until they
+   * lose the police. Going down before then loses it.
+   */
+  private reward(player: Player, cash: number, xp: number, reason: string) {
+    if (player.state.dead) return;
+    if (!player.state.wanted) {
+      player.granted.cash += cash;
+      player.granted.xp += xp;
+      player.send({ type: 'reward', cash, xp, reason });
+      return;
+    }
+    const held = player.held ?? { cash: 0, xp: 0, reason };
+    player.held = { cash: held.cash + cash, xp: held.xp + xp, reason };
+    player.send({ type: 'held', cash: player.held.cash, reason });
+  }
+  /** A held reward is paid once the police give up, and lost if the player goes down. */
+  private settleHeld(player: Player) {
+    const held = player.held;
+    if (!held || (player.state.wanted && !player.state.dead)) return;
+    player.held = null;
+    player.send({ type: 'held', cash: 0, reason: held.reason });
+    if (!player.state.dead) return this.reward(player, held.cash, held.xp, held.reason);
+    const amount = held.cash.toLocaleString('en-US');
+    player.send({
+      type: 'notice',
+      text: `You went down with the police on you. The $${amount} from ${held.reason} is gone.`,
+    });
   }
   /** Nobody stands inside a house that is not theirs. */
   private guardHomes(player: Player) {
@@ -978,10 +1035,8 @@ export class World {
             detail: result.detail,
           });
           if (pay) {
-            member.granted.cash += pay.cash;
-            member.granted.xp += pay.xp;
             member.progress.stats.coop++;
-            member.send({ type: 'reward', cash: pay.cash, xp: pay.xp, reason: mission.job.title });
+            this.reward(member, pay.cash, pay.xp, mission.job.title);
           }
         }
         if (result.passed)

@@ -109,8 +109,10 @@ export const api = {
   google: (credential: string, remember: boolean) =>
     request<Account>('/api/auth/google', { credential, remember }),
   logout: () => request<{ ok: boolean }>('/api/auth/logout', {}),
-  profile: (name: string, appearance: Appearance) =>
-    request<Account>('/api/profile', { name, appearance }),
+  /** The look this account enters the world with; its name is always the username. */
+  profile: (appearance: Appearance) => request<Account>('/api/profile', { appearance }),
+  /** A username for an account made with Google, chosen once. */
+  chooseUsername: (username: string) => request<Account>('/api/account/username', { username }),
   leaderboard: () =>
     request<{ players: { name: string; xp: number; cash: number; coop: number }[] }>(
       '/api/leaderboard',

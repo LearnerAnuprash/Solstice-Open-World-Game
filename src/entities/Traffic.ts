@@ -1,3 +1,4 @@
+import { blank, separation } from '../core/Footprint.js';
 import * as THREE from 'three';
 import type { City } from '../world/City.js';
 import { TRAFFIC_KINDS, type VehicleKind } from './VehicleTypes.js';
@@ -27,6 +28,8 @@ interface Sighting {
  * player sees the same cars in the same places, and this only draws what it reports.
  */
 export class Traffic {
+  private readonly shapeA = blank();
+  private readonly shapeB = blank();
   readonly drivers: Driver[] = [];
   readonly vehicles: Vehicle[] = [];
   private readonly sightings = new Map<Vehicle, Sighting>();
@@ -231,22 +234,27 @@ export class Traffic {
       const move = Math.min(dist, car.speed * dt);
       car.position.x += dirX * move;
       car.position.z += dirZ * move;
-      if (city?.resolve(car.position, car.radius, car.speed, car.angle)) car.speed *= 0.3;
+      if (city) {
+        const shape = car.footprint(this.shapeA);
+        if (city.resolveFootprint(shape, car.speed, car.angle)) car.speed *= 0.3;
+        car.position.x = shape.x;
+        car.position.z = shape.z;
+      }
       car.alignToGround();
       car.animate(dt);
     }
   }
+  /** The player's car against traffic, body against body. */
   resolvePlayer(vehicle: Vehicle): boolean {
     let hit = false;
     for (const other of this.vehicles) {
       if (other === vehicle || !other.mesh.parent) continue;
-      const dist = distance2D(vehicle.position, other.position);
-      const separation = vehicle.radius + other.radius + 0.4;
-      if (dist > separation) continue;
-      const dx = dist > 0.001 ? (vehicle.position.x - other.position.x) / dist : 1,
-        dz = dist > 0.001 ? (vehicle.position.z - other.position.z) / dist : 0;
-      vehicle.position.x += dx * (separation - dist);
-      vehicle.position.z += dz * (separation - dist);
+      if (distance2D(vehicle.position, other.position) > vehicle.length + other.length) continue;
+      if (Math.abs(vehicle.position.y - other.position.y) > 2) continue;
+      const push = separation(vehicle.footprint(this.shapeA), other.footprint(this.shapeB));
+      if (!push) continue;
+      vehicle.position.x += push.x;
+      vehicle.position.z += push.z;
       vehicle.speed *= -0.25;
       vehicle.velocity.multiplyScalar(-0.2);
       other.speed *= 0.3;

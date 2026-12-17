@@ -25,7 +25,7 @@ import { allowedProvider, emailKey, maskEmail, parseDomains } from '../shared/em
 import { LogMailer, codeEmail, mailerFromEnv, type CodePurpose, type Mailer } from './mail.ts';
 import { accept, reject } from './websocket.ts';
 import { Hub, type IceProvider, type IceServer } from './world.ts';
-import { cleanName, parseAppearance } from '../shared/protocol.ts';
+import { parseAppearance } from '../shared/protocol.ts';
 
 export interface ServerOptions {
   port: number;
@@ -570,23 +570,38 @@ export function startServer(options: ServerOptions) {
         );
         return json(response, 200, { ok: true });
       }
-      case '/api/profile': {
+      case '/api/account/username': {
+        // Accounts made with Google start without a username; they choose one, once.
         const user = sessionUser(request);
         if (!user) return json(response, 401, { error: 'Sign in first.' });
-        const name = cleanName(body.name);
+        if (user.username)
+          return json(response, 409, { error: 'Your username is already set.', field: 'username' });
+        const name = typeof body.username === 'string' ? body.username.trim() : '';
+        const problem = usernameProblem(name);
+        if (problem) return json(response, 400, { error: problem, field: 'username' });
+        if (store.usernameTaken(name))
+          return json(response, 409, { error: 'That username is taken.', field: 'username' });
+        try {
+          store.setUsername(user.id, name);
+        } catch {
+          return json(response, 409, { error: 'That username is taken.', field: 'username' });
+        }
+        return json(response, 200, account(user.id));
+      }
+      case '/api/profile': {
+        // The player's name in the world is their username; only the look is chosen here.
+        const user = sessionUser(request);
+        if (!user) return json(response, 401, { error: 'Sign in first.' });
+        if (!user.username) return json(response, 409, { error: 'Choose a username first.' });
         const appearance = parseAppearance(body.appearance);
-        if (name.length < 3)
-          return json(response, 400, { error: 'Names need at least 3 letters or digits.' });
         if (!appearance) return json(response, 400, { error: 'Pick an appearance.' });
-        if (store.usernameTaken(name, user.id))
-          return json(response, 409, { error: `${name} is taken. Try another name.` });
         if (hub.isOnline(user.id))
           return json(response, 409, { error: 'You are already in the world on another tab.' });
         try {
-          if (store.profile(user.id)) store.updateIdentity(user.id, name, appearance);
-          else store.createProfile(user.id, name, appearance);
+          if (store.profile(user.id)) store.setAppearance(user.id, appearance);
+          else store.createProfile(user.id, user.username, appearance);
         } catch {
-          return json(response, 409, { error: `${name} is taken. Try another name.` });
+          return json(response, 409, { error: 'Your profile could not be created. Try again.' });
         }
         return json(response, 200, account(user.id));
       }
