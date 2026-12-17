@@ -5,7 +5,7 @@ import { seatOccupant } from '../entities/Seats.js';
 import { isVehicleKind } from '../entities/VehicleTypes.js';
 import { EMOTES, isEmote } from '../entities/Emotes.js';
 import { weaponModel, releaseWeapon } from '../entities/WeaponModel.js';
-import { WEAPONS } from '../game/Weapons.js';
+import { FISTS, WEAPONS } from '../game/Weapons.js';
 import { normalizeAppearance, type Appearance } from '../core/Appearance.js';
 import { angleDelta, clamp, damp } from '../core/math.js';
 import type { ReferenceAssets } from '../assets/ReferenceAssets.js';
@@ -36,7 +36,16 @@ interface Sample extends PlayerState {
   at: number;
 }
 
-/** Another player, drawn from interpolated snapshots ~120 ms in the past. */
+/** Seconds on this computer's clock, which keeps running while the game is paused. */
+const wallClock = () => performance.now() / 1000;
+/** The longest a player is carried on past their last snapshot, while the next is late. */
+const EXTRAPOLATE = 0.25;
+
+/**
+ * Another player, drawn a little in the past from their snapshots. Snapshots carry the
+ * sender's clock, so they are replayed at the pace they were taken, however unevenly the
+ * network delivers them; the delay grows with how uneven that is.
+ */
 class RemotePlayer {
   info: PlayerInfo;
   avatar: Avatar | null = null;
@@ -44,6 +53,15 @@ class RemotePlayer {
   weaponSlot = -1;
   readonly samples: Sample[] = [];
   readonly position = new THREE.Vector3();
+  /** Sender clock to this clock: the quickest delivery seen, drifting slowly. */
+  offset: number | null = null;
+  /** How much later than the quickest delivery snapshots arrive, on average (s). */
+  jitter = 0;
+  /** How far in the past they are drawn (s). */
+  delay = 0.12;
+  readonly velocity = new THREE.Vector3();
+  private placed = false;
+  private readonly target = new THREE.Vector3();
   angle = 0;
   speed = 0;
   /** How fast they are turning, for steering the front wheels of their car. */
@@ -59,6 +77,48 @@ class RemotePlayer {
   police: RemotePolice | null = null;
   readonly tag: THREE.Sprite;
   private tagText = '';
+  /** When a snapshot taken at the sender's `t` belongs on this clock. */
+  arrival(t: number | undefined) {
+    const now = wallClock();
+    if (t === undefined) return now;
+    const observed = now - t;
+    // A reload or a long stall restarts the estimate.
+    if (this.offset === null || Math.abs(observed - this.offset) > 5) this.offset = observed;
+    else if (observed < this.offset) this.offset = observed;
+    else this.offset += (observed - this.offset) * 0.01;
+    this.jitter += (observed - this.offset - this.jitter) * 0.1;
+    return t + this.offset;
+  }
+  /** Where they are now: between snapshots, or a little past the newest while it is late. */
+  follow(dt: number) {
+    const wanted = clamp(1 / 12 + 0.04 + this.jitter * 2, 0.1, 0.35);
+    this.delay += (wanted - this.delay) * Math.min(1, dt * 0.5);
+    const renderAt = wallClock() - this.delay;
+    const samples = this.samples;
+    while (samples.length > 2 && samples[1].at <= renderAt) samples.shift();
+    const a = samples[0],
+      b = samples[1] ?? a;
+    const span = b.at - a.at;
+    const jump = Math.hypot(b.x - a.x, b.z - a.z) > 40;
+    const t = span > 0 && !jump ? clamp((renderAt - a.at) / span, 0, 1 + EXTRAPOLATE / span) : 1;
+    this.target.set(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t);
+    if (span > 0 && !jump) this.velocity.set(b.x - a.x, b.y - a.y, b.z - a.z).divideScalar(span);
+    else this.velocity.set(0, 0, 0);
+    if (this.velocity.lengthSq() > 120 * 120) this.velocity.setLength(120);
+    // Carried along at their speed, with what is left of the error eased out.
+    if (!this.placed || this.position.distanceTo(this.target) > 8) {
+      this.position.copy(this.target);
+      this.placed = true;
+    } else {
+      this.position.addScaledVector(this.velocity, dt);
+      this.position.lerp(this.target, 1 - Math.exp(-dt * 18));
+    }
+    const turn = angleDelta(a.angle, b.angle);
+    this.turn = span > 0 ? damp(this.turn, turn / span, 10, dt) : 0;
+    const angle = a.angle + turn * Math.min(t, 1.5);
+    this.angle += angleDelta(this.angle, angle) * (jump ? 1 : 1 - Math.exp(-dt * 25));
+    return b;
+  }
   constructor(info: PlayerInfo) {
     this.info = info;
     const canvas = document.createElement('canvas');
@@ -162,6 +222,8 @@ export class Multiplayer {
   onCoop: ((coop: CoopState | null) => void) | null = null;
   onCoopResult: ((title: string, passed: boolean, detail: string) => void) | null = null;
   onReward: ((cash: number, xp: number, reason: string) => void) | null = null;
+  /** A crew reward kept back until the police are lost (0 once it is paid or lost). */
+  onHeld: ((cash: number, reason: string) => void) | null = null;
   onSaved: ((at: number) => void) | null = null;
   onSaveDenied: ((reason: string) => void) | null = null;
   onEvict: ((x: number, z: number) => void) | null = null;
@@ -354,13 +416,16 @@ export class Multiplayer {
           this.scene.add(remote.tag);
         }
         const { type: _type, id: _id, ...state } = message;
-        const sample: Sample = { ...state, at: this.now };
+        const sample: Sample = { ...state, at: remote.arrival(state.t) };
         if (sample.vehicle && !isVehicleKind(sample.vehicle.kind)) delete sample.vehicle;
         if (sample.vehicle) this.ensureCar(sample.vehicle, message.id, state);
         if (state.cops) {
           remote.police ??= new RemotePolice(this.scene, this.assets);
           remote.police.apply(state.cops);
         }
+        // Late snapshots that arrive after newer ones are not replayed.
+        const newest = remote.samples[remote.samples.length - 1];
+        if (newest && sample.at <= newest.at) return;
         remote.samples.push(sample);
         if (remote.samples.length > 20) remote.samples.shift();
         return;
@@ -439,6 +504,9 @@ export class Multiplayer {
         return;
       case 'coop-result':
         this.onCoopResult?.(message.title, message.passed, message.detail);
+        return;
+      case 'held':
+        this.onHeld?.(message.cash, message.reason);
         return;
       case 'reward':
         this.onReward?.(message.cash, message.xp, message.reason);
@@ -664,7 +732,7 @@ export class Multiplayer {
       const snapshot = this.local.snapshot();
       // The police ride along a few times a second; positions go every time.
       if (snapshot.cops && this.sends++ % 3) delete snapshot.cops;
-      this.send({ type: 'state', ...snapshot });
+      this.send({ type: 'state', ...snapshot, t: wallClock() });
     }
     for (const remote of this.remotes.values()) this.animate(remote, dt);
     this.animateCars(dt);
@@ -672,17 +740,8 @@ export class Multiplayer {
       remote.police?.update(dt, (x, z, y) => this.ground(x, z, y));
   }
   private animate(remote: RemotePlayer, dt: number) {
-    const renderAt = this.now - 0.12;
-    const samples = remote.samples;
-    if (!samples.length) return;
-    while (samples.length > 2 && samples[1].at <= renderAt) samples.shift();
-    const a = samples[0],
-      b = samples[1] ?? a;
-    const t = b.at > a.at ? THREE.MathUtils.clamp((renderAt - a.at) / (b.at - a.at), 0, 1) : 1;
-    remote.position.set(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t);
-    const turn = angleDelta(a.angle, b.angle);
-    remote.turn = b.at > a.at ? damp(remote.turn, turn / (b.at - a.at), 10, dt) : 0;
-    remote.angle = a.angle + turn * t;
+    if (!remote.samples.length) return;
+    const b = remote.follow(dt);
     remote.speed = b.speed;
     remote.dead = b.dead;
     remote.wanted = b.wanted;
@@ -718,7 +777,7 @@ export class Multiplayer {
       if (b.weapon !== remote.weaponSlot && this.assets) {
         remote.weaponSlot = b.weapon;
         releaseWeapon(remote.weapon);
-        remote.weapon.add(weaponModel(WEAPONS[b.weapon] ?? WEAPONS[0], this.assets));
+        remote.weapon.add(weaponModel(WEAPONS[b.weapon] ?? WEAPONS[FISTS], this.assets));
         avatar.mountWeapon(remote.weapon, WEAPONS[b.weapon]?.kind === 'sword');
       }
       const armed = !!WEAPONS[b.weapon]?.magazine;

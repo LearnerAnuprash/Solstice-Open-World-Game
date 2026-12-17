@@ -12,11 +12,13 @@ export interface Point3 {
 export interface StaffSpot extends Point3 {
   role: 'clerk' | 'teller' | 'guard' | 'banker';
   angle: number;
+  /** Gunsmiths keep a pistol under the counter. */
+  armed?: boolean;
 }
 /** A walk-in place with gameplay hooks: who works there and where things happen. */
 export interface Venue {
   id: string;
-  kind: 'bank' | 'store' | 'safehouse';
+  kind: 'bank' | 'store' | 'safehouse' | 'gunshop';
   name: string;
   /** Map icon and street door position. */
   x: number;
@@ -564,6 +566,233 @@ export function buildStore(city: City, cx: number, cz: number, name: string, id:
     interior: { ...area, floor, ceiling },
     staff: [{ role: 'clerk', x: cx + 1, y: floor, z: cz + 5.5, angle: 0 }],
     counter: { x: cx + 1, y: floor, z: cz + 2.8 },
+  };
+}
+
+/**
+ * Bay City Arms: a narrow gun shop. Barred windows either side of the door, a glass
+ * counter across the room and the gunsmith in front of a wall of rifles.
+ */
+export function buildGunShop(city: City, cx: number, cz: number, name: string, id: string): Venue {
+  const b = new InteriorBuilder(city),
+    m = city.materials;
+  const floor = 0.12,
+    ceiling = 3.9,
+    top = 4.9;
+  const area = { minX: cx - 6, maxX: cx + 6, minZ: cz - 5.5, maxZ: cz + 5.5 };
+  b.slab(area, floor, m.concreteFloor, null);
+  const door = { from: cx - 1.2, to: cx + 1.2, bottom: floor, top: floor + 2.6 };
+  const windows = [
+    { from: area.minX + 0.9, to: cx - 2.1, bottom: 0.95, top: 2.9 },
+    { from: cx + 2.1, to: area.maxX - 0.9, bottom: 0.95, top: 2.9 },
+  ];
+  b.wallX(area.maxZ, area.minX, area.maxX, 0, top, m.plaster, m.facadeStore, 1, [
+    windows[0],
+    door,
+    windows[1],
+  ]);
+  for (const pane of windows) {
+    const mid = (pane.from + pane.to) / 2,
+      width = pane.to - pane.from;
+    city.batch.add(BOX, m.glass, mid, 1.92, area.maxZ, width, 1.95, 0.06);
+    // Security bars over the glass.
+    for (let x = pane.from + 0.25; x < pane.to; x += 0.35)
+      city.batch.add(BOX, m.dark, x, 1.92, area.maxZ + 0.1, 0.035, 1.95, 0.035);
+    city.colliders.push({
+      minX: pane.from,
+      maxX: pane.to,
+      minZ: area.maxZ - 0.15,
+      maxZ: area.maxZ + 0.15,
+      minY: 0,
+      maxY: 2.9,
+    });
+  }
+  b.wallX(area.minZ, area.minX, area.maxX, 0, top, m.plaster, m.facadeStore, -1);
+  b.wallZ(area.minX, area.minZ, area.maxZ, 0, top, m.plaster, m.facadeStore, -1);
+  b.wallZ(area.maxX, area.minZ, area.maxZ, 0, top, m.plaster, m.facadeStore, 1);
+  b.slab(
+    { minX: area.minX - 0.3, maxX: area.maxX + 0.3, minZ: area.minZ - 0.3, maxZ: area.maxZ + 0.3 },
+    top,
+    m.roofing,
+    m.ceiling,
+    [],
+    1,
+  );
+  for (const x of [-3, 3]) b.light(cx + x, ceiling, cz, 0.45, 7, m.lightPanel);
+  // The glass counter, and the gunsmith's side of it.
+  const counterZ = cz - 1.6;
+  b.block(cx - 4.2, cx + 4.2, floor, floor + 1.02, counterZ - 0.4, counterZ + 0.4, m.dark);
+  b.block(
+    cx - 4.25,
+    cx + 4.25,
+    floor + 1.02,
+    floor + 1.08,
+    counterZ - 0.45,
+    counterZ + 0.45,
+    m.glass,
+    false,
+  );
+  // The gun wall: a dark board with rifles and pistols racked on it.
+  const wallZ = area.minZ + 0.3;
+  city.batch.add(BOX, m.wood, cx, floor + 2.1, wallZ, 10.4, 2.8, 0.08);
+  for (const [row, y] of [0.75, 1.55, 2.35].entries())
+    for (let k = -4; k <= 4; k += row === 2 ? 1.6 : 2) {
+      const x = cx + k + (row === 1 ? 0.5 : 0);
+      if (x > area.maxX - 1.2) continue;
+      const length = row === 2 ? 0.55 : 1.25;
+      city.batch.add(BOX, m.dark, x, floor + y + 0.6, wallZ + 0.08, length, 0.09, 0.06);
+      city.batch.add(
+        BOX,
+        m.dark,
+        x + length * 0.38,
+        floor + y + 0.5,
+        wallZ + 0.08,
+        0.28,
+        0.22,
+        0.06,
+      );
+      city.batch.add(BOX, m.metal, x, floor + y + 0.38, wallZ + 0.06, length + 0.2, 0.04, 0.12);
+    }
+  city.furniture.add({
+    name: 'security_camera_01',
+    x: area.maxX - 0.5,
+    y: 3.4,
+    z: area.minZ + 0.5,
+    angle: -Math.PI * 0.25,
+    width: 0.45,
+  });
+  city.furniture.add({
+    name: 'wooden_crate_01',
+    x: area.minX + 0.9,
+    y: floor,
+    z: cz + 3.6,
+    angle: 0.2,
+    width: 0.9,
+  });
+  b.room(area, floor, ceiling);
+  city.buildings.push({
+    x: cx,
+    z: cz,
+    width: 12,
+    depth: 11,
+    height: top,
+    kind: 'store',
+    hollow: true,
+  });
+  city.addSign(name, '#ff9a5c', cx, 4.35, area.maxZ + 0.32, 9.5, 1, 0);
+  city.batch.add(BOX, m.awning, cx, 3.15, area.maxZ + 0.8, 3.2, 0.12, 1.6, 0);
+  return {
+    id,
+    kind: 'gunshop',
+    name,
+    x: cx,
+    z: area.maxZ + 3,
+    door: { x: cx, y: floor, z: area.maxZ + 0.8 },
+    interior: { ...area, floor, ceiling },
+    staff: [{ role: 'clerk', x: cx, y: floor, z: counterZ - 1.2, angle: Math.PI, armed: true }],
+    counter: { x: cx, y: floor, z: counterZ + 1.1 },
+  };
+}
+
+/**
+ * The village gunsmith: an open-air stall under a canvas roof, its counter facing the
+ * road. `facing` is the side the customer stands on (+1 / -1 in x or z). Its colliders
+ * are small, so the server's creatures (which walk around houses, see VILLAGE_WALLS)
+ * need no list of them.
+ */
+export function buildGunStall(
+  city: City,
+  x: number,
+  z: number,
+  facing: { x: number; z: number },
+  name: string,
+  id: string,
+): Venue {
+  const m = city.materials;
+  const y = city.groundAt(x, z, 60);
+  // Local frame: `out` points at the customer, `side` runs along the counter.
+  const out = facing,
+    side = { x: -facing.z, z: facing.x };
+  const at = (along: number, depth: number) => ({
+    x: x + side.x * along + out.x * depth,
+    z: z + side.z * along + out.z * depth,
+  });
+  const rotation = Math.atan2(out.x, out.z);
+  const cloth = new THREE.MeshStandardMaterial({ color: 0x9c3b2a, roughness: 0.95 });
+  // Counter of planks, and the posts that hold the canvas.
+  const counter = at(0, 0.9);
+  city.batch.add(BOX, m.planks, counter.x, y + 0.52, counter.z, 2.4, 1.04, 0.6, rotation);
+  city.batch.add(BOX, m.wood, counter.x, y + 1.07, counter.z, 2.55, 0.06, 0.72, rotation);
+  const alongX = Math.abs(out.z) > 0.5;
+  city.colliders.push(
+    alongX
+      ? {
+          minX: counter.x - 1.2,
+          maxX: counter.x + 1.2,
+          minZ: counter.z - 0.3,
+          maxZ: counter.z + 0.3,
+        }
+      : {
+          minX: counter.x - 0.3,
+          maxX: counter.x + 0.3,
+          minZ: counter.z - 1.2,
+          maxZ: counter.z + 1.2,
+        },
+  );
+  for (const [along, depth] of [
+    [-1.6, 1.3],
+    [1.6, 1.3],
+    [-1.6, -1.8],
+    [1.6, -1.8],
+  ]) {
+    const post = at(along, depth);
+    const tall = depth > 0 ? 3 : 2.5;
+    city.batch.add(BOX, m.wood, post.x, y + tall / 2, post.z, 0.14, tall, 0.14, rotation);
+    city.colliders.push({
+      minX: post.x - 0.07,
+      maxX: post.x + 0.07,
+      minZ: post.z - 0.07,
+      maxZ: post.z + 0.07,
+    });
+  }
+  // Canvas roof, sloping back from the counter.
+  const roof = new THREE.BoxGeometry(3.7, 0.05, 3.6);
+  const roofCenter = at(0, -0.25);
+  const slope = new THREE.Group();
+  slope.position.set(roofCenter.x, y + 2.78, roofCenter.z);
+  slope.rotation.set(0, rotation, 0, 'YXZ');
+  const canvas = new THREE.Mesh(roof, cloth);
+  canvas.rotation.x = 0.14;
+  canvas.castShadow = canvas.receiveShadow = true;
+  slope.add(canvas);
+  city.scene.add(slope);
+  // A rack of long guns behind the gunsmith.
+  const rack = at(0, -1.75);
+  city.batch.add(BOX, m.wood, rack.x, y + 1.2, rack.z, 2.6, 1.6, 0.08, rotation);
+  for (let k = -1; k <= 1; k += 0.5) {
+    const gun = at(k, -1.68);
+    city.batch.add(BOX, m.dark, gun.x, y + 1.25, gun.z, 0.07, 1.15, 0.05, rotation);
+  }
+  const sign = at(0, 1.32);
+  city.addSign(name, '#ffd08a', sign.x, y + 3.25, sign.z, 3.2, 0.55, rotation);
+  const stand = at(0, 1.9);
+  return {
+    id,
+    kind: 'gunshop',
+    name,
+    x: stand.x,
+    z: stand.z,
+    door: { x: stand.x, y, z: stand.z },
+    interior: {
+      minX: x - 3.5,
+      maxX: x + 3.5,
+      minZ: z - 3.5,
+      maxZ: z + 3.5,
+      floor: y,
+      ceiling: y + 3,
+    },
+    staff: [{ role: 'clerk', ...at(0, -0.9), y, angle: rotation + Math.PI, armed: true }],
+    counter: { ...at(0, 1.9), y },
   };
 }
 

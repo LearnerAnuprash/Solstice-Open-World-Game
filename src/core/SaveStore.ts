@@ -1,6 +1,20 @@
 import { Progression } from '../game/Progression.js';
 import { normalizeAppearance, DEFAULT_APPEARANCE } from './Appearance.js';
 import type { SaveData } from './types.js';
+import { DEFAULT_AIM_SENSITIVITY, DEFAULT_SENSITIVITY } from './Input.js';
+import { ECONOMY, parseLoadout } from '../../shared/protocol.js';
+
+/** Settings kept on this device even when progress lives on the server. */
+const SETTINGS = [
+  'quality',
+  'atmosphere',
+  'sound',
+  'voice',
+  'sensitivity',
+  'aimSensitivity',
+] as const;
+const within = (value: unknown, min: number, max: number) =>
+  typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max;
 const KEY = 'solstice.save.v1';
 /** Storage can be disabled by the browser; that must never prevent playing. */
 export class SaveStore {
@@ -19,9 +33,13 @@ export class SaveStore {
       sound: true,
       appearance: { ...DEFAULT_APPEARANCE },
       xp: 0,
-      cash: 250,
+      cash: ECONOMY.startCash,
       missions: [],
       voice: 'speech',
+      sensitivity: DEFAULT_SENSITIVITY,
+      aimSensitivity: DEFAULT_AIM_SENSITIVITY,
+      weapons: [],
+      ammo: [],
       playerName: `PLAYER-${Math.floor(Math.random() * 9000 + 1000)}`,
       netServer: 'ws://localhost:8787',
       netRoom: 'bay-city',
@@ -46,6 +64,9 @@ export class SaveStore {
             .filter((id: unknown) => typeof id === 'string')
             .slice(0, 50);
         if (['speech', 'babble', 'off'].includes(saved.voice)) this.data.voice = saved.voice;
+        if (within(saved.sensitivity, 0.1, 2)) this.data.sensitivity = saved.sensitivity;
+        if (within(saved.aimSensitivity, 0.2, 1)) this.data.aimSensitivity = saved.aimSensitivity;
+        Object.assign(this.data, parseLoadout(saved.weapons, saved.ammo));
         if (typeof saved.playerName === 'string' && saved.playerName.trim())
           this.data.playerName = saved.playerName.slice(0, 16);
         if (typeof saved.netServer === 'string' && /^wss?:\/\//.test(saved.netServer))
@@ -64,8 +85,7 @@ export class SaveStore {
     try {
       if (this.online) {
         const stored = JSON.parse(localStorage.getItem(KEY) ?? '{}') ?? {};
-        for (const key of ['quality', 'atmosphere', 'sound', 'voice'] as const)
-          stored[key] = this.data[key];
+        for (const key of SETTINGS) stored[key] = this.data[key];
         localStorage.setItem(KEY, JSON.stringify(stored));
       } else localStorage.setItem(KEY, JSON.stringify(this.data));
     } catch {

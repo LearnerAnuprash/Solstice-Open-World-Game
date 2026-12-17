@@ -1,3 +1,4 @@
+import { blank, pushCircle, reach, separation, type Footprint } from '../core/Footprint.js';
 import * as THREE from 'three';
 import type { Position2D } from '../core/types.js';
 import { terrainHeight } from './Terrain.js';
@@ -5,7 +6,8 @@ import { terrainHeight } from './Terrain.js';
 export type PropKind = 'lamp' | 'signal' | 'bench' | 'bin' | 'bollard';
 interface Prop extends Position2D {
   kind: PropKind;
-  radius: number;
+  halfWidth: number;
+  halfDepth: number;
   angle: number;
   fall: number;
   broken: boolean;
@@ -20,13 +22,16 @@ export class StreetProps {
   private readonly root = new THREE.Object3D();
   private readonly matrix = new THREE.Matrix4();
   private readonly falling = new Set<Prop>();
+  private readonly scratch = blank();
   add(kind: PropKind, x: number, z: number, angle = 0) {
     const prop: Prop = {
       kind,
       x,
       z,
       angle,
-      radius: kind === 'bench' ? 1.4 : kind === 'bin' ? 0.5 : 0.22,
+      // Half the size of each prop's base, across (x) and deep (z), as built below.
+      halfWidth: kind === 'bench' ? 1.4 : kind === 'bin' ? 0.475 : kind === 'bollard' ? 0.2 : 0.12,
+      halfDepth: kind === 'bench' ? 0.43 : kind === 'bin' ? 0.475 : kind === 'bollard' ? 0.2 : 0.12,
       fall: 0,
       broken: false,
       direction: 0,
@@ -117,8 +122,7 @@ export class StreetProps {
       part.mesh.instanceMatrix.needsUpdate = true;
     }
   }
-  resolve(position: Position2D, radius: number, speed = 0, direction = 0) {
-    let blocked = false;
+  private *near(position: Position2D, radius: number) {
     for (
       let gx = Math.floor((position.x - radius - 2) / 40);
       gx <= Math.floor((position.x + radius + 2) / 40);
@@ -129,24 +133,52 @@ export class StreetProps {
         gz <= Math.floor((position.z + radius + 2) / 40);
         gz++
       )
-        for (const prop of this.grid.get(`${gx},${gz}`) ?? []) {
-          if (prop.broken) continue;
-          const dx = position.x - prop.x,
-            dz = position.z - prop.z;
-          const distance = Math.hypot(dx, dz),
-            separation = radius + prop.radius;
-          if (distance >= separation) continue;
-          if (Math.abs(speed) >= 5) {
-            prop.broken = true;
-            prop.direction = direction + (speed < 0 ? Math.PI : 0);
-            prop.drift = Math.min(12, Math.abs(speed) * 0.3);
-            this.falling.add(prop);
-          } else {
-            position.x = prop.x + (distance ? dx / distance : 1) * separation;
-            position.z = prop.z + (distance ? dz / distance : 0) * separation;
-            blocked = true;
-          }
-        }
+        for (const prop of this.grid.get(`${gx},${gz}`) ?? []) if (!prop.broken) yield prop;
+  }
+  private shape(prop: Prop) {
+    const f = this.scratch;
+    f.x = prop.x;
+    f.z = prop.z;
+    f.angle = prop.angle;
+    f.halfWidth = prop.halfWidth;
+    f.halfLength = prop.halfDepth;
+    return f;
+  }
+  /** Fast enough, a car or a sprinting body knocks a prop over instead of stopping. */
+  private knock(prop: Prop, speed: number, direction: number) {
+    if (Math.abs(speed) < 5) return false;
+    prop.broken = true;
+    prop.direction = direction + (speed < 0 ? Math.PI : 0);
+    prop.drift = Math.min(12, Math.abs(speed) * 0.3);
+    this.falling.add(prop);
+    return true;
+  }
+  /** A body (circle) against the props' exact bases. */
+  resolve(position: Position2D, radius: number, speed = 0, direction = 0) {
+    let blocked = false;
+    for (const prop of this.near(position, radius)) {
+      const shape = this.shape(prop);
+      const dx = position.x - prop.x,
+        dz = position.z - prop.z;
+      if (Math.hypot(dx, dz) > radius + reach(shape)) continue;
+      const probe = { x: position.x, z: position.z };
+      if (!pushCircle(shape, probe, radius) || this.knock(prop, speed, direction)) continue;
+      position.x = probe.x;
+      position.z = probe.z;
+      blocked = true;
+    }
+    return blocked;
+  }
+  /** A car's rectangle against the props' exact bases. */
+  resolveFootprint(footprint: Footprint, speed = 0, direction = 0) {
+    let blocked = false;
+    for (const prop of this.near(footprint, reach(footprint))) {
+      const push = separation(footprint, this.shape(prop));
+      if (!push || this.knock(prop, speed, direction)) continue;
+      footprint.x += push.x;
+      footprint.z += push.z;
+      blocked = true;
+    }
     return blocked;
   }
   update(dt: number) {

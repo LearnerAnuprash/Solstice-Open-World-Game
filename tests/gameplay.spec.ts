@@ -2,18 +2,35 @@ import { test, expect, type Page } from '@playwright/test';
 
 const state = (page: Page) => page.evaluate(() => window.solstice!.getState());
 
-async function loadGame(page: Page) {
-  await page.addInitScript(() => {
+/** Everyone starts with their fists; tests that need guns put them in the save first. */
+async function seed(page: Page, extra: Record<string, unknown> = {}) {
+  await page.addInitScript((extra) => {
     if (!localStorage.getItem('solstice.save.v1')) {
-      localStorage.setItem('solstice.save.v1', JSON.stringify({ quality: 'low', sound: false }));
+      localStorage.setItem(
+        'solstice.save.v1',
+        JSON.stringify({ quality: 'low', sound: false, ...extra }),
+      );
     }
-  });
-  await page.goto('/');
-  await expect(page.locator('#loading')).toHaveClass(/hidden/, { timeout: 60_000 });
+  }, extra);
+}
+/** The main menu builds the city behind it; ENTER GAME lights up once it is ready. */
+async function menuReady(page: Page) {
+  await expect(page.locator('#menu-play')).toBeEnabled({ timeout: 90_000 });
   await expect(page.locator('#error')).toBeHidden();
+}
+/** Menu, then the character creator, then the world. */
+async function loadGame(page: Page, extra: Record<string, unknown> = {}) {
+  await seed(page, extra);
+  await page.goto('/');
+  await menuReady(page);
+  await page.locator('#menu-play').click();
+  await expect(page.locator('#welcome')).toBeVisible();
   await page.locator('#play-button').click();
   await expect.poll(async () => (await state(page)).started).toBe(true);
 }
+/** Rounds per weapon slot, as saved: 0 knuckles, 1 pistol, 2 rifle, 3 shotgun, 4 SMG, 5 sniper, 6 bazooka. */
+const ammo = (rounds: Record<number, number>) =>
+  Array.from({ length: 10 }, (_, slot) => rounds[slot] ?? 0);
 
 test('drive, walk, re-enter, race, map and pause work without runtime errors or remote assets', async ({
   page,
@@ -66,10 +83,15 @@ test('drive, walk, re-enter, race, map and pause work without runtime errors or 
   expect((await state(page)).position).toEqual(paused.position);
   expect((await state(page)).race.remaining).toBe(paused.race.remaining);
   await page.locator('#resume-button').click();
-  await page.keyboard.press('Tab');
+  // The map shows only while Tab is held, and the world keeps going behind it.
+  const before = (await state(page)).elapsed;
+  await page.keyboard.down('Tab');
   await expect(page.locator('#map-overlay')).toBeVisible();
-  await page.keyboard.press('Tab');
+  await expect.poll(async () => (await state(page)).mapOpen).toBe(true);
+  await expect.poll(async () => (await state(page)).elapsed).toBeGreaterThan(before + 0.2);
+  await page.keyboard.up('Tab');
   await expect(page.locator('#map-overlay')).toBeHidden();
+  expect((await state(page)).mapOpen).toBe(false);
   await page.keyboard.press('m');
   await expect.poll(async () => (await state(page)).race.active).toBe(false);
   expect(errors).toEqual([]);
@@ -79,7 +101,7 @@ test('drive, walk, re-enter, race, map and pause work without runtime errors or 
 test('mouse look, pointer capture, vertical view, wheel equipment and release work', async ({
   page,
 }) => {
-  await loadGame(page);
+  await loadGame(page, { weapons: [1], ammo: ammo({ 1: 36 }) });
   const initial = (await state(page)).mouse;
   // Right-drag is available even when a host browser disallows pointer lock.
   await page.mouse.move(600, 350);
@@ -111,10 +133,16 @@ test('settings survive reload and invalid stored settings fall back safely', asy
   await page.keyboard.press('Escape');
   await page.locator('#time-setting').selectOption('night');
   await expect.poll(async () => (await state(page)).atmosphere).toBe('night');
+  // Mouse sensitivity is a setting too, and starts lower than it used to.
+  await expect(page.locator('#sensitivity')).toHaveValue('0.55');
+  await page.locator('#sensitivity').fill('0.3');
+  await expect(page.locator('#sensitivity-value')).toHaveText('30%');
   await page.reload();
-  await expect(page.locator('#loading')).toHaveClass(/hidden/, { timeout: 60_000 });
+  await menuReady(page);
   expect((await state(page)).atmosphere).toBe('night');
   expect((await state(page)).quality).toBe('low');
+  await page.locator('#menu-settings').click();
+  await expect(page.locator('#sensitivity')).toHaveValue('0.3');
   await page.addInitScript(() =>
     localStorage.setItem(
       'solstice.save.v1',
@@ -122,30 +150,47 @@ test('settings survive reload and invalid stored settings fall back safely', asy
     ),
   );
   await page.reload();
-  await expect(page.locator('#loading')).toHaveClass(/hidden/, { timeout: 60_000 });
+  await menuReady(page);
   expect((await state(page)).atmosphere).toBe('sunset');
   await expect(page.locator('#error')).toBeHidden();
+});
+
+test('a new player has only fists, and nothing is free', async ({ page }) => {
+  await loadGame(page);
+  const start = await state(page);
+  expect(start.cash).toBe(500);
+  expect(start.weapon).toBe('FISTS');
+  expect(start.unlockedWeapons).toEqual(['FISTS']);
+  await page.keyboard.press('e');
+  await page.keyboard.press('2');
+  await page.mouse.wheel(0, 150);
+  expect((await state(page)).weapon).toBe('FISTS');
 });
 
 test('weapon equipment, firing, reloading, stamina and corner meters work through controls', async ({
   page,
 }) => {
-  await loadGame(page);
+  await loadGame(page, {
+    weapons: [0, 1, 2, 3, 4, 5, 6],
+    ammo: ammo({ 1: 132, 2: 390, 3: 70, 4: 440, 5: 45, 6: 9 }),
+  });
   await page.keyboard.press('e');
-  await expect(page.locator('#player-vitals')).toBeVisible();
+  await expect(page.locator('#health-meter')).toBeVisible();
+  // Number keys follow the weapons carried, fists first.
   for (const [key, name] of [
-    ['1', 'BRASS KNUCKLES'],
-    ['2', 'PISTOL'],
-    ['3', 'ASSAULT RIFLE'],
-    ['4', 'SHOTGUN'],
-    ['5', 'SMG'],
-    ['6', 'SNIPER RIFLE'],
-    ['7', 'BAZOOKA'],
+    ['1', 'FISTS'],
+    ['2', 'BRASS KNUCKLES'],
+    ['3', 'PISTOL'],
+    ['4', 'SMG'],
+    ['5', 'SHOTGUN'],
+    ['6', 'ASSAULT RIFLE'],
+    ['7', 'SNIPER RIFLE'],
+    ['8', 'BAZOOKA'],
   ]) {
     await page.keyboard.press(key);
     await expect.poll(async () => (await state(page)).weapon).toBe(name);
   }
-  await page.keyboard.press('5');
+  await page.keyboard.press('4');
   await page.keyboard.down('f');
   await expect.poll(async () => (await state(page)).ammo).toBeLessThan(36);
   await page.keyboard.up('f');
@@ -174,13 +219,16 @@ test('appearance is selected before play, applied on foot and restored after rel
       localStorage.setItem('solstice.save.v1', JSON.stringify({ quality: 'low', sound: false }));
   });
   await page.goto('/');
-  await expect(page.locator('#loading')).toHaveClass(/hidden/, { timeout: 60_000 });
+  await menuReady(page);
   expect((await state(page)).started).toBe(false);
+  await page.locator('#menu-play').click();
   await expect(page.locator('#appearance-stage')).toBeVisible();
-  await page.locator('#appearance-body').selectOption('female');
-  await page.locator('#appearance-complexion').selectOption('dark');
-  await page.locator('#appearance-hair').selectOption('buns');
-  await page.locator('#appearance-hair-color').selectOption('auburn');
+  const choose = (option: string, value: string) =>
+    page.locator(`#welcome [data-option="${option}"] button[data-value="${value}"]`).click();
+  await choose('body', 'female');
+  await choose('complexion', 'dark');
+  await choose('hair', 'buns');
+  await choose('hairColor', 'auburn');
   const chosen = {
     body: 'female',
     complexion: 'dark',
@@ -197,11 +245,11 @@ test('appearance is selected before play, applied on foot and restored after rel
   expect((await state(page)).appearance).toEqual(chosen);
   await expect.poll(async () => (await state(page)).visibleReferencePedestrians).toBeGreaterThan(0);
   await page.reload();
-  await expect(page.locator('#loading')).toHaveClass(/hidden/, { timeout: 60_000 });
-  await expect(page.locator('#appearance-body')).toHaveValue('female');
-  await expect(page.locator('#appearance-complexion')).toHaveValue('dark');
-  await expect(page.locator('#appearance-hair')).toHaveValue('buns');
-  await expect(page.locator('#appearance-hair-color')).toHaveValue('auburn');
+  await menuReady(page);
+  for (const [option, value] of Object.entries(chosen))
+    await expect(
+      page.locator(`#welcome [data-option="${option}"] button[data-value="${value}"]`),
+    ).toHaveAttribute('aria-pressed', 'true');
 });
 
 test('a missing reference model reports a recoverable loading error instead of starting with placeholders', async ({
@@ -215,17 +263,18 @@ test('a missing reference model reports a recoverable loading error instead of s
   await expect(page.locator('#play-button')).toBeDisabled();
 });
 
-test('scope and left fire work together, wheel changes weapons, and vitals remain fixed at top left', async ({
+test('scope and left fire work together, wheel changes weapons, and vitals stay under the radar', async ({
   page,
 }) => {
-  await loadGame(page);
+  await loadGame(page, { weapons: [5, 6], ammo: ammo({ 5: 45, 6: 9 }) });
   await page.keyboard.press('e');
-  await page.keyboard.press('6');
+  await page.keyboard.press('2');
+  await expect.poll(async () => (await state(page)).weapon).toBe('SNIPER RIFLE');
   await page.mouse.move(500, 400);
-  const before = await page.locator('#player-vitals').boundingBox();
+  const before = await page.locator('#health-meter').boundingBox();
   expect(before!.x).toBeLessThan(60);
-  expect(before!.y).toBeLessThan(120);
-  expect((await page.locator('#health-bar').boundingBox())!.height).toBeGreaterThanOrEqual(16);
+  expect(before!.y).toBeGreaterThan(700 - 120);
+  expect(before!.height).toBeGreaterThanOrEqual(6);
   await page.mouse.down({ button: 'right' });
   await expect.poll(async () => (await state(page)).aiming).toBe(true);
   await expect.poll(async () => (await state(page)).cameraFov).toBeLessThan(18);
@@ -246,5 +295,5 @@ test('scope and left fire work together, wheel changes weapons, and vitals remai
   await page.keyboard.down('w');
   await page.waitForTimeout(250);
   await page.keyboard.up('w');
-  expect(await page.locator('#player-vitals').boundingBox()).toEqual(before);
+  expect(await page.locator('#health-meter').boundingBox()).toEqual(before);
 });

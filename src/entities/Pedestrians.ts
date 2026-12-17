@@ -207,7 +207,7 @@ export class Pedestrians {
         const side = Math.abs(ox * Math.cos(vehicle.angle) - oz * Math.sin(vehicle.angle));
         const ahead = Math.abs(ox * Math.sin(vehicle.angle) + oz * Math.cos(vehicle.angle));
         if (
-          side > vehicle.radius + 0.3 ||
+          side > vehicle.halfWidth + 0.3 ||
           ahead > vehicle.length / 2 + 0.4 ||
           Math.abs(vehicle.position.y - terrainHeight(walker.x, walker.z)) > 2
         )

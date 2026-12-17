@@ -159,7 +159,8 @@ export class Social {
     if (this.net.coop && this.coopEnds) {
       const left = Math.max(0, Math.round((this.coopEnds - now) / 1000));
       element('coop-timer').textContent =
-        `${String(Math.floor(left / 60)).padStart(2, '0')}:${String(left % 60).padStart(2, '0')}`;
+        `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
+      element('coop-timer-row').classList.toggle('urgent', left < 30);
     }
     const indicator = element('voice-indicator');
     const voice = this.net.voice;
@@ -406,6 +407,8 @@ export class Social {
   }
   private showCoop(coop: CoopState | null) {
     element('coop').classList.toggle('hidden', !coop);
+    element('coop-timer-row').classList.toggle('hidden', !coop);
+    element('coop-progress-row').classList.toggle('hidden', !coop?.progress);
     if (!coop) {
       this.coopEnds = 0;
       return;
@@ -413,17 +416,10 @@ export class Social {
     this.coopEnds = performance.now() + coop.remaining * 1000;
     element('coop-title').textContent = coop.title.toUpperCase();
     element('coop-objective').textContent = coop.objective;
+    element('coop-step').textContent = `STEP ${coop.phase + 1} / ${coop.phases.length}`;
     element('coop-progress').textContent = coop.progress;
     const bar = element('coop-bar');
     bar.parentElement!.classList.toggle('hidden', coop.bar === undefined);
     bar.style.width = `${Math.round((coop.bar ?? 0) * 100)}%`;
-    element('coop-phases').replaceChildren(
-      ...coop.phases.map((phase, i) => {
-        const item = document.createElement('li');
-        item.textContent = phase;
-        item.className = i < coop.phase ? 'done' : i === coop.phase ? 'current' : '';
-        return item;
-      }),
-    );
   }
 }

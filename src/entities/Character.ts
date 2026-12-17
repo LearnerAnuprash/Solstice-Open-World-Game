@@ -207,8 +207,9 @@ export class Character {
         Math.sin(this.phase + (i === 0 || i === 3 ? 0 : Math.PI)) *
         Math.min(0.8, this.speed * 0.12);
     });
-    if (this.arsenal.slot > 0 || this.attackPose > 0) this.limbs[3].rotation.x = 1.2;
-    if (this.arsenal.slot > 1) this.limbs[1].rotation.x = 1.05;
+    const kind = this.arsenal.weapon.kind;
+    if (kind !== 'fists' || this.attackPose > 0) this.limbs[3].rotation.x = 1.2;
+    if (kind === 'gun' || kind === 'rocket') this.limbs[1].rotation.x = 1.05;
     this.avatar?.pose(
       this.phase,
       this.speed,

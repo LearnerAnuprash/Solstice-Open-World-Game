@@ -48,7 +48,7 @@ export const MISSIONS: readonly (CrewMission & { kind: Kind; phases: string[] })
     description:
       'Hold the bank while the vault is cracked with the police closing in, pile into the getaway car (one drives, the rest ride along), and lose the heat at the old pier.',
     place: 'Solstice Bank',
-    reward: 6000,
+    reward: 3000,
     xp: 400,
     minutes: 12,
     start: { x: -210, z: -150 },
@@ -65,9 +65,9 @@ export const MISSIONS: readonly (CrewMission & { kind: Kind; phases: string[] })
     title: 'Gold Rush',
     tagline: 'Box in an armored truck, crack it open, and run the gold out of town.',
     description:
-      'An armored truck circles Eastside. Drive alongside it to force it off the road, crack the doors on foot while security calls it in, then whoever grabs the gold carries it to the barn at Golden Meadows. If the carrier goes down, the gold drops where they fell.',
+      'An armored truck circles Eastside. Drive alongside it to force it off the road, crack the doors on foot while security calls it in, then whoever grabs the gold carries it to the barn at Golden Meadows. Nobody can go down: lose one of the crew and the job is off.',
     place: 'Eastside',
-    reward: 5000,
+    reward: 2500,
     xp: 350,
     minutes: 12,
     start: { x: 430, z: 10 },
@@ -86,7 +86,7 @@ export const MISSIONS: readonly (CrewMission & { kind: Kind; phases: string[] })
     description:
       'Pine Hollow is under siege. Ride up the mountain road together and hold the village through three waves of creatures. Kills only count inside the village, and if the whole crew walks away, it falls.',
     place: 'Pine Hollow',
-    reward: 4500,
+    reward: 1500,
     xp: 500,
     minutes: 14,
     start: { x: 1050, z: -880 },
@@ -100,7 +100,7 @@ export const MISSIONS: readonly (CrewMission & { kind: Kind; phases: string[] })
     description:
       "Storm the Purple Kings' lot in Palm Heights, take every one of them down, crack the stash, and get it to The Meridian. Whoever cracks it carries it; protect them on the way.",
     place: 'Palm Heights',
-    reward: 4000,
+    reward: 2000,
     xp: 300,
     minutes: 12,
     start: { x: 300, z: 300 },
@@ -239,6 +239,9 @@ export class CoopMission {
     const crew = this.crew;
     if (!crew.length) return this.finish(false, 'The crew split up.');
     if (now > this.deadline) return this.finish(false, 'Out of time.');
+    // Everyone comes home, or the job is off.
+    const down = crew.find((m) => m.dead);
+    if (down) return this.finish(false, `${down.name} went down. Mission failed.`);
     if (this.phase === 0) {
       const start = this.job.kind === 'siege' ? PLACES.village : this.job.start;
       const radius = this.job.kind === 'siege' ? 70 : ASSEMBLE;
@@ -258,8 +261,6 @@ export class CoopMission {
     }
   }
   private getaway(crew: Member[], now: number) {
-    const down = crew.find((m) => m.dead);
-    if (down) return this.finish(false, `${down.name} went down. The job is blown.`);
     if (this.phase === 1) {
       const all = crew.every((m) => inside(m, PLACES.bank));
       const before = this.bar;

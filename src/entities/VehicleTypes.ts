@@ -1,7 +1,8 @@
 /**
  * Every drivable vehicle. Each kind has a model in public/assets/vehicles/<kind>.glb (the
- * Audi keeps its original file name). Lengths match the converted models; `radius` is the
- * collision circle at each end of the car. `role` decides where the kind appears:
+ * Audi keeps its original file name). Length and width match the converted models, mirrors
+ * included: they are the car's collision footprint. `radius` is only a rough reach, for
+ * nearby checks such as getting in. `role` decides where the kind appears:
  * sports cars park on the promenade and at homes, civilians drive in traffic, and service
  * vehicles belong to the police and hospitals.
  */
@@ -15,6 +16,7 @@ export const VEHICLE_TYPES = {
     handling: 1.1,
     radius: 1.5,
     length: 4.7,
+    width: 1.94,
     role: 'sports',
   },
   ferrari: {
@@ -26,6 +28,7 @@ export const VEHICLE_TYPES = {
     handling: 1.3,
     radius: 1.45,
     length: 4.53,
+    width: 2.255,
     role: 'sports',
   },
   f40: {
@@ -37,6 +40,7 @@ export const VEHICLE_TYPES = {
     handling: 1.15,
     radius: 1.4,
     length: 4.36,
+    width: 2.087,
     role: 'sports',
   },
   gtr: {
@@ -48,6 +52,7 @@ export const VEHICLE_TYPES = {
     handling: 1.28,
     radius: 1.4,
     length: 4.71,
+    width: 1.839,
     role: 'sports',
   },
   rx7: {
@@ -59,6 +64,7 @@ export const VEHICLE_TYPES = {
     handling: 1.4,
     radius: 1.35,
     length: 4.3,
+    width: 1.785,
     role: 'sports',
   },
   muscle: {
@@ -70,6 +76,7 @@ export const VEHICLE_TYPES = {
     handling: 0.95,
     radius: 1.5,
     length: 5.03,
+    width: 2.208,
     role: 'civilian',
   },
   delorean: {
@@ -81,6 +88,7 @@ export const VEHICLE_TYPES = {
     handling: 1.05,
     radius: 1.4,
     length: 4.27,
+    width: 1.922,
     role: 'civilian',
   },
   luxury: {
@@ -92,6 +100,7 @@ export const VEHICLE_TYPES = {
     handling: 0.9,
     radius: 1.5,
     length: 5.6,
+    width: 1.975,
     role: 'civilian',
   },
   taxi: {
@@ -103,6 +112,7 @@ export const VEHICLE_TYPES = {
     handling: 1.05,
     radius: 1.4,
     length: 4.6,
+    width: 1.857,
     role: 'civilian',
   },
   sedan: {
@@ -114,6 +124,7 @@ export const VEHICLE_TYPES = {
     handling: 1.0,
     radius: 1.4,
     length: 4.5,
+    width: 1.959,
     role: 'civilian',
   },
   suv: {
@@ -125,6 +136,7 @@ export const VEHICLE_TYPES = {
     handling: 0.92,
     radius: 1.45,
     length: 4.8,
+    width: 1.869,
     role: 'civilian',
   },
   van: {
@@ -136,6 +148,7 @@ export const VEHICLE_TYPES = {
     handling: 0.82,
     radius: 1.5,
     length: 5.1,
+    width: 2.059,
     role: 'civilian',
   },
   ambulance: {
@@ -147,6 +160,7 @@ export const VEHICLE_TYPES = {
     handling: 0.8,
     radius: 1.6,
     length: 5.9,
+    width: 2.283,
     role: 'service',
   },
   police: {
@@ -158,6 +172,7 @@ export const VEHICLE_TYPES = {
     handling: 1.2,
     radius: 1.45,
     length: 4.9,
+    width: 2.073,
     role: 'service',
   },
   motorcycle: {
@@ -169,6 +184,7 @@ export const VEHICLE_TYPES = {
     handling: 1.7,
     radius: 0.7,
     length: 2.2,
+    width: 0.792,
     role: 'bike',
   },
 } as const;

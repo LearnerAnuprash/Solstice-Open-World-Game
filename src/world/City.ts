@@ -1,3 +1,4 @@
+import type { Footprint } from '../core/Footprint.js';
 import type { VillageLot } from './MedievalVillage.js';
 import type { Bounds, Position2D, CityBlock, Building, Atmosphere, Solid } from '../core/types.js';
 import * as THREE from 'three';
@@ -14,7 +15,7 @@ import { SurfaceWorld } from './Surfaces.js';
 import { Vegetation, TRUNK_RADIUS, type Species } from './Vegetation.js';
 import { PropPlacer, type WorldAssets, type SurfaceName } from '../assets/WorldAssets.js';
 import { buildArchetype, type Archetype } from './Architecture.js';
-import { buildBank, buildStore, buildApartment, type Venue } from './Venues.js';
+import { buildBank, buildStore, buildApartment, buildGunShop, type Venue } from './Venues.js';
 import {
   FACADE_STYLES,
   type FacadeName,
@@ -388,6 +389,7 @@ export class City {
         }
         if (kind === 'police') {
           this.policeStation(x, z);
+          this.venues.push(buildGunShop(this, x + 42, z + 42, 'BAY CITY ARMS', 'gunshop-city'));
           this.streetTrees(x, z, i);
           continue;
         }
@@ -582,6 +584,20 @@ export class City {
     }
     return closest;
   }
+  /** A car's rectangle against buildings, props and the edge of the world. */
+  resolveFootprint(footprint: Footprint, speed = 0, direction = 0, y?: number) {
+    const hit = this.collision.resolveFootprint(footprint, y);
+    const propHit =
+      y === undefined || y - terrainHeight(footprint.x, footprint.z) < 1.2
+        ? this.props.resolveFootprint(footprint, speed, direction)
+        : false;
+    const edge = Math.max(footprint.halfLength, footprint.halfWidth);
+    const x = footprint.x,
+      z = footprint.z;
+    footprint.x = Math.max(WORLD.minX + edge, Math.min(WORLD.maxX - edge, x));
+    footprint.z = Math.max(WORLD.minZ + edge, Math.min(WORLD.maxZ - edge, z));
+    return hit || propHit || x !== footprint.x || z !== footprint.z;
+  }
   resolve(position: Position2D, radius: number, speed = 0, direction = 0, y?: number) {
     const hit = this.collision.resolve(position, radius, y);
     const propHit =
@@ -693,7 +709,7 @@ export class City {
     for (const dz of [-24, 24]) {
       this.box(x, 2, z + dz, 0.2, 4, 0.2, m.metal);
       this.box(x, 3.6, z + dz - Math.sign(dz) * 0.5, 1.8, 1.1, 0.08, m.white);
-      this.colliders.push({ minX: x - 0.3, maxX: x + 0.3, minZ: z + dz - 0.3, maxZ: z + dz + 0.3 });
+      this.colliders.push({ minX: x - 0.1, maxX: x + 0.1, minZ: z + dz - 0.1, maxZ: z + dz + 0.1 });
     }
     // Graffiti wall along the back of the lot.
     this.box(x + 36, 2.5, z, 1, 5, 72, this.facades.redBrick);
@@ -720,10 +736,10 @@ export class City {
       this.batch.add(CYLINDER, m.metal, x + dx, 0.9, z + dz, 0.45, 1.2, 0.45);
       this.batch.add(new THREE.ConeGeometry(0.4, 0.9, 7), fire, x + dx, 1.9, z + dz);
       this.colliders.push({
-        minX: x + dx - 0.5,
-        maxX: x + dx + 0.5,
-        minZ: z + dz - 0.5,
-        maxZ: z + dz + 0.5,
+        minX: x + dx - 0.45,
+        maxX: x + dx + 0.45,
+        minZ: z + dz - 0.45,
+        maxZ: z + dz + 0.45,
       });
     }
     this.furniture.add({

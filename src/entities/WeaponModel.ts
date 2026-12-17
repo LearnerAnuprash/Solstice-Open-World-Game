@@ -11,6 +11,8 @@ export function weaponModel(weapon: Weapon, assets: ReferenceAssets | null) {
   }
   const root = new THREE.Group();
   root.userData.owned = true;
+  // Bare hands: nothing to hold.
+  if (weapon.kind === 'fists') return root;
   const metal = new THREE.MeshStandardMaterial({ color: 0x536069, metalness: 0.8, roughness: 0.3 });
   const gold = new THREE.MeshStandardMaterial({ color: 0xe8bc62, metalness: 0.75, roughness: 0.3 });
   const add = (geometry: THREE.BufferGeometry, material: THREE.Material, x = 0, y = 0, z = 0) => {

@@ -1,3 +1,4 @@
+import { blank, separation } from '../core/Footprint.js';
 import * as THREE from 'three';
 import { Vehicle } from '../entities/Vehicle.js';
 import type { Agent, Agents } from '../entities/Agents.js';
@@ -71,6 +72,8 @@ const inCity = (p: Position2D) => Math.abs(p.x) < CITY_LIMIT && Math.abs(p.z) < 
  * and deploy armed officers. More stars mean more units and less patience.
  */
 export class Police {
+  private readonly shapeA = blank();
+  private readonly shapeB = blank();
   readonly units: Unit[] = [];
   private spawnTimer = 0;
   private nextId = 900;
@@ -235,7 +238,11 @@ export class Police {
       car.speed = damp(car.speed, goal, 1.6, dt);
       car.position.x += -Math.sin(car.angle) * car.speed * dt;
       car.position.z += -Math.cos(car.angle) * car.speed * dt;
-      if (this.city.resolve(car.position, car.radius, car.speed, car.angle)) {
+      const shape = car.footprint(this.shapeA);
+      const blocked = this.city.resolveFootprint(shape, car.speed, car.angle);
+      car.position.x = shape.x;
+      car.position.z = shape.z;
+      if (blocked) {
         car.speed *= 0.5;
         unit.stuck += dt;
       } else unit.stuck = Math.max(0, unit.stuck - dt);
@@ -276,15 +283,13 @@ export class Police {
     for (const unit of this.units) {
       const car = unit.car;
       if (!vehicle || car === vehicle) continue;
-      const d = distance2D(car.position, vehicle.position),
-        separation = car.radius + vehicle.radius + 0.3;
-      if (d >= separation || d < 0.001) continue;
-      const nx = (vehicle.position.x - car.position.x) / d,
-        nz = (vehicle.position.z - car.position.z) / d;
-      vehicle.position.x += nx * (separation - d) * 0.7;
-      vehicle.position.z += nz * (separation - d) * 0.7;
-      car.position.x -= nx * (separation - d) * 0.3;
-      car.position.z -= nz * (separation - d) * 0.3;
+      if (distance2D(car.position, vehicle.position) > car.length + vehicle.length) continue;
+      const push = separation(vehicle.footprint(this.shapeA), car.footprint(this.shapeB));
+      if (!push) continue;
+      vehicle.position.x += push.x * 0.7;
+      vehicle.position.z += push.z * 0.7;
+      car.position.x -= push.x * 0.3;
+      car.position.z -= push.z * 0.3;
       vehicle.speed *= 0.6;
       car.speed *= 0.4;
     }

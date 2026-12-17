@@ -70,7 +70,7 @@ class HotWheels extends Mission {
   private stage: 'steal' | 'deliver' | 'leave' = 'steal';
   private yard: Target = { x: 490, z: -70, radius: 14 };
   constructor() {
-    super('hot-wheels', 'Hot Wheels', 1500, 60);
+    super('hot-wheels', 'Hot Wheels', 800, 60);
   }
   start(world: MissionWorld) {
     this.car = new Vehicle(world.scene, 777, 0xd4202a, { x: -425, z: 60 }, 0, 'ferrari');
@@ -143,7 +143,7 @@ class Courier extends Mission {
 class PestControl extends Mission {
   private startCount = 0;
   constructor() {
-    super('pest-control', 'Pest Control', 1200, 150);
+    super('pest-control', 'Pest Control', 600, 150);
   }
   start(world: MissionWorld) {
     this.startCount = world.monsters.defeated;
@@ -162,7 +162,7 @@ class BigScore extends Mission {
   private stage: 'bank' | 'drill' | 'loot' | 'escape' | 'hide' = 'bank';
   private takenAtStart = 0;
   constructor() {
-    super('big-score', 'The Big Score', 5000, 200);
+    super('big-score', 'The Big Score', 0, 200);
   }
   start(world: MissionWorld) {
     this.takenAtStart = world.heists.stacksTaken;
@@ -220,7 +220,7 @@ class CleanSweep extends Mission {
   private alerted = false;
   private readonly lot = { x: 350, z: 350 };
   constructor() {
-    super('clean-sweep', 'Clean Sweep', 2000, 120);
+    super('clean-sweep', 'Clean Sweep', 1000, 120);
   }
   start(world: MissionWorld) {
     const spots = [
@@ -317,7 +317,7 @@ export class MissionBoard {
         pitch: [
           "Psst. Hey. You drive? 'Course you drive.",
           "There's a red Ferrari parked on Harbor Street. Guy who owns it owes me money.",
-          'Take it to Eastside Salvage. Fifteen hundred, cash. Interested?',
+          'Take it to Eastside Salvage. Eight hundred, cash. Interested?',
         ],
         title: 'Hot Wheels',
         description: 'Steal a red Ferrari and deliver it to Eastside Salvage.',
@@ -344,7 +344,7 @@ export class MissionBoard {
         pitch: [
           'Oh thank god, you look like you can move.',
           "My courier quit and this package has to be at Bay School's front office in under two minutes.",
-          'Six hundred if you make it. Can you do it?',
+          'Three hundred if you make it. Can you do it?',
         ],
         title: 'Special Delivery',
         description: 'Get a package to Bay School before the timer runs out.',
@@ -354,7 +354,7 @@ export class MissionBoard {
           new Courier(
             'courier-dee',
             'Special Delivery',
-            600,
+            300,
             {
               x: school?.entrance.x ?? 210,
               z: school?.entrance.z ?? 391,
@@ -383,11 +383,12 @@ export class MissionBoard {
         pitch: [
           "Something up in Pine Hollow keeps killing the farmers' livestock.",
           "I've seen them. Little horned things, and bigger ones. Not natural.",
-          'Put down five of them and the county pays twelve hundred. You in?',
+          'Put down five of them and the county pays six hundred. You in?',
         ],
         title: 'Pest Control',
         description: 'Hunt five creatures around Pine Hollow, north-east of the city.',
-        accept: 'Take the eastern highway north. And bring something bigger than your fists.',
+        accept:
+          'Take the eastern highway north. Buy a gun first: the shop by the police station, or the gunsmith in the village.',
         decline: 'Suit yourself. Stay out of the woods then.',
         make: () => new PestControl(),
         agent: null,
@@ -410,7 +411,7 @@ export class MissionBoard {
         pitch: [
           "I've been watching Solstice Bank for three weeks. One guard. Old vault.",
           "There's a drill waiting by the keypad behind the tellers. Crack it, grab the cash, shake the cops, then lie low here at the Meridian.",
-          'You keep what you carry, plus five grand from me. We doing this?',
+          'You keep what you carry. Up to three grand, if you shake the cops. We doing this?',
         ],
         title: 'The Big Score',
         description: 'Drill the Solstice Bank vault, escape the police and hide at The Meridian.',
@@ -437,7 +438,7 @@ export class MissionBoard {
         pitch: [
           'Excuse me. You look like someone who can handle themselves.',
           "The Purple Kings took over the lot behind me. The kids can't play there anymore.",
-          'The neighbourhood pooled two thousand dollars. Will you run them off?',
+          'The neighbourhood pooled a thousand dollars. Will you run them off?',
         ],
         title: 'Clean Sweep',
         description: 'Clear the Purple Kings gang out of the Palm Heights lot.',
@@ -534,7 +535,7 @@ export class MissionBoard {
     if (!places.length) return false;
     const place = places[Math.floor(Math.random() * places.length)];
     const distance = Math.hypot(place.x - from.x, place.z - from.z);
-    const pay = Math.round((120 + distance * 0.35) / 10) * 10;
+    const pay = Math.round((60 + distance * 0.15) / 10) * 10;
     const limit = Math.round(distance / 9 + 35);
     const title = 'Street Favor';
     this.world.dialogue.say(

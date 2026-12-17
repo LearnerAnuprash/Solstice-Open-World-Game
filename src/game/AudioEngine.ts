@@ -1,3 +1,4 @@
+import type { Weapon } from './Weapons.js';
 /** Synthesized audio keeps the entire game self-contained and license-free. */
 export class AudioEngine {
   private context: AudioContext | null = null;
@@ -97,13 +98,19 @@ export class AudioEngine {
     this.tone(660, 0.25);
     setTimeout(() => this.tone(880, 0.4), 100);
   }
-  attack(slot: number) {
+  attack(weapon: Weapon) {
+    const hands = weapon.kind === 'fists' || weapon.kind === 'melee';
+    const heavy = weapon.pellets > 1;
     this.tone(
-      slot === 0 ? 100 : slot === 3 ? 55 : 145,
-      slot === 3 ? 0.2 : 0.08,
+      hands ? 100 : heavy ? 55 : 145,
+      heavy ? 0.2 : 0.08,
       0.18,
-      slot === 0 ? 'triangle' : 'sawtooth',
+      hands ? 'triangle' : 'sawtooth',
     );
+  }
+  /** A dry click: the trigger pulled on an empty gun. */
+  empty() {
+    this.tone(1800, 0.03, 0.06, 'square');
   }
   collision() {
     this.tone(65, 0.17, 0.35, 'triangle');
