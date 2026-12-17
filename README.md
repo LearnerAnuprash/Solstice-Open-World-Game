@@ -11,7 +11,9 @@ npm install
 npm run dev
 ```
 
-Open **http://127.0.0.1:5173**. Choose body, complexion, hairstyle, hair color and optional beard in the live character preview, then click **ENTER BAY CITY**. `npm run dev` plays solo and saves on this device.
+Open **http://127.0.0.1:5173**. The main menu builds the city behind it: **ENTER GAME** lights up when it is ready. Choose body, skin, hairstyle, hair color and facial hair in the live character preview (drag it to turn), then click **ENTER BAY CITY**. `npm run dev` plays solo and saves on this device.
+
+The main menu holds only **Enter Game**, **Settings** and the **Privacy Policy**, which rolls up like film credits (scroll, drag or hold the arrow keys to move it faster; Escape goes back). Leaving the world from the pause menu returns here.
 
 For the shared world, accounts and saves, run the game server alongside Vite instead:
 
@@ -30,34 +32,35 @@ For a solo-only deployment, serve the complete `dist/` directory with a static H
 
 ## Controls
 
-| Control          | Action                                                          |
-| ---------------- | --------------------------------------------------------------- |
-| W A S D / arrows | Drive or move on foot                                           |
-| Shift            | Nitro while driving; sprint on foot                             |
-| Space            | Handbrake in a car; jump on foot; leap at or push off a tree    |
-| E                | Enter/exit a vehicle; climb a tree; buy, rob, drill, sleep      |
-| Y / N            | Accept or decline a job someone offers you                      |
-| Mouse movement   | Look around with pointer capture; drag fallback if unavailable  |
-| Right mouse held | Aim on foot; use the sniper scope when equipped                 |
-| Left mouse / F   | Fire or melee attack; also captures the mouse when available    |
-| Mouse wheel      | Cycle unlocked weapons on foot; does not change camera distance |
-| 1–7              | Knuckles, pistol, assault rifle, shotgun, SMG, sniper, bazooka  |
-| 8 / 9            | Warden Sword / Dawnbreaker, once unlocked                       |
-| T                | Reload; reserve ammunition is unlimited                         |
-| C                | Close, far or first-person camera, on foot and in vehicles      |
-| H                | Horn; toggle police/ambulance emergency lights                  |
-| M                | Start/cancel the Coastline Sprint                               |
-| Tab              | Open/close the regional map                                     |
-| R                | Return to Ocean Drive; cancel the active race                   |
-| Escape           | Release mouse capture / pause / settings                        |
-| Enter            | Chat (online); `/c` crew, `/w name` whisper, `/help`            |
-| P / J            | Player list and crew / co-op job board (online)                 |
-| V (hold)         | Push to talk, once voice chat is on in the pause menu           |
-| G                | Cycle emotes: dance, sit, talk, kneel, crouch                   |
+| Control          | Action                                                         |
+| ---------------- | -------------------------------------------------------------- |
+| W A S D / arrows | Drive or move on foot                                          |
+| Shift            | Nitro while driving; sprint on foot                            |
+| Space            | Handbrake in a car; jump on foot; leap at or push off a tree   |
+| E                | Enter/exit a vehicle; climb a tree; shop, rob, drill, sleep    |
+| Y / N            | Accept or decline a job someone offers you                     |
+| Mouse movement   | Look around with pointer capture; drag fallback if unavailable |
+| Right mouse held | Aim on foot; use the sniper scope when equipped                |
+| Left mouse / F   | Fire or melee attack; also captures the mouse when available   |
+| Mouse wheel      | Cycle the weapons you carry; does not change camera distance   |
+| 1–9              | The weapons you carry, in order: 1 is always your fists        |
+| T                | Reload from your spare rounds                                  |
+| C                | Close, far or first-person camera, on foot and in vehicles     |
+| H                | Horn; toggle police/ambulance emergency lights                 |
+| M                | Start/cancel the Coastline Sprint                              |
+| Tab (hold)       | The regional map, for as long as Tab is held                   |
+| R                | Return to Ocean Drive; cancel the active race                  |
+| Escape           | Release mouse capture / pause menu (settings, controls, exit)  |
+| Enter            | Chat (online); `/c` crew, `/w name` whisper, `/help`           |
+| P / J            | Player list and crew / co-op job board (online)                |
+| V (hold)         | Push to talk, once voice chat is on in the pause menu          |
+| G                | Cycle emotes: dance, sit, talk, kneel, crouch                  |
 
-Holding right click is optional: firearms also work from the hip. Aiming tightens spread, slows walking, reduces mouse sensitivity and moves the camera over the shoulder. The sniper has a smooth 4× field-of-view scope. Left click fires while right click remains held. Pistols, shotguns, sniper rifles and rockets require separate trigger presses; rifles and SMGs support held automatic fire. Both the camera sight line and muzzle path respect building and terrain cover. Rockets travel before exploding, cause distance-based splash damage and can hurt the player at close range.
+Holding right click is optional: firearms also work from the hip. Aiming tightens spread, slows walking, lowers mouse sensitivity (both are in Settings) and moves the camera over the shoulder. The sniper has a smooth 4× field-of-view scope. Left click fires while right click remains held. Pistols, shotguns, sniper rifles and rockets require separate trigger presses; rifles and SMGs support held automatic fire. Both the camera sight line and muzzle path respect building and terrain cover. Rockets travel before exploding, cause distance-based splash damage and can hurt the player at close range.
 
-The game pauses when its window loses focus. Pause and the map clear firing/aim input and freeze gameplay timers.
+Solo, the game pauses when its window loses focus, and the pause menu freezes it. Online the world never stops: the pause menu, panels and map all leave it running. The map is up only while Tab is held and fades when it is let go: move the mouse to pan it, scroll to zoom, right click to mark its middle.
+
+**Weapons cost money.** Everyone starts with $500 and bare fists. The gun shops (one by the police station downtown, one in the village outside Pine Hollow, both on the map) sell brass knuckles ($100), pistol ($350), SMG ($1,200), shotgun ($1,500), assault rifle ($2,200), sniper rifle ($3,500) and bazooka ($6,000). A gun comes with one magazine; spare rounds are sold by the box at the counter, up to a carrying limit. Weapons and rounds are kept between sessions, and respawning at the hospital never refills them. The two swords are still earned by level.
 
 ## Characters, creatures and progression
 
@@ -80,11 +83,14 @@ The chase camera keeps a fixed distance from the car at any speed and widens its
 
 The city also has 112 simulated pedestrians, a nearby pool of detailed character models, breakable street furniture, an eight-checkpoint race, minimap, sunset/day/night lighting, engine sounds, shadows, bloom and driving effects. Downtown mixes glass towers, brick walk-ups with storefronts and awnings, a columned bank, a police station, a salvage yard and a gang hangout; the countryside has farms, wind turbines, power lines and dense forest.
 
+Collisions follow what you see. Each car is a rectangle of its model's real length and width (mirrors included) against walls, street furniture, people and other cars, and buildings block exactly at their walls: a car fits any gap wider than itself, and a person walks between parked cars.
+
 ## Interiors, crime and missions
 
 - **Walk-in buildings:** Bay City Savings (banking hall, tellers, guard and a vault), three corner stores (Nite Owl Market, Corner Stop 24, Bayside Deli) and The Meridian apartments, your safehouse. Floors, stairs and ceilings are real; the camera tucks under ceilings indoors.
-- **Money and stores:** cash is shown under the clock and saved. Buy body armor and a full heal at a store counter for $200, or aim at the clerk to rob the till.
-- **Bank job:** pulling a gun in the bank trips the alarm. Hold **E** at the vault keypad to drill the door open, grab the cash stacks, then get away.
+- **Money and stores:** cash is shown at the top right and saved. Buy body armor and a full heal at a store counter for $200, or aim at the clerk to rob the till.
+- **Stolen money is only yours once you get away.** Till and vault cash is shown as held (under your cash) until the police lose you; it is gone if you die or are busted first. Mission rewards paid while you are wanted wait the same way.
+- **Bank job:** pulling a gun in the bank trips the alarm. Hold **E** at the vault keypad to drill the door open, grab the cash stacks (at most $3,000), then lose the police to keep it.
 - **Police:** crimes raise a wanted level of one to five stars. Three cruisers patrol the streets in traffic. Hurting or killing someone on the street is only a police matter if a patrol, a chasing cruiser or an officer sees it (one star for hurting, two for a killing); out of their sight, a third killing within two minutes gets called in. Driving into a police car is one star, taking one off its patrol two. Robberies, shooting at officers and stealing a cruiser in front of them count wherever they happen. Cruisers drive to you and officers get out, shoot back and arrest you if they catch you standing still. Break line of sight to lose them. Being busted or killed costs a share of your cash.
 - **Voices and jobs:** pedestrians react out loud with subtitles: greetings, fear when you aim, complaints about your driving. Five contacts around the map pitch jobs: press **Y** to accept or **N** to decline. The jobs are Hot Wheels (steal a Ferrari for Marco), Special Delivery (a timed package run for Dee), Pest Control (clear creatures for Ranger Holt), The Big Score (Vance's bank heist) and Clean Sweep (drive a gang out of Mrs. Alvarez's block). Strangers sometimes ask small timed favors too.
 - **Safehouse:** sleep in The Meridian's bed to heal, save and move the clock on (online, see **Shared time** below).
@@ -105,7 +111,7 @@ npm run test:server      # accounts, saves, homes, garages, chat, voice, shared 
 - **Sign in** with your email or username and password, then the code emailed to you. Tick _Remember me on this device_ to stay signed in for 30 days; otherwise the session ends with the browser session. After a code is sent, one resend is allowed at once; every code after that waits 1 minute 30 seconds, with at most 8 an hour per mailbox. A code lasts 10 minutes and allows 5 tries. Google sign-in works too once `GOOGLE_CLIENT_ID` is set (create an OAuth “Web application” client and add the site's origin as an authorized JavaScript origin).
 - **Email** goes out over SMTP (`SMTP_HOST`, `SMTP_USER`, `SMTP_PASS`; see `.env.example`). With a Gmail account, use an app password. Without SMTP settings, codes are printed in the server log, which is how development works.
 - **Security:** passwords are hashed with scrypt, and codes are stored hashed. Sessions are random tokens stored hashed, in `HttpOnly`, `SameSite=Lax` cookies (`Secure` with `COOKIE_SECURE=1` behind HTTPS). Logins are rate limited per address and per account, state-changing requests must come from the game's own origin, and responses carry a strict Content-Security-Policy. Serve production over HTTPS.
-- **Name your player** (your username, unique; changing it here changes the username), choose your look, and enter. You spawn inside your own house, with your kept cars waiting in the garage next door. Others see your name on your house; its door stays locked to them, and the server sends intruders back outside.
+- **Your username is your name in the world** and cannot be changed; first and last names are only kept for our records. Someone who signs in with Google picks a username once, with the same availability check as the sign-up form. Then choose your look and enter. You spawn inside your own house, with your kept cars waiting in the garage next door. Others see your name on your house; its door stays locked to them, and the server sends intruders back outside.
 - **Saving happens only at home:** use the laptop on your desk. Cash, XP, missions, records and your look are saved to your account (garage cars save themselves). Progress since your last save is lost if you leave without saving. The server rejects saves made outside your house and caps money a modified client could invent.
 - **Shared world:** up to 16 players per world; more open new worlds. Everyone sees each other's characters, cars, gunfire and emotes. Player damage is off in Solstice Heights and for anyone in passive mode (pause menu).
 - **Garage:** every house has a three-bay garage. Drive any car into an empty bay and press E to keep it: it is saved to your account at once and never lost. Kept cars wait in their bays whenever you are online, for everyone to see. Only you and your crew can drive them; anyone can ride along. The keypad by the garage brings back a car you left somewhere, or scraps one to free its bay.
@@ -119,8 +125,9 @@ npm run test:server      # accounts, saves, homes, garages, chat, voice, shared 
   - _Gold Rush_: drive alongside an armored truck circling Eastside until it is forced off the road, crack it on foot, then carry the gold to the barn at Golden Meadows. If the carrier goes down, the gold drops where they fell.
   - _Hold Pine Hollow_: three waves of creatures that keep pouring over the village edge. Nobody leaves the village.
   - _Kings' Ransom_: take down every Purple King on their lot, crack their stash and protect whoever carries it to The Meridian.
-    The J panel describes each mission and can put its marker on your map. Everyone who finishes is paid.
-- **Maps:** the minimap turns with you, so the road ahead is always up. Tab opens the big map: scroll to zoom, drag to move, rest on any icon to see what it is, and right-click to set a marker (right-click it again to remove it). A line along the roads leads to your marker, or to your mission when there is no marker, and updates as you move.
+    The J panel describes each mission and can put its marker on your map. If anyone in the crew goes down, the mission fails for everyone. Everyone who finishes is paid, once the police have lost them; a crewmate who dies before then loses their cut.
+- **Maps:** the minimap turns with you, so the road ahead is always up. Hold Tab for the big map: the mouse moves it, the wheel zooms, and a right click marks its middle (right-click the marker again to remove it). A line along the roads leads to your marker, or to your mission when there is no marker, and updates as you move.
+- **Riding along** is smooth: other players' positions are replayed from the time they were sent, not the time they arrived, so a passenger sees the car move as the driver drove it.
 - **Also:** send money to other players, a leaderboard of saved progress, join/leave notices, name tags that show who is speaking, and crewmates highlighted on the map.
 
 ## Deploying to AWS

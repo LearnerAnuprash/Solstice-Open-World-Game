@@ -31,10 +31,10 @@ function register(
   city.buildings.push({ x, z, width: w, depth: d, height: h, kind: 'tower' });
   if (collide)
     city.colliders.push({
-      minX: x - w / 2 - 0.3,
-      maxX: x + w / 2 + 0.3,
-      minZ: z - d / 2 - 0.3,
-      maxZ: z + d / 2 + 0.3,
+      minX: x - w / 2,
+      maxX: x + w / 2,
+      minZ: z - d / 2,
+      maxZ: z + d / 2,
     });
 }
 

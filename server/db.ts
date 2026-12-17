@@ -2,7 +2,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
-import type { Appearance, Garage, Progress } from '../shared/protocol.ts';
+import { ECONOMY, type Appearance, type Garage, type Progress } from '../shared/protocol.ts';
 import { emailKey } from '../shared/email.ts';
 
 export interface UserRow {
@@ -58,13 +58,15 @@ export interface ProfileRow {
 }
 
 export const DEFAULT_PROGRESS: Progress = Object.freeze({
-  cash: 500,
+  cash: ECONOMY.startCash,
   xp: 0,
   missions: [],
   bestTime: null,
   distance: 0,
   car: { kind: 'sports', color: 0x7ac9bb },
   stats: { coop: 0, races: 0, kills: 0 },
+  weapons: [],
+  ammo: [],
 }) as Progress;
 
 export class Store {
@@ -323,18 +325,18 @@ export class Store {
       throw error;
     }
   }
-  updateIdentity(userId: number, name: string, appearance: Appearance) {
-    this.db.exec('BEGIN');
-    try {
-      this.db
-        .prepare('UPDATE profiles SET name = ?, appearance = ? WHERE user_id = ?')
-        .run(name, JSON.stringify(appearance), userId);
-      this.db.prepare('UPDATE users SET username = ? WHERE id = ?').run(name, userId);
-      this.db.exec('COMMIT');
-    } catch (error) {
-      this.db.exec('ROLLBACK');
-      throw error;
-    }
+  /** A look chosen before entering the world; the name never changes here. */
+  setAppearance(userId: number, appearance: Appearance) {
+    this.db
+      .prepare('UPDATE profiles SET appearance = ? WHERE user_id = ?')
+      .run(JSON.stringify(appearance), userId);
+  }
+  /** A username for an account that has none yet (made with Google). It is set only once. */
+  setUsername(userId: number, username: string) {
+    const result = this.db
+      .prepare('UPDATE users SET username = ? WHERE id = ? AND username IS NULL')
+      .run(username, userId);
+    if (!result.changes) throw new Error('username already set');
   }
   setHome(userId: number, plot: number) {
     this.db.prepare('UPDATE profiles SET home_plot = ? WHERE user_id = ?').run(plot, userId);

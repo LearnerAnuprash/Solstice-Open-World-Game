@@ -1,7 +1,8 @@
+import { pushCircle, separation } from '../core/Footprint.js';
 import { buildMedievalVillages } from '../world/MedievalVillage.js';
 import { Monsters } from '../entities/Monsters.js';
 import { Progression } from './Progression.js';
-import { WEAPONS } from './Weapons.js';
+import { WEAPONS, type Weapon } from './Weapons.js';
 import { ReferenceAssets } from '../assets/ReferenceAssets.js';
 import { WorldAssets } from '../assets/WorldAssets.js';
 import { AppearancePicker } from '../ui/AppearancePicker.js';
@@ -19,6 +20,8 @@ import { Agents, type Agent } from '../entities/Agents.js';
 import { Input } from '../core/Input.js';
 import { SaveStore } from '../core/SaveStore.js';
 import { HUD, element } from '../ui/HUD.js';
+import { Settings } from '../ui/Settings.js';
+import { GunShop } from '../ui/GunShop.js';
 import { Minimap, LEGEND, type Blip } from '../ui/Minimap.js';
 import { AudioEngine } from './AudioEngine.js';
 import { Combat, type HitKind } from './Combat.js';
@@ -37,7 +40,6 @@ import { api, ApiError } from '../net/Api.js';
 import { EMOTE_ORDER, isEmote } from '../entities/Emotes.js';
 import {
   LIMITS,
-  cleanName,
   passengerSeats,
   type CarPose,
   type CopSnapshot,
@@ -60,6 +62,11 @@ import { Race } from './Race.js';
 import { Climb, GRIP, REACH, type ClimbEvent } from './Climbing.js';
 import type { Tree } from '../world/Vegetation.js';
 import { ATMOSPHERES, SPAWN, RACE } from '../core/config.js';
+
+const dollars = (amount: number) => '$' + Math.round(amount).toLocaleString('en-US');
+/** Leaving the world reloads the page into the main menu (and, solo, skips signing in). */
+export const MENU_FLAG = 'solstice.menu';
+export const SOLO_FLAG = 'solstice.solo';
 import { angleDelta, distance2D } from '../core/math.js';
 import { crowdAppearance, HAIRSTYLES, HAIR_COLORS } from '../core/Appearance.js';
 import type { Action, Atmosphere, Position2D } from '../core/types.js';
@@ -87,6 +94,10 @@ export class Game implements MissionWorld {
   readonly referenceAssets = new ReferenceAssets();
   readonly worldAssets = new WorldAssets();
   private appearancePicker: AppearancePicker | null = null;
+  /** The character creator is on screen (between the menu and the world). */
+  private creatorOpen = false;
+  /** Back from the character creator to the main menu. */
+  onCreatorBack: (() => void) | null = null;
   private assetsReady = false;
   readonly graphics = new GameRenderer(element('game'));
   readonly city = new City(this.graphics.scene);
@@ -170,9 +181,9 @@ export class Game implements MissionWorld {
     () =>
       this.started &&
       !this.paused &&
-      !this.mapOpen &&
       !this.social?.panel &&
-      !this.social?.chatOpen,
+      !this.social?.chatOpen &&
+      !this.shop?.open,
     (message) => this.hud.toast(message),
   );
   readonly minimap = new Minimap(this.city);
@@ -186,6 +197,13 @@ export class Game implements MissionWorld {
   elapsed = 0;
   respawnTimer = 0;
   cash: number;
+  /** Stolen cash, paid only once the police are lost; gone if the player goes down first. */
+  private loot = 0;
+  /** A crew reward the server keeps back for the same reason. */
+  private crewHeld = 0;
+  readonly settings: Settings;
+  readonly shop: GunShop;
+  private lastDryFire = -Infinity;
   private prompt: Prompt | null = null;
   private lastShot = -Infinity;
   private ambientTimer = 0;
@@ -213,55 +231,88 @@ export class Game implements MissionWorld {
     }
     this.starter.controlled = true;
     this.character.arsenal.level = this.progression.level;
+    if (!session) this.character.arsenal.apply(this.save.data);
     this.cash = this.save.data.cash;
     this.voice.mode = this.save.data.voice;
+    this.input.sensitivity = this.save.data.sensitivity;
+    this.input.aimSensitivity = this.save.data.aimSensitivity;
     this.missions = new MissionBoard(this, this.save.data.missions);
-    this.hud = new HUD(
-      {
-        play: () => this.start(),
-        pause: () => this.togglePause(),
-        resume: () => this.setPause(false),
-        reset: () => {
-          this.reset();
-          this.setPause(false);
-        },
-        race: () => this.toggleRace(),
-        map: () => this.toggleMap(),
-        quality: (quality) => {
-          this.graphics.setQuality(quality);
-          this.save.write({ quality });
-        },
-        atmosphere: (atmosphere) => this.chooseAtmosphere(atmosphere),
-        sound: () => {
-          this.audio.enabled = !this.audio.enabled;
-          this.hud.setSound(this.audio.enabled);
-          this.save.write({ sound: this.audio.enabled });
-        },
+    this.hud = new HUD({
+      play: () => this.start(),
+      resume: () => this.setPause(false),
+      reset: () => {
+        this.reset();
+        this.setPause(false);
       },
-      this.save.data,
+      exit: () => this.exitToMenu(),
+      page: (page) => {
+        if (page === 'settings') this.settings.mount('pause-settings-mount');
+      },
+    });
+    this.settings = new Settings(this.save.data, {
+      quality: (quality) => {
+        this.graphics.setQuality(quality);
+        this.save.write({ quality });
+      },
+      atmosphere: (atmosphere) => this.chooseAtmosphere(atmosphere),
+      sound: (on) => {
+        this.audio.enabled = on;
+        this.save.write({ sound: on });
+      },
+      voices: (mode) => {
+        this.voice.mode = mode as VoiceMode;
+        this.save.write({ voice: mode });
+        if (mode === 'speech' && !this.voice.hasSpeech)
+          this.hud.toast('No on-device voices found. Using gibberish voices instead.');
+      },
+      sensitivity: (look, aim) => {
+        this.input.sensitivity = look;
+        this.input.aimSensitivity = aim;
+        this.save.write({ sensitivity: look, aimSensitivity: aim });
+      },
+      voiceChat: (mode) => void this.setVoiceChat(mode as VoiceChatMode),
+      passive: (on) => {
+        this.net.send({ type: 'passive', on });
+        this.hud.toast(
+          on ? 'Passive mode on · Players cannot hurt you, nor you them' : 'Passive mode off',
+        );
+      },
+      signOut: () => void signOut(),
+      notice: (text) => this.hud.toast(text),
+    });
+    this.settings.account(
+      session?.account.username ?? null,
+      session ? session.account.email : null,
     );
+    this.shop = new GunShop({
+      cash: () => this.cash,
+      buy: (slot) => this.buyWeapon(slot),
+      ammo: (slot) => this.buyAmmo(slot),
+      closed: () => this.input.clear(),
+    });
     this.graphics.setQuality(this.save.data.quality);
     this.graphics.setAtmosphere(this.save.data.atmosphere);
     this.city.setAtmosphere(this.save.data.atmosphere);
     this.audio.enabled = this.save.data.sound;
     this.distance = this.save.data.distance;
     this.wireSystems();
-    this.wireSettings();
     window.addEventListener('blur', () => {
-      if (this.started && !this.mapOpen) this.setPause(true);
+      if (this.mapOpen) this.closeMap();
+      if (this.started && !this.shop.open && !this.social.panel) this.setPause(true);
     });
     document.addEventListener('visibilitychange', () => {
-      if (document.hidden && this.started && !this.mapOpen) this.setPause(true);
+      if (document.hidden && this.started && !this.shop.open) this.setPause(true);
     });
     window.addEventListener('pagehide', () => {
-      if (!this.session) this.save.write({ distance: this.distance, cash: this.cash });
+      if (!this.session) this.saveSolo();
       this.net.disconnect();
     });
     this.social = new Social(this.net, {
       toast: (text) => this.hud.toast(text),
       emote: (name) => this.playEmote(name),
       focusChanged: (open) => {
-        this.panelFrozen = !!this.social?.panel;
+        // Online the world never stops; solo, a panel holds the game like the pause menu.
+        this.panelFrozen = !this.session && !!this.social?.panel;
         if (open) this.input.releaseMouse();
         this.input.clear();
         this.character.aiming = false;
@@ -365,7 +416,7 @@ export class Game implements MissionWorld {
       ]),
     };
   }
-  /** Big map buttons, legend and the marker. */
+  /** The big map's legend and the marker. */
   private wireMap() {
     const legend = element('map-legend');
     legend.replaceChildren(
@@ -387,12 +438,7 @@ export class Game implements MissionWorld {
         return item;
       }),
     );
-    element('map-zoom-in').addEventListener('click', () => this.minimap.zoomBy(1.4));
-    element('map-zoom-out').addEventListener('click', () => this.minimap.zoomBy(1 / 1.4));
-    element('map-center').addEventListener('click', () => this.minimap.centerOn(this.position));
-    element('map-clear').addEventListener('click', () => this.minimap.setWaypoint(null));
     this.minimap.onWaypoint = (point) => {
-      element('map-clear').classList.toggle('hidden', !point);
       this.routeTimer = 0;
       this.hud.toast(point ? 'Marker set · follow the purple line' : 'Marker removed');
     };
@@ -511,11 +557,17 @@ export class Game implements MissionWorld {
     };
     this.missions.onResult = (mission, state) => {
       if (state === 'passed') {
-        this.earn(mission.reward, mission.title);
+        // Paid now if nobody is after the player, otherwise once the police are lost.
+        const held = mission.reward > 0 && this.wanted.level > 0;
+        this.payout(mission.reward, mission.title);
         if (mission.xp) this.awardXP(mission.xp);
         this.hud.banner(
           'MISSION PASSED',
-          `${mission.title} · +$${mission.reward.toLocaleString('en-US')}`,
+          mission.reward
+            ? held
+              ? `${mission.title} · lose the police to collect ${dollars(mission.reward)}`
+              : `${mission.title} · +${dollars(mission.reward)}`
+            : mission.title,
           'good',
         );
         if (mission.id !== 'favor' && !this.save.data.missions.includes(mission.id))
@@ -534,49 +586,34 @@ export class Game implements MissionWorld {
       this.hud.toast(`${from} hit you`);
     };
   }
-  /** Pause-menu controls for voices and multiplayer. */
-  private wireSettings() {
-    const voice = element<HTMLSelectElement>('voice-setting');
-    voice.value = this.save.data.voice;
-    voice.addEventListener('change', () => {
-      this.voice.mode = voice.value as VoiceMode;
-      this.save.write({ voice: this.voice.mode });
-      if (this.voice.mode === 'speech' && !this.voice.hasSpeech)
-        this.hud.toast('No on-device voices found. Using gibberish voices instead.');
-    });
-    const voiceChat = element<HTMLSelectElement>('voice-chat-mode');
-    voiceChat.addEventListener(
-      'change',
-      () => void this.setVoiceChat(voiceChat.value as VoiceChatMode),
-    );
-    const passive = element<HTMLInputElement>('passive-mode');
-    passive.addEventListener('change', () => {
-      this.net.send({ type: 'passive', on: passive.checked });
-      this.hud.toast(
-        passive.checked
-          ? 'Passive mode on · Players cannot hurt you, nor you them'
-          : 'Passive mode off',
-      );
-    });
-    element('mp-sign-out').addEventListener('click', () => void signOut());
-    element('sign-out').addEventListener('click', () => void signOut());
-    element('online-settings').classList.toggle('hidden', !this.session);
+  /** From the main menu into the character creator; PLAY there enters the world. */
+  showCreator() {
+    this.creatorOpen = true;
+    element('welcome').classList.remove('hidden');
+    element('play-button').focus();
   }
-  /** Welcome-screen differences for signed-in players. */
+  private hideCreator() {
+    this.creatorOpen = false;
+    element('welcome').classList.add('hidden');
+  }
+  /** Character-creator and settings differences for signed-in players. */
   private prepareWelcome() {
-    const online = !!this.session;
-    element('player-name-row').classList.toggle('hidden', !online);
-    element('account-line').classList.toggle('hidden', !online);
-    if (!this.session) return;
-    element('account-email').textContent = `Signed in as ${this.session.account.email}`;
-    element<HTMLInputElement>('player-name').value =
-      this.session.account.profile?.name ?? this.session.account.username ?? '';
-    element('play-mode-badge').textContent = 'ONLINE';
-    element('welcome-tagline').textContent = 'YOUR HOUSE IN SOLSTICE HEIGHTS IS WAITING.';
+    element('creator-back').addEventListener('click', () => {
+      if (this.started) return;
+      this.hideCreator();
+      this.onCreatorBack?.();
+    });
+    const name = this.session?.account.username;
+    element('creator-who').textContent = name ? `PLAYING AS ${name.toUpperCase()}` : 'SOLO';
+    if (!this.session) {
+      element('pause-note').textContent = 'Solo, the city waits while this menu is open.';
+      return;
+    }
     element('appearance-save-note').textContent =
       'Your look and progress save to your account at the laptop in your house.';
     element('save-status').textContent =
       'Online · progress saves only at the laptop inside your house.';
+    element('pause-note').textContent = 'Online, the city keeps moving while you are here.';
   }
   private applyProgress(progress: Progress) {
     Object.assign(this.save.data, {
@@ -592,6 +629,7 @@ export class Game implements MissionWorld {
     this.character.arsenal.level = this.progression.level;
     this.savedCar = { ...progress.car };
     this.stats = { ...progress.stats };
+    this.character.arsenal.apply(progress);
   }
   /** Server events: arrivals, homes, rewards, saves and crew missions. */
   private wireOnline() {
@@ -617,8 +655,8 @@ export class Game implements MissionWorld {
     };
     net.onStatus = (status, detail) => {
       const pill = element('net-status');
-      pill.classList.toggle('hidden', !this.session);
       pill.className = `net-status ${status}`;
+      pill.classList.toggle('hidden', !this.session);
       pill.textContent =
         status === 'online'
           ? `ONLINE · ${net.players + 1}`
@@ -642,6 +680,11 @@ export class Game implements MissionWorld {
       for (const home of homes) this.city.neighborhood.setOwner(home.plot, home.name);
     };
     net.onNotice = (text) => this.hud.toast(text);
+    net.onHeld = (cash, reason) => {
+      if (cash > this.crewHeld)
+        this.hud.toast(`${reason} · lose the police to collect ${dollars(cash)}`);
+      this.crewHeld = cash;
+    };
     net.onReward = (cash, xp, reason) => {
       this.cash = Math.max(0, this.cash + cash);
       if (xp) this.awardXP(xp);
@@ -664,7 +707,7 @@ export class Game implements MissionWorld {
     };
     net.onCoopResult = (title, passed, detail) => {
       this.hud.banner(
-        passed ? 'CREW MISSION PASSED' : 'CREW MISSION FAILED',
+        passed ? 'MISSION PASSED' : 'MISSION FAILED',
         `${title} · ${detail}`,
         passed ? 'good' : 'bad',
       );
@@ -724,6 +767,7 @@ export class Game implements MissionWorld {
       distance: Math.floor(this.distance),
       car: { ...this.savedCar },
       stats: { ...this.stats },
+      ...this.character.arsenal.loadout(),
     };
   }
   private saveAtHome() {
@@ -737,12 +781,7 @@ export class Game implements MissionWorld {
       this.hud.toast('Saving…');
       return;
     }
-    this.save.write({
-      cash: progress.cash,
-      xp: progress.xp,
-      distance: progress.distance,
-      appearance: this.character.appearance,
-    });
+    this.saveSolo();
     this.hud.banner('GAME SAVED', 'Progress saved on this device', 'good');
   }
   /** Inside your own house, the laptop, bed and wardrobe can be used. */
@@ -857,20 +896,24 @@ export class Game implements MissionWorld {
     this.character.grounded = true;
     this.camera.angle = spawn.angle;
     this.input.orbit = 0;
-    this.hud.setWalking(true);
     this.camera.snap();
   }
-  async initialize() {
-    let worldProgress = '';
+  /** Load models and textures; `report` hears how far along it is (0..1) and what is next. */
+  async initialize(report: (fraction: number, text: string) => void = () => undefined) {
+    let models = 0,
+      surfaces = 0;
+    const tell = (text: string) => report(0.1 + models * 0.45 + surfaces * 0.3, text);
     await Promise.all([
-      this.referenceAssets.load((message) => {
-        element('loading-message').textContent = `${message}${worldProgress}`;
+      this.referenceAssets.load((message, fraction) => {
+        if (fraction !== undefined) models = fraction;
+        tell(message);
       }),
       this.worldAssets.load((done, total) => {
-        worldProgress = ` · surfaces and furniture ${done} / ${total}`;
+        surfaces = total ? done / total : 1;
+        tell(`Surfaces and furniture ${done} / ${total}`);
       }),
     ]);
-    element('loading-message').textContent = 'Painting façades and planting trees…';
+    report(0.88, 'Painting façades and planting trees…');
     await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
     this.city.dress(this.worldAssets);
     this.character.useReference(this.referenceAssets, this.save.data.appearance);
@@ -890,11 +933,10 @@ export class Game implements MissionWorld {
     element<HTMLButtonElement>('play-button').disabled = false;
     this.camera.update(0, this.vehicle, this.character, this.input, this.city, true, this.starter);
     this.city.updateShadows(this.position);
-    element('loading-message').textContent = 'Polishing the paintwork…';
+    report(0.95, 'Polishing the paintwork…');
     await this.graphics.renderer.compileAsync(this.graphics.scene, this.graphics.camera);
     this.graphics.render(0, this.position);
-    element('loading').classList.add('fade-out');
-    setTimeout(() => element('loading').classList.add('hidden'), 700);
+    report(1, 'Bay City is ready');
     requestAnimationFrame((time) => this.frame(time));
   }
   start() {
@@ -905,44 +947,41 @@ export class Game implements MissionWorld {
     }
     this.begin();
   }
-  /** Name the player, then join the shared world and wait for the house assignment. */
+  /** Keep the chosen look, then join the shared world and wait for the house assignment. */
   private async joinWorld() {
     const session = this.session!;
     const button = element<HTMLButtonElement>('play-button');
     const error = element('welcome-error');
-    const name = cleanName(element<HTMLInputElement>('player-name').value);
-    if (name.length < 3) {
-      error.textContent = 'Pick a player name with at least 3 letters or digits.';
-      element('player-name').focus();
-      return;
-    }
+    const name = session.account.username ?? '';
     button.disabled = true;
-    error.textContent = 'Joining Bay City…';
+    button.classList.add('is-loading');
+    error.textContent = '';
     // Hear players nearby from the start; audio has to begin inside this click.
     this.net.voice.listen();
     element<HTMLSelectElement>('voice-chat-mode').value = 'listen';
-    try {
-      session.account = await api.profile(name, this.character.appearance);
-    } catch (reason) {
-      error.textContent =
-        reason instanceof ApiError ? reason.message : 'Could not save your profile.';
+    const failed = (text: string) => {
+      error.textContent = text;
       button.disabled = false;
-      return;
+      button.classList.remove('is-loading');
+    };
+    try {
+      session.account = await api.profile(this.character.appearance);
+    } catch (reason) {
+      return failed(reason instanceof ApiError ? reason.message : 'Could not save your look.');
     }
     const welcome = this.awaitWelcome();
     this.net.connect();
     if (!(await welcome)) {
       this.net.disconnect();
-      error.textContent = 'Could not join the world. Check your connection and try again.';
-      button.disabled = false;
-      return;
+      return failed('Could not join the world. Check your connection and try again.');
     }
+    button.classList.remove('is-loading');
     error.textContent = '';
     this.spawnAtHome();
     this.begin();
     this.social.show();
     this.hud.toast(
-      `Welcome home, ${name}. Save at the laptop · Enter to chat · P players · J crew missions · Hold V to talk.`,
+      `Welcome home, ${name}. You have nothing but your fists · Gun shops are on the map.`,
     );
   }
   private begin() {
@@ -950,7 +989,10 @@ export class Game implements MissionWorld {
     else this.city.neighborhood.setOwner(this.home, this.net.self?.name ?? null);
     this.appearancePicker?.dispose();
     this.appearancePicker = null;
+    this.creatorOpen = false;
     this.started = true;
+    this.character.arsenal.holster();
+    this.character.equip(this.character.arsenal.slot);
     this.hud.start();
     this.camera.snap();
     this.input.clear();
@@ -959,13 +1001,20 @@ export class Game implements MissionWorld {
       .catch(() => this.hud.toast('Audio is unavailable in this browser. You can still explore.'));
     if (!this.session) {
       this.city.neighborhood.setOwner(this.home, this.save.data.playerName);
-      this.hud.toast(
-        'W A S D to drive · E to step outside · Talk to people with a ◆ marker for work.',
-      );
+      this.hud.toast('W A S D to drive · E to step outside · Hold Tab for the map.');
+      this.hud.toast('You start with your fists. Buy weapons and ammunition at a gun shop.');
     }
   }
   private action(action: Action) {
     if (!this.started) return;
+    if (action === 'mapClose') {
+      this.closeMap();
+      return;
+    }
+    if (this.shop.open) {
+      if (action === 'pause' || action === 'interact') this.shop.close();
+      return;
+    }
     if (this.social.panel && (action === 'pause' || action === 'players' || action === 'jobs')) {
       this.social.toggle(action === 'pause' ? this.social.panel : action);
       return;
@@ -989,15 +1038,15 @@ export class Game implements MissionWorld {
       return;
     }
     if (action === 'pause') {
-      if (this.mapOpen) this.toggleMap();
+      if (this.mapOpen) this.closeMap();
       else this.togglePause();
       return;
     }
-    if (action === 'map' && this.started && !this.paused) {
-      this.toggleMap();
+    if (action === 'map') {
+      if (!this.paused) this.openMap();
       return;
     }
-    if (!this.started || this.paused || this.mapOpen || this.character.vitals.dead) return;
+    if (!this.started || this.paused || this.character.vitals.dead) return;
     if (action === 'accept' && !this.dialogue.offer && this.social.acceptInvite()) return;
     if (action === 'accept' || action === 'decline') {
       this.dialogue.answer(action === 'accept');
@@ -1029,16 +1078,14 @@ export class Game implements MissionWorld {
       if (action === 'weaponNext' || action === 'weaponPrevious')
         this.character.cycleWeapon(action === 'weaponNext' ? 1 : -1);
       else {
-        const slot = Number(action.slice(-1)) - 1;
-        if (!this.character.arsenal.unlocked(slot)) {
-          this.hud.toast(
-            `${WEAPONS[slot].name} unlocks at level ${WEAPONS[slot].level} · Defeat village creatures to earn XP.`,
-          );
+        // Number keys pick from the weapons to hand, in order: 1 is always the fists.
+        const slot = this.character.arsenal.available[Number(action.slice(-1)) - 1];
+        if (slot === undefined) {
+          this.hud.toast('Nothing in that slot · Buy weapons at a gun shop (marked on the map).');
           return;
         }
         this.character.equip(slot);
       }
-      this.hud.toast(this.character.arsenal.weapon.name);
     } else if (action === 'reload' && !this.vehicle) this.character.arsenal.reload();
     else if (action === 'jump' && !this.vehicle) this.jump();
   }
@@ -1101,7 +1148,10 @@ export class Game implements MissionWorld {
   }
   setPause(value: boolean) {
     this.paused = value;
-    if (value) this.input.releaseMouse();
+    if (value) {
+      this.input.releaseMouse();
+      this.settings.mount('pause-settings-mount');
+    }
     // Online the time of day is everyone's: it only moves on when everyone sleeps.
     const time = element<HTMLSelectElement>('time-setting');
     time.disabled = this.net.online;
@@ -1113,25 +1163,60 @@ export class Game implements MissionWorld {
   }
   togglePause() {
     if (!this.started) return;
-    if (this.mapOpen) this.toggleMap();
+    if (this.mapOpen) this.closeMap();
     this.setPause(!this.paused);
   }
-  toggleMap() {
-    if (!this.started) return;
-    this.mapOpen = !this.mapOpen;
-    if (this.mapOpen) {
-      this.input.releaseMouse();
-      this.minimap.open(this.position);
-    }
-    this.input.clear();
+  /**
+   * Hold Tab: the map shows over the game, which keeps running. The mouse moves the map
+   * while it is up, the wheel zooms and a right click marks the middle.
+   */
+  openMap() {
+    if (!this.started || this.mapOpen) return;
+    this.mapOpen = true;
+    this.minimap.open(this.position);
+    this.input.firing = this.input.aiming = false;
     this.character.aiming = false;
-    this.hud.map(this.mapOpen);
+    this.input.map = {
+      pan: (dx, dy) => this.minimap.pan(dx, dy),
+      zoom: (delta) => this.minimap.zoomWheel(delta),
+      mark: () => this.minimap.markCenter(),
+    };
+    this.miniTimer = 0;
+    this.hud.map(true);
+  }
+  closeMap() {
+    if (!this.mapOpen) return;
+    this.mapOpen = false;
+    this.input.map = null;
+    this.hud.map(false);
+  }
+  /** Back to the main menu: the page reloads into it, leaving the world. */
+  exitToMenu() {
+    if (!this.session) this.saveSolo();
+    try {
+      sessionStorage.setItem(MENU_FLAG, '1');
+      if (!this.session) sessionStorage.setItem(SOLO_FLAG, '1');
+    } catch {
+      /* Without session storage the sign-in screen shows first; that is fine. */
+    }
+    this.net.disconnect();
+    location.reload();
+  }
+  /** Solo play keeps everything on this device. */
+  private saveSolo() {
+    if (this.session) return;
+    this.save.write({
+      cash: Math.floor(this.cash),
+      xp: this.progression.xp,
+      distance: Math.floor(this.distance),
+      appearance: this.character.appearance,
+      ...this.character.arsenal.loadout(),
+    });
   }
   /** Change the time of day; `remember` keeps it for the next offline game. */
   setAtmosphere(atmosphere: Atmosphere, remember = true) {
     this.graphics.setAtmosphere(atmosphere);
     this.city.setAtmosphere(atmosphere);
-    this.hud.setAtmosphere(atmosphere);
     if (remember) this.save.write({ atmosphere });
     (element('time-setting') as HTMLSelectElement).value = atmosphere;
   }
@@ -1186,16 +1271,90 @@ export class Game implements MissionWorld {
     };
   }
   earn(amount: number, reason: string) {
+    if (amount <= 0) return;
     this.cash += amount;
-    this.save.write({ cash: this.cash });
-    this.hud.toast(`+$${amount.toLocaleString('en-US')} · ${reason}`);
+    if (!this.session) this.save.write({ cash: this.cash });
+    this.hud.toast(`+${dollars(amount)} · ${reason}`);
     this.audio.cash();
   }
   spend(amount: number) {
     if (this.cash < amount) return false;
     this.cash -= amount;
-    this.save.write({ cash: this.cash });
+    if (!this.session) this.save.write({ cash: this.cash });
     return true;
+  }
+  /** A reward: paid now, or held until the police are lost if they are after the player. */
+  payout(amount: number, reason: string) {
+    if (amount <= 0) return;
+    if (this.wanted.level) this.stash(amount, reason);
+    else this.earn(amount, reason);
+  }
+  /** Stolen cash is only the player's once they get away with it. */
+  stash(amount: number, reason: string) {
+    if (amount <= 0) return;
+    this.loot += amount;
+    this.hud.toast(`${reason} · ${dollars(amount)} · lose the police to keep it`);
+    this.audio.cash();
+  }
+  /** Held cash is paid the moment the police give up. */
+  private settleLoot() {
+    if (!this.loot || this.wanted.level || this.character.vitals.dead) return;
+    const amount = this.loot;
+    this.loot = 0;
+    this.earn(amount, 'Clean getaway');
+  }
+  private loseLoot(why: string) {
+    if (!this.loot) return;
+    this.hud.toast(`${why} · the ${dollars(this.loot)} you were carrying is gone`);
+    this.loot = 0;
+  }
+  // ----- the gun shops -----
+  private browse(venueId: string, name: string) {
+    this.input.releaseMouse();
+    this.input.clear();
+    this.character.aiming = false;
+    this.shop.show(venueId, name, this.character.arsenal);
+  }
+  private buyWeapon(slot: number) {
+    const weapon = WEAPONS[slot];
+    const arsenal = this.character.arsenal;
+    if (!weapon?.price || arsenal.owned.has(slot)) return;
+    if (!this.spend(weapon.price)) {
+      this.hud.toast(
+        `${weapon.name} costs ${dollars(weapon.price)} · You have ${dollars(this.cash)}`,
+      );
+      return;
+    }
+    arsenal.buy(slot);
+    this.character.equip(slot);
+    this.audio.cash();
+    this.hud.toast(
+      weapon.magazine
+        ? `${weapon.name} bought · one magazine loaded · buy more rounds here`
+        : `${weapon.name} bought`,
+    );
+    this.saveSolo();
+    this.shop.render(arsenal);
+  }
+  private buyAmmo(slot: number) {
+    const weapon = WEAPONS[slot];
+    const arsenal = this.character.arsenal;
+    if (!weapon || !arsenal.canCarry(slot)) return;
+    if (!this.spend(weapon.ammoPrice)) {
+      this.hud.toast(`A box costs ${dollars(weapon.ammoPrice)} · You have ${dollars(this.cash)}`);
+      return;
+    }
+    arsenal.addAmmo(slot);
+    this.audio.cash();
+    this.saveSolo();
+    this.shop.render(arsenal);
+  }
+  /** Out of rounds: a dry click and, now and then, where to get more. */
+  private dryFire(weapon: Weapon) {
+    this.audio.empty();
+    if (this.elapsed - this.lastDryFire < 6) return;
+    this.lastDryFire = this.elapsed;
+    this.hud.toast(`${weapon.name} is empty · Buy ammunition at a gun shop`);
   }
   /** Crimes the player commits, as witnessed by the city. */
   private crime(kind: HitKind, killed: boolean, agent?: Agent) {
@@ -1275,7 +1434,12 @@ export class Game implements MissionWorld {
     if (this.elapsed - this.rammedAt < 3 || Math.abs(car.speed) < 3) return;
     for (const cruiser of this.policeCars()) {
       if (cruiser === car || Math.abs(cruiser.position.y - car.position.y) > 2) continue;
-      if (distance2D(car.position, cruiser.position) > car.radius + cruiser.radius + 0.45) continue;
+      // Touching, or within a hand's width of it.
+      const a = car.footprint(),
+        b = cruiser.footprint();
+      a.halfLength += 0.25;
+      a.halfWidth += 0.25;
+      if (!separation(a, b)) continue;
       this.rammedAt = this.elapsed;
       if (this.wanted.report(1)) this.hud.toast('You hit a police car');
       return;
@@ -1312,6 +1476,7 @@ export class Game implements MissionWorld {
           this.hud.toast('Body armor on · Health restored');
           this.audio.cash();
         },
+        (venue) => this.browse(venue.id, venue.name),
       )
     )
       return;
@@ -1386,7 +1551,6 @@ export class Game implements MissionWorld {
     this.camera.angle = car.angle;
     this.camera.snap();
     this.input.orbit = 0;
-    this.hud.setWalking(false);
     const riders = shared?.info.passengers.length ?? 0;
     this.hud.toast(
       riders
@@ -1462,7 +1626,6 @@ export class Game implements MissionWorld {
     this.camera.snap();
     this.input.orbit = 0;
     this.input.clear();
-    this.hud.setWalking(false);
     const driver = shared ? this.net.occupants(shared).driver : null;
     this.hud.toast(
       driver
@@ -1501,7 +1664,6 @@ export class Game implements MissionWorld {
     this.camera.angle = car.angle;
     this.input.orbit = 0;
     this.camera.snap();
-    this.hud.setWalking(true);
   }
   /** What E or Q does at the car nearby. */
   private carPrompt(): { key: string; text: string } | null {
@@ -1621,9 +1783,10 @@ export class Game implements MissionWorld {
   }
   /** Lose the police and a slice of cash; used for both death and arrest. */
   private penalty(share: number, cap: number) {
+    this.loseLoot(this.character.vitals.dead ? 'Wasted' : 'Busted');
     const fee = Math.min(cap, Math.floor(this.cash * share));
     this.cash -= fee;
-    this.save.write({ cash: this.cash });
+    if (!this.session) this.save.write({ cash: this.cash });
     this.wanted.clear();
     this.police.reset();
     this.dialogue.clear();
@@ -1633,7 +1796,7 @@ export class Game implements MissionWorld {
     return fee;
   }
   private busted() {
-    const fee = this.penalty(0.15, 2500);
+    const fee = this.penalty(0.15, 1000);
     if (this.vehicle) {
       this.vehicle.stop();
       this.vehicle.controlled = false;
@@ -1652,13 +1815,13 @@ export class Game implements MissionWorld {
     this.character.mesh.visible = true;
     this.character.angle = Math.PI;
     this.character.speed = this.character.verticalSpeed = 0;
-    this.character.arsenal.reset();
+    this.character.arsenal.holster();
+    this.character.equip(this.character.arsenal.slot);
     this.character.aiming = false;
     this.camera.angle = Math.PI;
     this.camera.snap();
     this.input.clear();
     this.input.orbit = 0;
-    this.hud.setWalking(true);
     this.hud.banner(
       'BUSTED',
       fee ? `Bail and fines · -$${fee.toLocaleString('en-US')}` : 'Released with a warning',
@@ -1685,7 +1848,7 @@ export class Game implements MissionWorld {
       if (this.riding) this.leaveRide();
       if (!this.deathHandled) {
         this.deathHandled = true;
-        const fee = this.penalty(0.1, 1500);
+        const fee = this.penalty(0.1, 500);
         if (fee) this.hud.toast(`Hospital bill · -$${fee.toLocaleString('en-US')}`);
         this.net.broadcast('was wasted.');
       }
@@ -1705,13 +1868,13 @@ export class Game implements MissionWorld {
       this.character.mesh.rotation.set(0, Math.PI, 0);
       this.character.speed = this.character.verticalSpeed = 0;
       this.character.vitals.restore();
-      this.character.arsenal.reset();
+      this.character.arsenal.holster();
+      this.character.equip(this.character.arsenal.slot);
       this.character.grounded = true;
       this.camera.angle = Math.PI;
       this.camera.snap();
       this.input.orbit = 0;
-      this.hud.setWalking(true);
-      this.hud.toast('Discharged from Bay Medical · Health, stamina and ammunition restored.');
+      this.hud.toast('Discharged from Bay Medical · Health and stamina restored.');
       this.deathHospital = null;
       this.deathHandled = false;
       this.findNearby();
@@ -1727,7 +1890,7 @@ export class Game implements MissionWorld {
       elapsed: this.elapsed,
       cash: this.cash,
       say: (agent, text, urgent) => this.dialogue.interrupt(this.speaker(agent, urgent), text),
-      earn: (amount, reason) => this.earn(amount, reason),
+      stash: (amount, reason) => this.stash(amount, reason),
       spend: (amount) => this.spend(amount),
       notify: (text) => this.hud.toast(text),
     };
@@ -1821,13 +1984,12 @@ export class Game implements MissionWorld {
     let hit = false;
     for (const other of [...this.vehicles, ...this.crewPlay.obstacles]) {
       if (other === car || other === this.riding || this.traffic.vehicles.includes(other)) continue;
-      const d = distance2D(car.position, other.position),
-        separation = car.radius + other.radius + 0.3;
-      if (d >= separation || d < 0.001 || Math.abs(car.position.y - other.position.y) > 2) continue;
-      const nx = (car.position.x - other.position.x) / d,
-        nz = (car.position.z - other.position.z) / d;
-      car.position.x += nx * (separation - d);
-      car.position.z += nz * (separation - d);
+      if (distance2D(car.position, other.position) > car.length + other.length) continue;
+      if (Math.abs(car.position.y - other.position.y) > 2) continue;
+      const push = separation(car.footprint(), other.footprint());
+      if (!push) continue;
+      car.position.x += push.x;
+      car.position.z += push.z;
       car.speed *= -0.25;
       car.velocity.multiplyScalar(-0.2);
       hit = true;
@@ -1896,7 +2058,7 @@ export class Game implements MissionWorld {
             this.city,
             this.monsters,
           );
-          this.audio.attack(this.character.arsenal.slot);
+          this.audio.attack(this.character.arsenal.weapon);
           if (this.character.arsenal.weapon.magazine) {
             this.lastShot = this.elapsed;
             this.heists.gunfire(this.character.position);
@@ -1914,6 +2076,10 @@ export class Game implements MissionWorld {
             if (this.combat.lastShot)
               this.net.shot(this.combat.lastShot.from, this.combat.lastShot.to);
           }
+        }
+        if (this.character.arsenal.dry) {
+          this.character.arsenal.dry = false;
+          this.dryFire(this.character.arsenal.weapon);
         }
         const hospital = this.city.landmarks.find(
           (l) => l.kind === 'hospital' && distance2D(l.entrance, this.character.position) < 7,
@@ -1963,9 +2129,6 @@ export class Game implements MissionWorld {
           `Sprint complete · ${time.toFixed(1)} seconds${record ? ' · NEW PERSONAL BEST' : ''}`,
         );
         this.audio.checkpoint();
-        element('activity-title').textContent = 'That was a good run.';
-        element('activity-description').textContent =
-          `Personal best: ${this.save.data.bestTime?.toFixed(1)} s · Press M to race again.`;
       } else if (event === 'failed') this.hud.toast('Time’s up. Press M for another run.');
     }
     this.traffic.update(dt, this.position, this.vehicle, this.elapsed, this.city);
@@ -1992,7 +2155,7 @@ export class Game implements MissionWorld {
           const side = dx * Math.cos(car.angle) - dz * Math.sin(car.angle),
             ahead = dx * Math.sin(car.angle) + dz * Math.cos(car.angle);
           if (
-            Math.abs(side) < car.radius + 0.4 &&
+            Math.abs(side) < car.halfWidth + 0.4 &&
             Math.abs(ahead) < car.length / 2 + 0.4 &&
             Math.abs(agent.position.y - car.position.y) < 2
           ) {
@@ -2010,24 +2173,13 @@ export class Game implements MissionWorld {
         }
       }
       if (!this.vehicle && !this.riding && !this.character.vitals.dead) {
+        // A body is stopped by a car's exact outline, and struck by one that moves.
         for (const car of this.vehicles) {
-          const dx = this.character.position.x - car.position.x,
-            dz = this.character.position.z - car.position.z;
-          const side = dx * Math.cos(car.angle) - dz * Math.sin(car.angle);
-          const ahead = dx * Math.sin(car.angle) + dz * Math.cos(car.angle);
-          if (
-            Math.abs(side) < car.radius + 0.4 &&
-            Math.abs(ahead) < car.length / 2 + 0.4 &&
-            Math.abs(this.character.position.y - car.position.y) < 2
-          ) {
-            this.character.vitals.damage(impactDamage(car.speed), 'struck');
-            const push = side >= 0 ? 1 : -1;
-            this.character.position.x +=
-              Math.cos(car.angle) * push * (car.radius + 0.45 - Math.abs(side));
-            this.character.position.z -=
-              Math.sin(car.angle) * push * (car.radius + 0.45 - Math.abs(side));
-            this.city.resolve(this.character.position, 0.4, 0, 0, this.character.position.y - 0.3);
-          }
+          if (distance2D(this.character.position, car.position) > car.length) continue;
+          if (Math.abs(this.character.position.y - car.position.y) > 2) continue;
+          if (!pushCircle(car.footprint(), this.character.position, 0.4)) continue;
+          this.character.vitals.damage(impactDamage(car.speed), 'struck');
+          this.city.resolve(this.character.position, 0.4, 0, 0, this.character.position.y - 0.3);
         }
       }
     }
@@ -2036,9 +2188,16 @@ export class Game implements MissionWorld {
       this.police.update(dt, this.character, this.vehicle, this.elapsed);
       const lost = this.wanted.update(dt, this.police.sees(this.focus));
       if (lost) {
-        this.hud.banner('LOST THEM', 'The police have given up the search', 'good');
+        this.hud.banner(
+          'LOST THEM',
+          this.loot
+            ? `You got away with ${dollars(this.loot)}`
+            : 'The police have given up the search',
+          'good',
+        );
         this.audio.checkpoint();
       }
+      this.settleLoot();
       this.arrests(dt);
       this.missions.update(dt);
       this.crewPlay.update(dt);
@@ -2160,17 +2319,22 @@ export class Game implements MissionWorld {
     const dt = this.lastTime ? Math.min((time - this.lastTime) / 1000, 0.1) : 1 / 60;
     this.lastTime = time;
     if (!this.started) {
-      this.appearancePicker?.render(dt, this.graphics.renderer);
+      if (this.creatorOpen) this.appearancePicker?.render(dt, this.graphics.renderer);
       requestAnimationFrame((next) => this.frame(next));
       return;
     }
-    const frozen = this.paused || this.mapOpen || this.panelFrozen;
+    // Online the world never waits; solo, the pause menu (and a panel) hold the game.
+    const frozen = !this.session && (this.paused || this.panelFrozen);
     if (!frozen) {
       this.accumulator += dt;
       while (this.accumulator >= 1 / 60) {
         this.update(1 / 60);
         this.accumulator -= 1 / 60;
       }
+    }
+    // Other players' cars move first, so the camera follows a ridden car where it is now.
+    this.net.update(frozen ? 0 : dt);
+    if (!frozen) {
       this.camera.update(
         dt,
         this.vehicle ?? this.riding,
@@ -2181,9 +2345,8 @@ export class Game implements MissionWorld {
         this.starter,
         !this.vehicle && !!this.riding,
       );
+      this.updateOccupant(dt);
     }
-    this.net.update(frozen ? 0 : dt);
-    if (!frozen) this.updateOccupant(dt);
     this.revealClimber();
     if (this.session) this.updateOnline(dt);
     this.hud.updateVitals(this.character, this.vehicle, this.respawnTimer, this.combat);
@@ -2210,8 +2373,13 @@ export class Game implements MissionWorld {
       );
       this.hud.prompt(this.character.vitals.dead ? null : this.prompt);
       this.hud.money(this.cash);
+      this.hud.held(this.loot + this.crewHeld);
       this.hud.wanted(this.wanted.level, this.wanted.searching);
-      this.hud.armor(this.character.vitals.armor);
+      if (
+        this.shop.open &&
+        (this.vehicle || this.character.vitals.dead || !this.heists.shopAt(this.character.position))
+      )
+        this.shop.close();
       this.hud.objective(this.missions.active);
       this.hud.updateProgress(this.progression, this.monsters, this.position);
     }
@@ -2339,6 +2507,7 @@ export class Game implements MissionWorld {
   getDiagnostics() {
     return {
       started: this.started,
+      elapsed: this.elapsed,
       appearance: { ...this.character.appearance },
       referenceAssetsReady: this.assetsReady,
       referenceVehicles: this.vehicles.filter((car) => car.referenceModel).length,
@@ -2365,10 +2534,12 @@ export class Game implements MissionWorld {
       activeRockets: this.combat.activeRockets,
       level: this.progression.level,
       xp: this.progression.xp,
-      unlockedWeapons: WEAPONS.filter((weapon) => weapon.level <= this.progression.level).map(
-        (weapon) => weapon.name,
-      ),
+      unlockedWeapons: this.character.arsenal.available.map((slot) => WEAPONS[slot].name),
+      ownedWeapons: [...this.character.arsenal.owned],
       ammo: this.character.arsenal.ammo[this.character.arsenal.slot],
+      reserve: this.character.arsenal.reserve[this.character.arsenal.slot],
+      loot: this.loot,
+      shop: this.shop.open,
       reloading: this.character.arsenal.reloading,
       injuredPedestrians: this.crowd.walkers.filter((w) => w.health > 0 && w.injured).length,
       deadPedestrians: this.crowd.walkers.filter((w) => w.health <= 0).length,

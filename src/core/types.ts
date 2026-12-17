@@ -40,6 +40,7 @@ export type Action =
   | 'camera'
   | 'race'
   | 'map'
+  | 'mapClose'
   | 'pause'
   | 'reset'
   | 'horn'
@@ -81,6 +82,12 @@ export interface SaveData {
   /** Ids of finished story missions. */
   missions: string[];
   voice: 'speech' | 'babble' | 'off';
+  /** Mouse look speed, and the share of it kept while aiming. */
+  sensitivity: number;
+  aimSensitivity: number;
+  /** Weapons bought at the gun shops and the rounds carried for each slot. */
+  weapons: number[];
+  ammo: number[];
   playerName: string;
   netServer: string;
   netRoom: string;

@@ -110,7 +110,7 @@ export class ReferenceAssets {
     const model = this.vehicles.get(vehicle.kind);
     if (model) vehicle.useModel(model);
   }
-  load(onProgress: (message: string) => void = () => {}) {
+  load(onProgress: (message: string, fraction?: number) => void = () => {}) {
     return (this.pending ??= this.loadAll(onProgress).catch((error) => {
       this.pending = null;
       throw new ReferenceAssetError(
@@ -118,11 +118,13 @@ export class ReferenceAssets {
       );
     }));
   }
-  private async loadAll(onProgress: (message: string) => void) {
+  private async loadAll(onProgress: (message: string, fraction?: number) => void) {
     let completed = 0;
+    const total = 36 + VEHICLE_KINDS.length;
     const progress = () =>
       onProgress(
-        `Loading characters, vehicles and world assets… ${++completed} / ${36 + VEHICLE_KINDS.length}`,
+        `Loading people, cars and the world · ${++completed} / ${total}`,
+        completed / total,
       );
     const loader = new GLTFLoader(),
       textures = new THREE.TextureLoader();

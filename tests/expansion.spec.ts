@@ -8,7 +8,7 @@ import { Avatar } from '../src/entities/Avatar.js';
 import { Character } from '../src/entities/Character.js';
 import { Monsters } from '../src/entities/Monsters.js';
 import { DEFAULT_APPEARANCE } from '../src/core/Appearance.js';
-import { Arsenal } from '../src/game/Weapons.js';
+import { Arsenal, FISTS } from '../src/game/Weapons.js';
 import { Progression } from '../src/game/Progression.js';
 import { Combat } from '../src/game/Combat.js';
 import { VILLAGES } from '../src/world/Terrain.js';
@@ -109,10 +109,11 @@ test('library animation retargets both character bodies without moving the physi
 test('all weapons stay attached to the animated hand and reference gun geometry survives switching', () => {
   const character = new Character(new THREE.Scene());
   character.arsenal.level = 4;
+  for (const slot of [0, 1, 2, 3, 4, 5, 6]) character.arsenal.buy(slot);
   character.useReference(assets, { ...DEFAULT_APPEARANCE, hair: 'bald' });
   const input = controls();
   input.aiming = true;
-  for (const slot of [1, 2, 3, 4, 5, 6, 7, 8, 0, 2]) {
+  for (const slot of [1, 2, 3, 4, 5, 6, 7, 8, 0, FISTS, 2]) {
     character.equip(slot);
     for (let i = 0; i < 30; i++) character.update(1 / 60, input, emptyCity(), 0);
     expect(character.weaponMesh.parent!.name).toBe('hand_r');
@@ -131,35 +132,65 @@ test('all weapons stay attached to the animated hand and reference gun geometry 
   expect(assets.weapons.get('SniperRifle_1')!.userData.muzzle[2]).toBeLessThan(-0.9);
 });
 
-test('weapon cycling skips locked swords, unlocks at levels 2 and 4, and preserves magazine rules', () => {
+test('only bought weapons and earned swords come to hand, and rounds follow the magazine rules', () => {
   const arsenal = new Arsenal(),
     progress = new Progression();
+  // A new player has their fists and nothing else.
+  expect(arsenal.slot).toBe(FISTS);
+  expect(arsenal.available).toEqual([FISTS]);
+  expect(arsenal.equip(1)).toBe(false);
+  expect(arsenal.cycle(1)).toBe(FISTS);
+  // A bought gun comes with one magazine and no spare rounds.
+  expect(arsenal.buy(1)).toBe(true);
+  expect(arsenal.buy(1)).toBe(false);
+  expect([arsenal.ammo[1], arsenal.reserve[1]]).toEqual([12, 0]);
+  arsenal.buy(6);
+  expect(arsenal.available).toEqual([FISTS, 1, 6]);
   arsenal.equip(6);
-  expect(arsenal.cycle(1)).toBe(0);
+  expect(arsenal.cycle(1)).toBe(FISTS);
   expect(arsenal.cycle(-1)).toBe(6);
   expect(arsenal.equip(7)).toBe(false);
   expect(arsenal.equip(NaN)).toBe(false);
+  // Swords are earned by level, never bought.
   progress.award(100);
   arsenal.level = progress.level;
   expect(arsenal.cycle(1)).toBe(7);
-  expect(arsenal.cycle(1)).toBe(0);
+  expect(arsenal.cycle(1)).toBe(FISTS);
   progress.award(380);
   arsenal.level = progress.level;
   expect(progress.level).toBe(4);
   expect(arsenal.equip(8)).toBe(true);
+  arsenal.buy(5);
   arsenal.equip(5);
   expect(arsenal.update(2, true)).toBe(true);
   expect(arsenal.update(2, true)).toBe(false);
   arsenal.update(0.1, false);
   expect(arsenal.update(0.1, true)).toBe(true);
   expect(arsenal.ammo[5]).toBe(3);
+  // The bazooka fires its one rocket, then clicks dry: there is nothing spare to load.
   arsenal.equip(6);
   arsenal.update(2, false);
   expect(arsenal.update(0.1, true)).toBe(true);
   expect(arsenal.ammo[6]).toBe(0);
   arsenal.update(2, false);
   expect(arsenal.update(0.1, true)).toBe(false);
+  expect(arsenal.dry).toBe(true);
+  expect(arsenal.reloading).toBe(0);
+  // A box of rockets from the shop: the next pull reloads.
+  expect(arsenal.addAmmo(6)).toBe(true);
+  expect(arsenal.reserve[6]).toBe(2);
+  arsenal.update(2, false);
+  expect(arsenal.update(0.1, true)).toBe(false);
   expect(arsenal.reloading).toBeGreaterThan(0);
+  // Saved as rounds per weapon; a save cannot grant swords, unknown slots or extra rounds.
+  const saved = arsenal.loadout();
+  expect(saved.weapons).toEqual([1, 5, 6]);
+  const restored = new Arsenal();
+  restored.apply(saved);
+  expect(restored.rounds(6)).toBe(arsenal.rounds(6));
+  restored.apply({ weapons: [7, 99, 1], ammo: [0, 9999] });
+  expect([...restored.owned]).toEqual([1]);
+  expect(restored.rounds(1)).toBe(132);
 });
 
 test('medieval modules assemble into instanced houses at terrain height', () => {
@@ -245,6 +276,8 @@ test('sniper shots hit creatures at range and buildings stop both bullets and sp
   creature.position.set(0, 0, -100);
   const character = new Character(scene);
   character.position.set(0, 0.3, 0);
+  character.arsenal.buy(5);
+  character.arsenal.buy(6);
   character.equip(5);
   character.aiming = true;
   const camera = new THREE.PerspectiveCamera(16, 1, 0.1, 1000);
@@ -284,6 +317,7 @@ test('aiming camera smoothly scopes, restores view, and is blocked by nearby bui
     input = controls(),
     city = emptyCity();
   character.position.set(0, 0.3, 0);
+  character.arsenal.buy(5);
   character.equip(5);
   character.aiming = true;
   for (let i = 0; i < 90; i++) chase.update(1 / 60, null, character, input, city, false, null!);

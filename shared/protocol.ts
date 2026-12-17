@@ -3,7 +3,23 @@
  * free of imports, so Node and Vite load it unchanged. Everything that arrives from the
  * network is validated with the parsers at the bottom before use.
  */
-export const PROTOCOL_VERSION = 4;
+export const PROTOCOL_VERSION = 5;
+
+/** Money rules both sides keep. */
+export const ECONOMY = Object.freeze({
+  /** What a new player starts with. */
+  startCash: 500,
+  /** The most one bank job pays. */
+  bankTake: 3000,
+});
+/**
+ * Gun shop prices by weapon slot (0: not for sale), and the most rounds, loaded and
+ * spare, a player can carry for each. Slot 9 is the bare fists.
+ */
+export const WEAPON_PRICES: readonly number[] = Object.freeze([
+  100, 350, 2200, 1500, 1200, 3500, 6000, 0, 0, 0,
+]);
+export const MAX_ROUNDS: readonly number[] = Object.freeze([0, 132, 390, 70, 440, 45, 9, 0, 0, 0]);
 
 /** Limits both sides enforce. */
 export const LIMITS = Object.freeze({
@@ -73,6 +89,8 @@ export interface PlayerState {
   cops?: CopSnapshot;
   /** Up a tree. */
   climb?: ClimbPose;
+  /** The sender's clock (seconds) when this was taken, so others can replay it smoothly. */
+  t?: number;
 }
 
 /**
@@ -146,6 +164,9 @@ export interface Progress {
   /** The car parked in the player's driveway. */
   car: { kind: string; color: number };
   stats: { coop: number; races: number; kills: number };
+  /** Weapons bought at the gun shops (slots), and the rounds carried for each slot. */
+  weapons: number[];
+  ammo: number[];
 }
 
 export interface PlayerInfo {
@@ -301,6 +322,8 @@ export type ServerMessage =
   | { type: 'coop'; mission: CoopState | null }
   | { type: 'coop-result'; title: string; passed: boolean; detail: string }
   | { type: 'reward'; cash: number; xp: number; reason: string }
+  /** A crew reward kept back until this player loses the police (0 when it is settled). */
+  | { type: 'held'; cash: number; reason: string }
   | { type: 'saved'; at: number }
   | { type: 'save-denied'; reason: string }
   | { type: 'evict'; x: number; z: number }
@@ -381,17 +404,6 @@ const KIND = /^[a-z0-9]{1,24}$/;
 const slot = (v: unknown): v is number =>
   finite(v) && Number.isInteger(v) && v >= 0 && v < LIMITS.garage;
 
-/** Letters, digits, spaces and a little punctuation; trimmed and capped. */
-export function cleanName(name: unknown): string {
-  if (typeof name !== 'string') return '';
-  return name
-    .normalize('NFKC')
-    .replace(/[^\p{L}\p{N} _.-]/gu, '')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, LIMITS.name);
-}
-
 /** Printable text only: control characters and angle brackets are removed. */
 export function cleanText(text: unknown, max: number = LIMITS.chat): string {
   if (typeof text !== 'string') return '';
@@ -438,6 +450,7 @@ export function parseState(m: Obj): PlayerState | null {
     health: Math.max(0, Math.min(200, m.health as number)),
     wanted: Math.max(0, Math.min(5, Math.floor(m.wanted as number))),
   };
+  if (finite(m.t) && m.t >= 0) state.t = m.t;
   if (
     isObj(m.vehicle) &&
     carId(m.vehicle.id) &&
@@ -563,7 +576,23 @@ export function parseProgress(v: unknown): Progress | null {
       color: finite(car.color) ? car.color & 0xffffff : 0x7ac9bb,
     },
     stats: { coop: count(stats.coop), races: count(stats.races), kills: count(stats.kills) },
+    ...parseLoadout(v.weapons, v.ammo),
   };
+}
+
+/** Owned weapons (only ones for sale, each once) and rounds within what they can carry. */
+export function parseLoadout(weapons: unknown, ammo: unknown) {
+  const owned = Array.isArray(weapons)
+    ? [...new Set(weapons)]
+        .filter((n): n is number => Number.isInteger(n) && (WEAPON_PRICES[n as number] ?? 0) > 0)
+        .sort((a, b) => a - b)
+    : [];
+  const rounds = WEAPON_PRICES.map((_, slot) => {
+    const n = Array.isArray(ammo) ? ammo[slot] : 0;
+    if (!owned.includes(slot) || !finite(n)) return 0;
+    return Math.max(0, Math.min(MAX_ROUNDS[slot], Math.floor(n)));
+  });
+  return { weapons: owned, ammo: rounds };
 }
 
 function parseSignal(v: unknown): RtcSignal | null {

@@ -1,3 +1,4 @@
+import { blank, type Footprint } from '../core/Footprint.js';
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
@@ -105,6 +106,8 @@ export interface VehicleWorld {
     direction?: number,
     y?: number,
   ): boolean;
+  /** Move a car's footprint out of everything solid; true when it touched something. */
+  resolveFootprint?(footprint: Footprint, speed?: number, direction?: number, y?: number): boolean;
   groundAt?(x: number, z: number, y: number, step?: number): number;
 }
 
@@ -127,6 +130,19 @@ export class Vehicle {
   get length() {
     return this.specs.length;
   }
+  get halfWidth() {
+    return this.specs.width / 2;
+  }
+  /** The car's rectangle on the ground, where it is now. */
+  footprint(out: Footprint = blank()) {
+    out.x = this.position.x;
+    out.z = this.position.z;
+    out.angle = this.angle;
+    out.halfLength = this.specs.length / 2;
+    out.halfWidth = this.specs.width / 2;
+    return out;
+  }
+  private readonly shape = blank();
   speed = 0;
   angle = 0;
   velocity = new THREE.Vector2();
@@ -451,9 +467,16 @@ export class Vehicle {
     this.position.x += this.velocity.x * dt;
     this.position.z += this.velocity.y * dt;
     const floor = this.position.y - 0.05;
-    let hit = city.resolve(this.position, this.radius, this.speed, this.angle, floor);
-    // Resolve both ends of the footprint, so the nose and tail cannot enter walls or poles.
-    for (const side of [-1, 1]) {
+    let hit = false;
+    if (city.resolveFootprint) {
+      // The car's exact rectangle against walls and props: it fits any gap it is narrower than.
+      const shape = this.footprint(this.shape);
+      hit = city.resolveFootprint(shape, this.speed, this.angle, floor);
+      this.position.x = shape.x;
+      this.position.z = shape.z;
+    } else hit = city.resolve(this.position, this.radius, this.speed, this.angle, floor);
+    // Without footprints, resolve both ends so the nose and tail cannot enter walls.
+    for (const side of city.resolveFootprint ? [] : [-1, 1]) {
       const reach = Math.max(0, this.length / 2 - this.radius);
       const probe = {
         x: this.position.x + direction.x * reach * side,

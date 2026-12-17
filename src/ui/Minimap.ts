@@ -38,7 +38,7 @@ export const LEGEND: readonly { color: string; label: string; title: string; det
     color: '#e07dff',
     label: '⚑',
     title: 'Your marker',
-    detail: 'Right-click the map to set it; the route line leads there.',
+    detail: 'Right click marks the middle of the map; a line leads there.',
   },
   {
     color: '#ffd34d',
@@ -59,6 +59,7 @@ export const LEGEND: readonly { color: string; label: string; title: string; det
   { color: '#8fb3ff', label: 'P', title: 'Police', detail: 'Where the busted end up.' },
   { color: '#96d7fa', label: 'S', title: 'School', detail: 'A quiet landmark.' },
   { color: '#89e9df', label: '◆', title: 'Store', detail: 'Shop, or hold it up.' },
+  { color: '#ff9a5c', label: '⌖', title: 'Gun shop', detail: 'Weapons and ammunition.' },
   { color: '#c1ee80', label: '⌂', title: 'Safehouse', detail: 'Sleep and buy armor.' },
   { color: '#f4f1de', label: '⌂', title: 'Your house', detail: 'Save at the laptop.' },
   {
@@ -92,6 +93,7 @@ const AREAS = [
   { name: 'SUNDUST DESERT', x: 1800, z: 1700 },
 ];
 
+const FONT = "'Jost Variable', Jost, sans-serif";
 const MINI_ZOOM = 0.55;
 const MAX_ZOOM = 4;
 
@@ -122,6 +124,8 @@ export class Minimap {
     race: Race;
   } | null = null;
   private drag: { x: number; y: number; moved: boolean } | null = null;
+  /** The big map keeps the player in the middle until it is moved by hand. */
+  private follow = true;
   constructor(private readonly city: City) {
     this.miniCanvas = document.getElementById('minimap') as HTMLCanvasElement;
     this.fullCanvas = document.getElementById('city-map') as HTMLCanvasElement;
@@ -146,20 +150,23 @@ export class Minimap {
         detail: style.detail,
       });
     }
-    for (const venue of city.venues)
+    const VENUE_ICONS = {
+      bank: { color: '#efce83', label: '$', detail: 'Bank · the vault is inside.' },
+      store: { color: '#89e9df', label: '◆', detail: 'Store · buy supplies, or hold it up.' },
+      gunshop: { color: '#ff9a5c', label: '⌖', detail: 'Gun shop · weapons and ammunition.' },
+      safehouse: { color: '#c1ee80', label: '⌂', detail: 'Safehouse · sleep, heal and buy armor.' },
+    } as const;
+    for (const venue of city.venues) {
+      const icon = VENUE_ICONS[venue.kind as keyof typeof VENUE_ICONS] ?? VENUE_ICONS.safehouse;
       this.staticIcons.push({
         x: venue.door.x,
         z: venue.door.z,
-        color: venue.kind === 'bank' ? '#efce83' : venue.kind === 'store' ? '#89e9df' : '#c1ee80',
-        label: venue.kind === 'bank' ? '$' : venue.kind === 'store' ? '◆' : '⌂',
+        color: icon.color,
+        label: icon.label,
         title: titleCase(venue.name),
-        detail:
-          venue.kind === 'store'
-            ? 'Store · buy supplies, or hold it up.'
-            : venue.kind === 'bank'
-              ? 'Bank · the vault is inside.'
-              : 'Safehouse · sleep, heal and buy armor.',
+        detail: icon.detail,
       });
+    }
     for (const village of VILLAGES)
       this.staticIcons.push({
         x: village.x,
@@ -167,7 +174,7 @@ export class Minimap {
         color: '#e5b9a3',
         label: '⚔',
         title: village.name,
-        detail: 'Creature village · defeat creatures for XP and new weapons.',
+        detail: 'Creature village · defeat creatures for XP.',
       });
     this.staticIcons.push({
       x: RACE.checkpoints[0].x,
@@ -181,8 +188,33 @@ export class Minimap {
   }
   /** The big map opens centered on the player, zoomed to show the neighborhood. */
   open(position: Position2D) {
-    this.view = { x: position.x, z: position.z, zoom: 0.55 };
+    this.view = { x: position.x, z: position.z, zoom: this.view.zoom || 0.55 };
+    this.follow = true;
     this.clampView();
+  }
+  /** Mouse movement while the map is held open (the pointer stays locked to the game). */
+  pan(dx: number, dy: number) {
+    this.follow = false;
+    this.view.x += dx / this.view.zoom;
+    this.view.z += dy / this.view.zoom;
+    this.clampView();
+    this.redraw();
+  }
+  /** The wheel while the map is held open: zoom about the middle. */
+  zoomWheel(delta: number) {
+    this.zoomBy(Math.exp(-delta * 0.0015));
+  }
+  /** Right click while the map is held open: mark the middle, or clear a marker there. */
+  markCenter() {
+    const marker = this.waypoint;
+    if (
+      marker &&
+      Math.hypot(marker.x - this.view.x, marker.z - this.view.z) * this.view.zoom < 18
+    ) {
+      this.setWaypoint(null);
+      return;
+    }
+    this.setWaypoint({ x: this.view.x, z: this.view.z });
   }
   setRoute(route: readonly Position2D[] | null, color = '#e07dff') {
     this.route = route;
@@ -303,7 +335,7 @@ export class Minimap {
     ctx.arc(nx, ny, 8, 0, Math.PI * 2);
     ctx.fill();
     ctx.fillStyle = '#ff8b7a';
-    ctx.font = 'bold 10px Arial';
+    ctx.font = `600 10px ${FONT}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText('N', nx, ny + 0.5);
@@ -315,6 +347,10 @@ export class Minimap {
     const fitted = this.fit(this.fullCanvas);
     if (!fitted) return;
     const { ctx, width, height } = fitted;
+    if (this.follow) {
+      this.view.x = position.x;
+      this.view.z = position.z;
+    }
     const { zoom } = this.view;
     const toScreen = (x: number, z: number) => ({
       x: width / 2 + (x - this.view.x) * zoom,
@@ -341,7 +377,7 @@ export class Minimap {
     // Area names.
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.font = '600 12px Arial';
+    ctx.font = `600 12px ${FONT}`;
     ctx.fillStyle = '#a9c6c2';
     for (const area of AREAS) {
       const p = toScreen(area.x, area.z);
@@ -502,7 +538,7 @@ export class Minimap {
       this.arrow(ctx, x, y, mapTurn - blip.heading, r * 0.85, blip.color);
       if (blip.label) {
         ctx.fillStyle = '#e8f3ef';
-        ctx.font = `bold ${Math.round(r * 0.85)}px Arial`;
+        ctx.font = `bold ${Math.round(r * 0.85)}px ${FONT}`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'bottom';
         ctx.fillText(blip.label, x, y - r);
@@ -526,7 +562,7 @@ export class Minimap {
     }
     if (blip.label) {
       ctx.fillStyle = blip.ring ? blip.color : '#13262d';
-      ctx.font = `bold ${Math.round(r * 1.05)}px Arial`;
+      ctx.font = `bold ${Math.round(r * 1.05)}px ${FONT}`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(blip.label, x, y + 1);
@@ -618,6 +654,7 @@ export class Minimap {
         const dx = event.clientX - this.drag.x,
           dy = event.clientY - this.drag.y;
         if (Math.abs(dx) + Math.abs(dy) > 2) this.drag.moved = true;
+        this.follow = false;
         this.drag.x = event.clientX;
         this.drag.y = event.clientY;
         this.view.x -= dx / this.view.zoom;

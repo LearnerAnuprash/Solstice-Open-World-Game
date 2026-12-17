@@ -1,6 +1,7 @@
 import { api, ApiError, type Account, type CodeChallenge, type ServerConfig } from '../net/Api.js';
 import { allowedProvider } from '../../shared/email.js';
 import { element } from './HUD.js';
+import { UsernameField } from './UsernameField.js';
 
 export interface Session {
   account: Account;
@@ -39,7 +40,7 @@ function loadGoogle(): Promise<GoogleIdentity | null> {
   });
 }
 
-type View = 'login' | 'register' | 'code';
+type View = 'login' | 'register' | 'code' | 'username';
 
 const COPY: Record<View, { eyebrow: string; title: string; lede: string; link: string }> = {
   login: {
@@ -55,18 +56,16 @@ const COPY: Record<View, { eyebrow: string; title: string; lede: string; link: s
     link: 'Log in',
   },
   code: { eyebrow: 'ONE MORE STEP', title: 'CHECK YOUR EMAIL', lede: '', link: '' },
+  username: {
+    eyebrow: 'ONE LAST THING',
+    title: 'PICK A USERNAME',
+    lede: 'It is your name in Bay City: on your house, in chat and on the leaderboard. It can’t be changed later.',
+    link: '',
+  },
 };
 
 const PROVIDERS = 'Gmail, Outlook, Yahoo, iCloud or Proton';
 
-/** The same rules the server applies, so most mistakes show before a round trip. */
-function usernameProblem(name: string) {
-  if (name.length < 3) return 'At least 3 characters.';
-  if (name.length > 16) return 'At most 16 characters.';
-  if (!/^[A-Za-z0-9_.]+$/.test(name)) return 'Only letters, numbers, dots and underscores.';
-  if (!/[A-Za-z]/.test(name)) return 'Needs at least one letter.';
-  return null;
-}
 function passwordProblem(password: string) {
   if (password.length < 8) return 'Use at least 8 characters for your password.';
   if (!/[a-z]/i.test(password) || !/[0-9\W_]/.test(password))
@@ -104,18 +103,21 @@ const message = (reason: unknown, fallback = 'Something went wrong. Try again.')
 
 /**
  * The sign-in screen. Resolves with the signed-in account, or null when the player
- * chooses to play solo. A session cookie that is still valid skips the screen.
+ * chooses to play solo. A session cookie that is still valid skips the screen, unless the
+ * account still needs a username (accounts made with Google start without one).
  */
-export async function signIn(config: ServerConfig): Promise<Session | null> {
+export async function signIn(config: ServerConfig, solo = false): Promise<Session | null> {
   element('loading-message').textContent = 'Checking your session…';
   const existing = await api.me().catch(() => null);
-  if (existing) return { account: existing, config };
+  if (existing?.username) return { account: existing, config };
+  if (!existing && solo) return null;
 
   const screen = element('auth');
   const forms = {
     login: element<HTMLFormElement>('login-form'),
     register: element<HTMLFormElement>('register-form'),
     code: element<HTMLFormElement>('code-form'),
+    username: element<HTMLFormElement>('username-form'),
   };
   const tabs = { login: element('tab-login'), register: element('tab-register') };
   const login = {
@@ -125,12 +127,21 @@ export async function signIn(config: ServerConfig): Promise<Session | null> {
     error: element('login-error'),
     submit: element<HTMLButtonElement>('login-submit'),
   };
+  const regName = new UsernameField(
+    forms.register.querySelector('[data-username="reg"]')!,
+    'reg-username',
+  );
+  const pick = {
+    name: new UsernameField(
+      forms.username.querySelector('[data-username="pick"]')!,
+      'pick-username',
+    ),
+    error: element('username-error'),
+    submit: element<HTMLButtonElement>('username-submit'),
+  };
   const reg = {
     first: element<HTMLInputElement>('reg-first'),
     last: element<HTMLInputElement>('reg-last'),
-    username: element<HTMLInputElement>('reg-username'),
-    usernameField: element('reg-username-field'),
-    usernameNote: element('reg-username-note'),
     email: element<HTMLInputElement>('reg-email'),
     emailNote: element('reg-email-note'),
     password: element<HTMLInputElement>('reg-password'),
@@ -172,24 +183,9 @@ export async function signIn(config: ServerConfig): Promise<Session | null> {
         note.dataset.state = '';
       }
     }
-    if (input === reg.username) {
-      if (problem) reg.usernameField.dataset.state = 'bad';
-      else if (reg.usernameField.dataset.state === 'bad') reg.usernameField.dataset.state = '';
-    }
   };
-  /** A username the server said no to, and why. */
-  let refused = { name: '', reason: '' };
   const regChecks = new Map<HTMLInputElement, () => string | null>([
     [reg.first, () => (reg.first.value.trim() ? null : 'Enter your first name.')],
-    [
-      reg.username,
-      () => {
-        const name = reg.username.value.trim();
-        if (!name) return 'Choose a username.';
-        if (name.toLowerCase() === refused.name.toLowerCase()) return refused.reason;
-        return usernameProblem(name);
-      },
-    ],
     [
       reg.email,
       () => {
@@ -218,12 +214,13 @@ export async function signIn(config: ServerConfig): Promise<Session | null> {
       if (input.value.trim()) touched.add(input);
       if (touched.has(input)) validate(input);
     });
-    if (input !== reg.username)
-      input.addEventListener('input', () => {
-        reg.error.textContent = '';
-        if (touched.has(input)) validate(input);
-      });
+    input.addEventListener('input', () => {
+      reg.error.textContent = '';
+      if (touched.has(input)) validate(input);
+    });
   }
+  regName.onEdit = () => (reg.error.textContent = '');
+  pick.name.onEdit = () => (pick.error.textContent = '');
 
   const loginChecks = new Map<HTMLInputElement, () => string | null>([
     [login.id, () => (login.id.value.trim() ? null : 'Enter your email or username.')],
@@ -259,7 +256,10 @@ export async function signIn(config: ServerConfig): Promise<Session | null> {
     element('gate-title').textContent = copy.title;
     const lede = element('gate-lede-text');
     const link = element('gate-switch');
-    if (next === 'code' && pending) {
+    if (next === 'username') {
+      lede.textContent = copy.lede;
+      link.classList.add('hidden');
+    } else if (next === 'code' && pending) {
       lede.replaceChildren(
         'We sent a 6-digit code to ',
         Object.assign(document.createElement('b'), { textContent: pending.email }),
@@ -280,12 +280,14 @@ export async function signIn(config: ServerConfig): Promise<Session | null> {
     for (const [name, tab] of Object.entries(tabs))
       if (name === flow) tab.setAttribute('aria-current', 'page');
       else tab.removeAttribute('aria-current');
-    element('gate-alt').classList.toggle('hidden', next === 'code');
+    element('gate-alt').classList.toggle('hidden', next === 'code' || next === 'username');
+    screen.querySelector('.gate-tabs')!.classList.toggle('hidden', next === 'username');
     screen.dataset.view = next;
     setCopy(next);
     if (!focus) return;
     if (next === 'login') (login.id.value ? login.password : login.id).focus();
     else if (next === 'register') reg.first.focus();
+    else if (next === 'username') pick.name.focus();
     else code.input.focus();
   };
 
@@ -301,45 +303,6 @@ export async function signIn(config: ServerConfig): Promise<Session | null> {
       input.focus();
     });
   }
-
-  // ----- Username: availability checked as you type -----
-  let usernameTimer = 0;
-  let usernameAsked = '';
-  const usernameStatus = (state: '' | 'checking' | 'ok', note: string) => {
-    mark(reg.username, null);
-    reg.usernameField.dataset.state = state;
-    reg.usernameNote.dataset.state = state;
-    reg.usernameNote.textContent = note;
-  };
-  const usernameHint = hints.get(reg.usernameNote) ?? '';
-  reg.username.addEventListener('input', () => {
-    clearTimeout(usernameTimer);
-    reg.error.textContent = '';
-    const name = reg.username.value.trim();
-    const problem = regChecks.get(reg.username)!();
-    if (problem) {
-      // A refused name is final; typing mistakes wait until the field has been left once.
-      const refusedName = !!name && name.toLowerCase() === refused.name.toLowerCase();
-      if (touched.has(reg.username) || refusedName) return mark(reg.username, problem);
-      return usernameStatus('', usernameHint);
-    }
-    usernameStatus('checking', 'Checking if it is free…');
-    usernameTimer = window.setTimeout(() => {
-      usernameAsked = name;
-      api
-        .username(name)
-        .then((result) => {
-          if (reg.username.value.trim() !== usernameAsked) return;
-          if (result.available) return usernameStatus('ok', `${name} is free.`);
-          refused = { name, reason: result.problem ?? 'That username is taken.' };
-          touched.add(reg.username);
-          mark(reg.username, refused.reason);
-        })
-        .catch(() => {
-          if (reg.username.value.trim() === usernameAsked) usernameStatus('', usernameHint);
-        });
-    }, 350);
-  });
 
   // ----- The code boxes -----
   const renderCode = () => {
@@ -402,21 +365,23 @@ export async function signIn(config: ServerConfig): Promise<Session | null> {
 
   const fieldFor: Record<string, HTMLInputElement | undefined> = {
     firstName: reg.first,
-    username: reg.username,
     email: reg.email,
     password: reg.password,
   };
 
   return new Promise<Session | null>((resolve) => {
     const finish = (account: Account | null) => {
+      // Signed in without a username yet (with Google): choose one first.
+      if (account && !account.username) {
+        pending = null;
+        show('username');
+        return;
+      }
       clearInterval(timer);
       screen.classList.add('is-leaving');
       window.setTimeout(() => {
         screen.classList.add('hidden');
         screen.classList.remove('is-leaving');
-        element('welcome').classList.remove('hidden');
-        element('loading').classList.remove('hidden');
-        element('loading-message').textContent = 'Warming up the streets…';
         login.password.value = reg.password.value = '';
         resolve(account && { account, config });
       }, 260);
@@ -464,13 +429,20 @@ export async function signIn(config: ServerConfig): Promise<Session | null> {
       if (reg.submit.disabled) return;
       reg.error.textContent = '';
       for (const input of regChecks.keys()) touched.add(input);
-      const bad = [...regChecks.keys()].filter((input) => !validate(input));
+      // In the order they appear: first name, username, email, password.
+      const firstOk = validate(reg.first);
+      const nameOk = regName.validate();
+      const bad = [
+        ...(firstOk ? [] : [reg.first]),
+        ...(nameOk ? [] : [regName.input]),
+        ...[reg.email, reg.password].filter((input) => !validate(input)),
+      ];
       if (bad.length) {
         reg.error.textContent =
           bad.length === 1 ? 'Fix the field marked in red.' : 'Fix the fields marked in red.';
         return bad[0].focus();
       }
-      const username = reg.username.value.trim();
+      const username = regName.value;
       busy(reg.submit, 'SENDING CODE');
       api
         .register({
@@ -484,9 +456,12 @@ export async function signIn(config: ServerConfig): Promise<Session | null> {
         .then(startCode)
         .catch((reason: unknown) => {
           const field = reason instanceof ApiError ? String(reason.data.field ?? '') : '';
+          if (field === 'username') {
+            regName.refuse(message(reason));
+            return regName.focus();
+          }
           const input = fieldFor[field];
           if (!input) return void (reg.error.textContent = message(reason));
-          if (input === reg.username) refused = { name: username, reason: message(reason) };
           touched.add(input);
           mark(input, message(reason));
           input.focus();
@@ -553,6 +528,36 @@ export async function signIn(config: ServerConfig): Promise<Session | null> {
         });
     });
 
+    forms.username.addEventListener('submit', (event) => {
+      event.preventDefault();
+      if (pick.submit.disabled) return;
+      pick.error.textContent = '';
+      if (!pick.name.validate()) return pick.name.focus();
+      busy(pick.submit, 'SAVING');
+      api
+        .chooseUsername(pick.name.value)
+        .then((account) => finish(account))
+        .catch((reason: unknown) => {
+          const field = reason instanceof ApiError ? String(reason.data.field ?? '') : '';
+          if (field === 'username') {
+            pick.name.refuse(message(reason));
+            return pick.name.focus();
+          }
+          if (reason instanceof ApiError && reason.status === 401) {
+            show('login');
+            login.error.textContent = 'Your session ended. Sign in again.';
+            return;
+          }
+          pick.error.textContent = message(reason);
+        })
+        .finally(() => busy(pick.submit, null));
+    });
+    element('username-other').addEventListener('click', () => {
+      void api.logout().catch(() => undefined);
+      window.google?.accounts.id.disableAutoSelect();
+      show('login');
+    });
+
     element('code-back').addEventListener('click', () => {
       const form = pending?.purpose === 'register' ? 'register' : 'login';
       pending = null;
@@ -590,11 +595,10 @@ export async function signIn(config: ServerConfig): Promise<Session | null> {
         });
       });
 
-    show('login', false);
+    show(existing ? 'username' : 'login', false);
     screen.classList.remove('hidden');
-    element('welcome').classList.add('hidden');
     element('loading').classList.add('hidden');
-    login.id.focus();
+    (existing ? pick.name.input : login.id).focus();
   });
 }
 

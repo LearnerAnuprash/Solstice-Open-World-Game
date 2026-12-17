@@ -1,6 +1,10 @@
 import { clamp } from './math.js';
 import type { Action } from './types.js';
 
+/** Mouse look speeds for new players; both can be changed in Settings. */
+export const DEFAULT_SENSITIVITY = 0.55;
+export const DEFAULT_AIM_SENSITIVITY = 0.6;
+
 /** Keyboard state, pointer-lock mouse look, drag fallback, and wheel weapon selection. */
 export class Input {
   readonly keys = new Set<string>();
@@ -11,7 +15,22 @@ export class Input {
   locked = false;
   firing = false;
   aiming = false;
+  /** Mouse look speed: 1 is the old default, which most players found too fast. */
+  sensitivity = DEFAULT_SENSITIVITY;
+  /** How much slower the view turns while aiming down sights, as a share of `sensitivity`. */
+  aimSensitivity = DEFAULT_AIM_SENSITIVITY;
+  /**
+   * While the map is held open (Tab), the mouse moves the map instead of the camera:
+   * these receive the movement, the wheel and right clicks.
+   */
+  map: {
+    pan: (dx: number, dy: number) => void;
+    zoom: (delta: number) => void;
+    mark: () => void;
+  } | null = null;
   private wheelTime = -Infinity;
+  /** The click that takes the mouse back: it must not also fire a shot. */
+  private capturing = false;
   private suppressUnlock = false;
   private lastUnlock = -Infinity;
   private readonly surface = document.getElementById('game')!;
@@ -62,28 +81,39 @@ export class Input {
       this.keys.add(event.code);
       if (!event.repeat && actions[event.code]) onAction(actions[event.code]!);
     });
-    window.addEventListener('keyup', (event) => this.keys.delete(event.code));
+    window.addEventListener('keyup', (event) => {
+      this.keys.delete(event.code);
+      // The map shows only while Tab is held.
+      if (event.code === 'Tab') onAction('mapClose');
+    });
     window.addEventListener('blur', () => this.clear());
     this.surface.addEventListener('pointerdown', (event) => {
       if (!canCapture() || (event.button !== 0 && event.button !== 2)) return;
       if (event.button === 0 && !this.locked && this.surface.requestPointerLock) {
+        this.capturing = true;
         const pending = this.surface.requestPointerLock();
-        void pending?.catch(() =>
-          onNotice('Pointer lock unavailable · Hold right click to aim and drag to look.'),
-        );
+        void pending?.catch(() => {
+          this.capturing = false;
+          onNotice('Pointer lock unavailable · Hold right click to aim and drag to look.');
+        });
       }
-      if (event.button === 0) this.firing = true;
+      if (event.button === 2 && this.map) {
+        this.map.mark();
+        return;
+      }
+      if (event.button === 0 && !this.capturing) this.firing = true;
       if (event.button === 2) this.aiming = true;
       this.dragging = true;
       if (!this.locked) this.surface.setPointerCapture(event.pointerId);
     });
     // Mouse events fire for each button, including left click while right click is held.
     this.surface.addEventListener('mousedown', (event) => {
-      if (!canCapture()) return;
-      if (event.button === 0) this.firing = true;
+      if (!canCapture() || this.map) return;
+      if (event.button === 0 && !this.capturing) this.firing = true;
       if (event.button === 2) this.aiming = true;
     });
     window.addEventListener('mouseup', (event) => {
+      if (event.button === 0) this.capturing = false;
       if (event.button === 0) this.firing = false;
       if (event.button === 2) this.aiming = false;
       this.dragging = this.firing || this.aiming;
@@ -107,6 +137,10 @@ export class Input {
       (event) => {
         if (!canCapture()) return;
         event.preventDefault();
+        if (this.map) {
+          this.map.zoom(event.deltaY);
+          return;
+        }
         if (event.deltaY && performance.now() - this.wheelTime >= 100) {
           this.wheelTime = performance.now();
           onAction(event.deltaY > 0 ? 'weaponNext' : 'weaponPrevious');
@@ -126,7 +160,11 @@ export class Input {
     });
   }
   private look(dx: number, dy: number) {
-    const sensitivity = this.aiming ? 0.38 : 1;
+    if (this.map) {
+      this.map.pan(dx, dy);
+      return;
+    }
+    const sensitivity = this.sensitivity * (this.aiming ? this.aimSensitivity : 1);
     this.orbit -= dx * 0.0035 * sensitivity;
     this.pitch = clamp(this.pitch + dy * 0.003 * sensitivity, -0.9, 1.0);
   }

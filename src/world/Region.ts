@@ -5,6 +5,7 @@ import { SUBURB } from '../../shared/homes.js';
 import { Neighborhood } from './Homes.js';
 import { PRISM } from './Architecture.js';
 import { seededRandom } from '../core/math.js';
+import { buildGunStall } from './Venues.js';
 
 type Biome = ReturnType<typeof biomeAt>;
 const LAYER: Record<Biome, number> = {
@@ -35,6 +36,22 @@ function rockGeometry(seed: number) {
   }
   geometry.computeVertexNormals();
   return geometry;
+}
+
+/** Pine Hollow's gunsmith: a stall by the road, its counter turned to face it. */
+function villageGunsmith(city: City, x: number, z: number) {
+  let nearest = { x, z: z + 1 },
+    best = Infinity;
+  for (const road of city.countryRoads)
+    for (const p of road) {
+      const d = Math.hypot(p.x - x, p.z - z);
+      if (d < best) [best, nearest] = [d, p];
+    }
+  const dx = nearest.x - x,
+    dz = nearest.z - z;
+  const facing =
+    Math.abs(dx) > Math.abs(dz) ? { x: Math.sign(dx), z: 0 } : { x: 0, z: Math.sign(dz) };
+  return buildGunStall(city, x, z, facing, 'HOLLOW GUNSMITH', 'gunshop-village');
 }
 
 export function createRegion(city: City) {
@@ -239,6 +256,7 @@ export function createRegion(city: City) {
   }
   city.landmark(970, -850, 'hospital');
   city.landmark(1700, 1055, 'school');
+  city.venues.push(villageGunsmith(city, 1066, -888));
   countryside(city, nearRoad);
   // Dense woodland: Pine Hollow is a real forest, not a scattering of trees.
   for (let i = 0; i < 9000; i++) {
@@ -428,7 +446,7 @@ function countryside(city: City, nearRoad: (x: number, z: number, clearance: num
     const y = terrainHeight(x, z);
     city.box(x, y + 5.5, z, 0.32, 11, 0.32, m.planks, a);
     city.box(x, y + 10.4, z, 3.4, 0.2, 0.2, m.planks, a + Math.PI / 2);
-    city.colliders.push({ minX: x - 0.3, maxX: x + 0.3, minZ: z - 0.3, maxZ: z + 0.3 });
+    city.colliders.push({ minX: x - 0.16, maxX: x + 0.16, minZ: z - 0.16, maxZ: z + 0.16 });
     const tips = [-1.5, 0, 1.5].map(
       (o) => new THREE.Vector3(x + Math.sin(a) * o, y + 10.6, z + Math.cos(a) * o),
     );

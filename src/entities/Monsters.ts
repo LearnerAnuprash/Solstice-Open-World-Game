@@ -242,7 +242,7 @@ export class Monsters {
       const side = dx * Math.cos(vehicle.angle) - dz * Math.sin(vehicle.angle),
         along = dx * Math.sin(vehicle.angle) + dz * Math.cos(vehicle.angle);
       if (
-        Math.abs(side) < vehicle.radius + 0.5 &&
+        Math.abs(side) < vehicle.halfWidth + 0.5 &&
         Math.abs(along) < vehicle.length / 2 + 0.5 &&
         Math.abs(vehicle.position.y - creature.position.y) < 2
       ) {
@@ -330,7 +330,7 @@ export class Monsters {
         const side = dx * Math.cos(vehicle.angle) - dz * Math.sin(vehicle.angle),
           ahead = dx * Math.sin(vehicle.angle) + dz * Math.cos(vehicle.angle);
         if (
-          Math.abs(side) < vehicle.radius + 0.5 &&
+          Math.abs(side) < vehicle.halfWidth + 0.5 &&
           Math.abs(ahead) < vehicle.length / 2 + 0.5 &&
           Math.abs(vehicle.position.y - creature.position.y) < 2
         ) {

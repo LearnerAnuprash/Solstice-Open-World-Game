@@ -104,7 +104,7 @@ async function register(email: string, username: string, extra: Record<string, u
 
 async function account(email: string, name: string) {
   const registered = await register(email, name);
-  const profile = await post('/api/profile', { name, appearance }, registered.cookie);
+  const profile = await post('/api/profile', { appearance }, registered.cookie);
   assert.equal(profile.status, 200, JSON.stringify(profile.body));
   return registered.cookie;
 }
@@ -394,23 +394,38 @@ describe('accounts', () => {
       ).status;
     assert.equal(status, 429);
   });
-  test('player names are cleaned, unique, and become the username', async () => {
+  test('the player name is the username, and it cannot be changed', async () => {
     const first = await register('n1@example.com', 'first_one');
-    assert.equal((await post('/api/profile', { name: 'x', appearance }, first.cookie)).status, 400);
-    const named = await post('/api/profile', { name: '  <b>Rider</b> ', appearance }, first.cookie);
+    assert.equal((await post('/api/profile', { appearance: {} }, first.cookie)).status, 400);
+    const named = await post('/api/profile', { name: 'Rider', appearance }, first.cookie);
     assert.equal(named.status, 200);
-    assert.equal((named.body.profile as { name: string }).name, 'bRiderb');
-    assert.equal(named.body.username, 'bRiderb');
-    const second = await register('n2@example.com', 'second_one');
-    assert.equal(
-      (await post('/api/profile', { name: 'BRIDERB', appearance }, second.cookie)).status,
-      409,
-    );
-    assert.equal(
-      (await post('/api/profile', { name: 'First_One', appearance }, second.cookie)).status,
-      200,
-      'the old username was released',
-    );
+    assert.equal((named.body.profile as { name: string }).name, 'first_one');
+    assert.equal(named.body.username, 'first_one');
+    // Choosing a look again keeps the name.
+    const again = await post('/api/profile', { name: 'Other', appearance }, first.cookie);
+    assert.equal((again.body.profile as { name: string }).name, 'first_one');
+    // Only accounts without a username (made with Google) may choose one, and only once.
+    const chosen = await post('/api/account/username', { username: 'new_name' }, first.cookie);
+    assert.equal(chosen.status, 409);
+  });
+
+  test('an account made with Google chooses its username once', async () => {
+    const google = await register('g1@example.com', 'google_one');
+    const user = instance.store.userByUsername('google_one')!;
+    instance.store.db.prepare('UPDATE users SET username = NULL WHERE id = ?').run(user.id);
+    assert.equal((await post('/api/profile', { appearance }, google.cookie)).status, 409);
+    const bad = await post('/api/account/username', { username: 'x' }, google.cookie);
+    assert.equal(bad.status, 400);
+    assert.equal(bad.body.field, 'username');
+    const taken = await post('/api/account/username', { username: 'FIRST_ONE' }, google.cookie);
+    assert.equal(taken.status, 409);
+    const chosen = await post('/api/account/username', { username: 'Pick_Me' }, google.cookie);
+    assert.equal(chosen.status, 200, JSON.stringify(chosen.body));
+    assert.equal(chosen.body.username, 'Pick_Me');
+    const twice = await post('/api/account/username', { username: 'Pick_Two' }, google.cookie);
+    assert.equal(twice.status, 409);
+    const profile = await post('/api/profile', { appearance }, google.cookie);
+    assert.equal((profile.body.profile as { name: string }).name, 'Pick_Me');
   });
 });
 
@@ -562,6 +577,18 @@ describe('shared world', () => {
     maya.send({ type: 'save', progress: { ...progress, cash: 50_000_000 }, appearance });
     await maya.next('saved');
     assert.ok(instance.store.profile(mayaPlayer.userId)!.progress.cash < 10_000);
+    // Weapons have to be paid for: a bazooka (6000) is more than one save can have earned.
+    const armed = { ...progress, weapons: [1, 6], ammo: [0, 500, 0, 0, 0, 0, 9] };
+    maya.send({ type: 'save', progress: armed, appearance });
+    await maya.next('saved');
+    const saved = instance.store.profile(mayaPlayer.userId)!.progress;
+    assert.deepEqual(saved.weapons, []);
+    // A pistol is affordable; its rounds are capped at what can be carried.
+    maya.send({ type: 'save', progress: { ...armed, weapons: [1] }, appearance });
+    await maya.next('saved');
+    const pistol = instance.store.profile(mayaPlayer.userId)!.progress;
+    assert.deepEqual(pistol.weapons, [1]);
+    assert.equal(pistol.ammo[1], 132);
   });
 
   test('walking into someone else’s house gets you sent back outside', async () => {
@@ -636,12 +663,53 @@ describe('shared world', () => {
     const result = await leo.next('coop-result');
     assert.ok(result.passed, result.detail);
     const reward = await leo.next('reward');
-    assert.equal(reward.cash, 6000);
+    assert.equal(reward.cash, 3000);
     // The getaway car stays: someone is still in it.
     assert.ok(world.cars.has(carId));
     maya.send({ type: 'car-exit', id: carId, pose: { x: -575, y: 1, z: -545, angle: 0 } });
     leo.move(-575, -540);
     maya.move(-572, -545);
+  });
+
+  test('a crew mission fails the moment anyone in the crew goes down', async () => {
+    const world = instance.hub.worlds[0];
+    const mayaId = [...world.players.values()].find((p) => p.name === 'Maya')!.id;
+    maya.move(1050, -880);
+    leo.move(1052, -880);
+    await new Promise((r) => setTimeout(r, 50));
+    maya.send({ type: 'crew-start', mission: 'siege' });
+    await leo.next('coop', (m) => m.mission?.id === 'siege' && m.mission.phase === 1);
+    assert.ok(world.players.get(mayaId)!.crew!.mission);
+    leo.move(1052, -880, { dead: true });
+    const result = await maya.next('coop-result', (m) => !m.passed);
+    assert.match(result.detail, /Leo went down\. Mission failed\./);
+    leo.move(1052, -880);
+  });
+
+  test('crew rewards wait until the police are lost, and are lost going down', async () => {
+    const world = instance.hub.worlds[0];
+    const leoPlayer = [...world.players.values()].find((p) => p.name === 'Leo')!;
+    const pay = (
+      world as unknown as {
+        reward(player: unknown, cash: number, xp: number, reason: string): void;
+      }
+    ).reward.bind(world);
+    leo.move(300, 300, { wanted: 2 });
+    await new Promise((r) => setTimeout(r, 50));
+    pay(leoPlayer, 800, 20, 'Test job');
+    const held = await leo.next('held', (m) => m.cash === 800);
+    assert.equal(held.reason, 'Test job');
+    leo.move(300, 300, { wanted: 0 });
+    const reward = await leo.next('reward', (m) => m.reason === 'Test job');
+    assert.equal(reward.cash, 800);
+    leo.move(300, 300, { wanted: 3 });
+    await new Promise((r) => setTimeout(r, 50));
+    pay(leoPlayer, 500, 0, 'Second job');
+    await leo.next('held', (m) => m.cash === 500);
+    leo.move(300, 300, { wanted: 3, dead: true });
+    await leo.next('notice', (m) => /is gone/.test(m.text));
+    assert.equal(leoPlayer.held, null);
+    leo.move(300, 300);
   });
 
   test('shared cars: claimed, parked where left, with seats for passengers', async () => {

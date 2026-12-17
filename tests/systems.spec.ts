@@ -73,7 +73,7 @@ test('race requires a vehicle and ordered checkpoints, then completes or expires
 
 // These verify gameplay rules without a GPU or a running animation loop.
 import { Vitals, impactDamage } from '../src/game/Vitals.js';
-import { Arsenal } from '../src/game/Weapons.js';
+import { Arsenal, FISTS } from '../src/game/Weapons.js';
 import { terrainHeight, biomeAt, WORLD } from '../src/world/Terrain.js';
 import { StreetProps } from '../src/world/StreetProps.js';
 import { VEHICLE_TYPES, type VehicleKind } from '../src/entities/VehicleTypes.js';
@@ -107,6 +107,11 @@ test('health has damage immunity, fatal impacts and full recovery; stamina exhau
 
 test('weapons enforce semi/automatic fire, per-weapon ammo, reload timing and switching cancellation', () => {
   const arsenal = new Arsenal();
+  // Bought guns, each with a box of spare rounds.
+  for (const slot of [1, 2]) {
+    arsenal.buy(slot);
+    arsenal.addAmmo(slot);
+  }
   arsenal.equip(1);
   expect(arsenal.update(0.1, true)).toBe(true);
   expect(arsenal.update(1, true)).toBe(false);
@@ -159,7 +164,10 @@ test('street props block pedestrians and slow cars, then topple once after a fas
   props.build(new THREE.Scene());
   const walking = { x: 0, z: 0 };
   expect(props.resolve(walking, 0.4)).toBe(true);
-  expect(walking.x).toBeGreaterThan(0.6);
+  // Pushed clear of the pole's real width (0.24 m), not a padded circle.
+  expect(Math.hypot(walking.x, walking.z)).toBeCloseTo(0.52);
+  const brushing = { x: 0.55, z: 0 };
+  expect(props.resolve(brushing, 0.4)).toBe(false);
   expect(props.resolve({ x: 0, z: 0 }, 1.5, 3)).toBe(true);
   expect(props.objects[0].broken).toBe(false);
   expect(props.resolve({ x: 0, z: 0 }, 1.5, 30, 0)).toBe(false);
@@ -204,6 +212,8 @@ test('aimed gunfire hits pedestrians, respects range and cannot pass through bui
   const { scene, crowd, city } = crowdFixture();
   const character = new Character(scene);
   character.position.set(0, 0.3, 0);
+  character.arsenal.buy(1);
+  character.arsenal.buy(0);
   character.equip(1);
   const camera = new THREE.PerspectiveCamera(60, 1, 0.1, 500);
   camera.position.set(0, 2, 5);
@@ -253,7 +263,7 @@ test('death stops the car and race, then respawns at the nearest hospital with r
     deathHospital: null,
     city: { landmarks: hospitals, groundHeight: terrainHeight },
     camera: { angle: 0, snap() {} },
-    hud: { setWalking() {}, toast() {} },
+    hud: { toast() {} },
     cash: 1000,
     save: { write() {} },
     wanted: Object.assign(new Wanted(), { level: 3 }),
@@ -265,7 +275,11 @@ test('death stops the car and race, then respawns at the nearest hospital with r
   });
   character.vitals.health = 0;
   character.vitals.stamina = 10;
+  character.arsenal.buy(1);
+  character.equip(1);
   character.arsenal.ammo[1] = 0;
+  // Stolen cash still waiting on a getaway.
+  Object.assign(game, { loot: 800 });
   expect(game['handleDeath'](1)).toBe(true);
   expect(game.respawnTimer).toBe(2);
   expect(car.speed).toBe(0);
@@ -274,8 +288,9 @@ test('death stops the car and race, then respawns at the nearest hospital with r
   expect(race.active).toBe(false);
   expect(input.keys.size).toBe(0);
   expect(character.vitals.dead).toBe(true);
-  // A hospital bill of 10% and the police stand down.
+  // A hospital bill of 10%, the loot is gone and the police stand down.
   expect(game.cash).toBe(900);
+  expect(game['loot']).toBe(0);
   expect(game.wanted.level).toBe(0);
   game['handleDeath'](2);
   expect(game.vehicle).toBe(null);
@@ -284,7 +299,10 @@ test('death stops the car and race, then respawns at the nearest hospital with r
   expect(character.position.y).toBeCloseTo(terrainHeight(1050, -809) + 0.3);
   expect(character.vitals.health).toBe(100);
   expect(character.vitals.stamina).toBe(100);
-  expect(character.arsenal.ammo[1]).toBe(12);
+  // Back on foot with fists drawn; guns and rounds are kept, never refilled for free.
+  expect(character.arsenal.slot).toBe(FISTS);
+  expect(character.arsenal.owned.has(1)).toBe(true);
+  expect(character.arsenal.ammo[1]).toBe(0);
   expect(character.mesh.visible).toBe(true);
 });
 
@@ -353,9 +371,11 @@ test('the generated region has finite geometry, clear hospital entrances and con
       'police',
     ])
       expect(kinds.has(kind as never), kind).toBe(true);
-    // Walk-in venues: one bank, three stores and the safehouse.
+    // Walk-in venues: one bank, two gun shops, three stores and the safehouse.
     expect(city.venues.map((v) => v.kind).sort()).toEqual([
       'bank',
+      'gunshop',
+      'gunshop',
       'safehouse',
       'store',
       'store',
@@ -445,6 +465,7 @@ test('a close shotgun volley applies all pellets before the pedestrian falls', (
   const { scene, crowd, city } = crowdFixture();
   const character = new Character(scene);
   character.position.set(0, 0.3, 0);
+  character.arsenal.buy(3);
   character.equip(3);
   const camera = new THREE.PerspectiveCamera(60, 1, 0.1, 500);
   camera.position.set(0, 2, 5);

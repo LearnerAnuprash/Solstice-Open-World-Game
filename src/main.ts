@@ -1,10 +1,11 @@
 import '@fontsource-variable/jost/wght.css';
 import './style.css';
 import { ReferenceAssetError } from './assets/ReferenceAssets.js';
-import { Game } from './game/Game.js';
+import { Game, MENU_FLAG, SOLO_FLAG } from './game/Game.js';
 import { element } from './ui/HUD.js';
 import { api } from './net/Api.js';
 import { signIn } from './ui/Login.js';
+import { Menu } from './ui/Menu.js';
 
 declare global {
   interface Window {
@@ -16,15 +17,39 @@ declare global {
   }
 }
 
+/** Flags left by leaving the world: they last for the one reload that follows. */
+function takeFlag(key: string) {
+  try {
+    const value = sessionStorage.getItem(key) === '1';
+    sessionStorage.removeItem(key);
+    return value;
+  } catch {
+    return false;
+  }
+}
+
 async function bootstrap() {
   element('reload-button').addEventListener('click', () => location.reload());
+  const solo = takeFlag(SOLO_FLAG);
+  takeFlag(MENU_FLAG);
   try {
     // With a game server behind this page, sign in first; without one, play solo.
+    // Someone who left a solo game returns to the menu without signing in.
     const config = await api.config();
-    const session = config ? await signIn(config) : null;
+    const session = config ? await signIn(config, solo) : null;
+    const menu = new Menu({
+      username: session?.account.username ?? null,
+      online: config?.online ?? 0,
+    });
     if (!config) showOfflineNote();
-    // Allow the browser to paint the loading state before generating the city.
-    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    else if (!session) showSoloNote();
+    menu.loading(0.04, 'Building the city…');
+    menu.show();
+    const loading = element('loading');
+    loading.classList.add('fade-out');
+    setTimeout(() => loading.classList.add('hidden'), 500);
+    // Let the menu paint before the city is generated.
+    await new Promise<void>((resolve) => requestAnimationFrame(() => setTimeout(resolve, 30)));
     const game = new Game(session);
     if (import.meta.env.DEV)
       window.solstice = Object.freeze({
@@ -33,10 +58,18 @@ async function bootstrap() {
           game.debugTeleport(x, z, y, angle),
         game,
       });
-    await game.initialize();
+    menu.onSettings = () => game.settings.mount('menu-settings-mount');
+    menu.onPlay = () => {
+      menu.hide();
+      game.showCreator();
+    };
+    game.onCreatorBack = () => menu.show();
+    await game.initialize((fraction, text) => menu.loading(fraction, text));
+    menu.ready();
   } catch (error) {
     console.error('Unable to start Solstice:', error);
     element('loading').classList.add('hidden');
+    element('menu').classList.add('hidden');
     element('error-message').textContent =
       error instanceof ReferenceAssetError
         ? 'The game’s models could not be loaded. Reload to retry. If this continues, check that the game’s assets folder is included alongside the site.'
@@ -49,14 +82,26 @@ function showOfflineNote() {
   const note = element('offline-note');
   if (import.meta.env.DEV) {
     note.append(
-      'Solo mode: no game server is running, so sign-in and multiplayer are off. Stop this server and run ',
+      'Solo mode: no game server is running, so sign-in and multiplayer are off. Run ',
       Object.assign(document.createElement('code'), { textContent: 'npm run dev:online' }),
-      ' instead.',
+      ' to play online.',
     );
   } else {
     note.textContent =
       'Online play is unavailable right now, so you are playing solo on this device.';
   }
+  note.classList.remove('hidden');
+}
+/** Back in the menu after a solo game, with a way to sign in again. */
+function showSoloNote() {
+  const note = element('offline-note');
+  const link = Object.assign(document.createElement('button'), {
+    type: 'button',
+    className: 'menu-link',
+    textContent: 'Sign in to play online',
+  });
+  link.addEventListener('click', () => location.reload());
+  note.append('Playing solo on this device. ', link);
   note.classList.remove('hidden');
 }
 void bootstrap();

@@ -1,7 +1,11 @@
 import type { Bounds, Position2D } from '../core/types.js';
+import { blank, boxFootprint, reach, separation, type Footprint } from '../core/Footprint.js';
 
 /** Height of an actor's collision capsule, used for colliders that only span some floors. */
 const ACTOR_HEIGHT = 1.7;
+/** Height of a car's body, for the same purpose. */
+const VEHICLE_HEIGHT = 1.5;
+const scratch = blank();
 /** Spatially indexed collision geometry, independent of rendering and the DOM. */
 export class CollisionWorld {
   private grid = new Map<string, Bounds[]>();
@@ -30,12 +34,8 @@ export class CollisionWorld {
     this.index(entry);
     return entry;
   }
-  /**
-   * Circle-vs-box resolution, queried through a spatial hash. When `y` (the actor's feet)
-   * is given, colliders with a vertical range only block actors overlapping that range.
-   */
-  resolve(position: Position2D, radius: number, y?: number) {
-    let hit = false;
+  /** Colliders in the spatial-hash cells around a point. */
+  private near(position: Position2D, radius: number) {
     const nearby = new Set<Bounds>();
     for (
       let x = Math.floor((position.x - radius) / 70);
@@ -50,15 +50,46 @@ export class CollisionWorld {
         for (const box of this.grid.get(`${x},${z}`) || []) nearby.add(box);
       }
     }
-    for (const b of nearby) {
-      if ((b as { enabled?: boolean }).enabled === false) continue;
-      if (
-        y !== undefined &&
-        b.minY !== undefined &&
-        b.maxY !== undefined &&
-        (y >= b.maxY - 0.05 || y + ACTOR_HEIGHT <= b.minY)
-      )
-        continue;
+    return nearby;
+  }
+  /** Whether a collider blocks something standing at `y` that is `height` tall. */
+  private blocks(b: Bounds, y: number | undefined, height: number) {
+    if ((b as { enabled?: boolean }).enabled === false) return false;
+    return (
+      y === undefined ||
+      b.minY === undefined ||
+      b.maxY === undefined ||
+      (y < b.maxY - 0.05 && y + height > b.minY)
+    );
+  }
+  /**
+   * A car's rectangle against the boxes: it is moved the shortest way out of each one it
+   * overlaps, so it touches walls exactly where its body is and fits any gap wider than it.
+   */
+  resolveFootprint(footprint: Footprint, y?: number) {
+    let hit = false;
+    for (let pass = 0; pass < 3; pass++) {
+      let moved = false;
+      for (const b of this.near(footprint, reach(footprint))) {
+        if (!this.blocks(b, y, VEHICLE_HEIGHT)) continue;
+        const push = separation(footprint, boxFootprint(b, scratch));
+        if (!push) continue;
+        footprint.x += push.x;
+        footprint.z += push.z;
+        hit = moved = true;
+      }
+      if (!moved) break;
+    }
+    return hit;
+  }
+  /**
+   * Circle-vs-box resolution, queried through a spatial hash. When `y` (the actor's feet)
+   * is given, colliders with a vertical range only block actors overlapping that range.
+   */
+  resolve(position: Position2D, radius: number, y?: number) {
+    let hit = false;
+    for (const b of this.near(position, radius)) {
+      if (!this.blocks(b, y, ACTOR_HEIGHT)) continue;
       const cx = Math.max(b.minX, Math.min(b.maxX, position.x)),
         cz = Math.max(b.minZ, Math.min(b.maxZ, position.z));
       const dx = position.x - cx,
