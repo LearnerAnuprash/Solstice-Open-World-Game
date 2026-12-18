@@ -1,7 +1,8 @@
 // The admin side: its own password, sessions and cookie, and pages nothing in the game
 // links to. /admin/login signs in; /admin shows who is playing, for how long and from
 // where, and can block an account. The password is seeded on first start (ADMIN_PASSWORD,
-// or a random one printed in the log) and changed from the dashboard.
+// or a random one printed in the log) and changed from the dashboard; admin-password.ts
+// replaces a lost one (`npm run deploy:admin` on the AWS server).
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { readFileSync } from 'node:fs';
 import { dirname, extname, join } from 'node:path';
@@ -55,7 +56,7 @@ export function adminPasswordProblem(value: unknown) {
 }
 
 /** A random first password: four groups of five, without look-alike characters. */
-function generated() {
+export function generatedPassword() {
   const letters = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   const groups = Array.from({ length: 4 }, () =>
     Array.from({ length: 5 }, () => letters[randomInt(letters.length)]).join(''),
@@ -98,7 +99,7 @@ export class Admin {
     const { store, seed } = this.options;
     if (store.adminPassword()) return;
     const problem = seed === null ? null : adminPasswordProblem(seed);
-    const password = seed !== null && !problem ? seed : generated();
+    const password = seed !== null && !problem ? seed : generatedPassword();
     store.setAdminPassword(await hashPassword(password), true);
     if (password === seed)
       console.log(

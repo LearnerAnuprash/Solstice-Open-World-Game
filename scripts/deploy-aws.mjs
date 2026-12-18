@@ -6,6 +6,7 @@
 //   npm run deploy:status                                    show the address and health
 //   npm run deploy:mail                                      send SMTP settings to the server
 //   npm run deploy:mail -- --ses                             send as noreply@ the domain (SES)
+//   npm run deploy:admin                                     a new admin password, shown here
 //
 // Uses the AWS CLI with AWS_PROFILE (default "solstice", or the AWS_ACCESS_KEY_ID credentials
 // when those are set, as in GitHub Actions) and SOLSTICE_REGION (default ap-south-1, Mumbai).
@@ -286,10 +287,6 @@ async function release() {
     `tar -xzf /tmp/solstice-${id}.tgz -C ${dir} && rm /tmp/solstice-${id}.tgz`,
     `chown -R root:root ${dir} && chmod -R go-w ${dir}`,
     `bash ${dir}/deploy/aws/bootstrap.sh ${dir} ${out.PublicIp} ${out.Url} ${out.DataVolumeId} '${google}'`,
-    // The first start of the admin side prints its password once (unless ADMIN_PASSWORD
-    // set it); show that line here. Later releases print nothing.
-    'sleep 2',
-    "journalctl -u solstice --since '-10min' --no-pager | grep -E 'Admin password|ADMIN_PASSWORD' | tail -2 || true",
   ];
   console.log('Installing on the server…');
   await waitForAgent(out.InstanceId);
@@ -558,10 +555,55 @@ async function sendMailSettings(out, settings) {
   console.log('Mail settings are on the server, and the game server has restarted.');
 }
 
+/**
+ * Gives the live server's admin side a new password and prints it here, for the first sign-in
+ * or a lost password. The password is made and hashed on this machine: only its hash goes
+ * through Systems Manager to the server. Every admin sign-in ends.
+ */
+async function admin() {
+  // A CI log would show the password to anyone who can read the run.
+  if (process.env.CI || process.env.GITHUB_ACTIONS)
+    throw new Error('Run `npm run deploy:admin` from your own machine, not in CI.');
+  const out = outputs();
+  const { hashPassword } = await import('../server/auth.ts');
+  const { generatedPassword } = await import('../server/admin.ts');
+  const password = generatedPassword();
+  const hash = await hashPassword(password);
+  const commands = [
+    'set -eu',
+    'cd /opt/solstice/current',
+    "test -f server/admin-password.ts || { echo 'The live release has no admin side yet: run npm run deploy first.' >&2; exit 1; }",
+    "DATABASE=$(sed -n 's/^DATABASE=//p' /etc/solstice/solstice.env)",
+    `runuser -u solstice -- env DATABASE="$DATABASE" ADMIN_HASH='${hash}' /opt/node/bin/node server/admin-password.ts`,
+  ];
+  console.log('Setting a new admin password on the server…');
+  await waitForAgent(out.InstanceId);
+  const sent = aws([
+    'ssm',
+    'send-command',
+    '--instance-ids',
+    out.InstanceId,
+    '--document-name',
+    'AWS-RunShellScript',
+    '--comment',
+    'SOLSTICE admin password',
+    '--parameters',
+    JSON.stringify({ commands }),
+  ]).Command.CommandId;
+  const result = await waitForCommand(sent, out.InstanceId);
+  process.stdout.write(result.StandardOutputContent ?? '');
+  if (result.Status !== 'Success') {
+    process.stderr.write(result.StandardErrorContent ?? '');
+    throw new Error(`Could not set the admin password (${result.Status}).`);
+  }
+  console.log(`\nAdmin password: ${password}`);
+  console.log(`Sign in at ${out.Url}/admin/login and choose your own.`);
+}
+
 const command = process.argv[2];
-const run = { infra, release, status, mail }[command];
+const run = { infra, release, status, mail, admin }[command];
 if (!run) {
-  console.error('Usage: node scripts/deploy-aws.mjs infra|release|status|mail');
+  console.error('Usage: node scripts/deploy-aws.mjs infra|release|status|mail|admin');
   process.exit(1);
 }
 try {
