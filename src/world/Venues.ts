@@ -18,7 +18,7 @@ export interface StaffSpot extends Point3 {
 /** A walk-in place with gameplay hooks: who works there and where things happen. */
 export interface Venue {
   id: string;
-  kind: 'bank' | 'store' | 'safehouse' | 'gunshop';
+  kind: 'bank' | 'store' | 'safehouse' | 'gunshop' | 'clothes' | 'lab';
   name: string;
   /** Map icon and street door position. */
   x: number;
@@ -37,6 +37,10 @@ export interface Venue {
     keypad: Point3;
   };
   roof?: Point3;
+  /** Mannequins in a clothes shop. */
+  displays?: Display[];
+  /** Dr. Krosto's lab. */
+  lab?: LabLayout;
 }
 
 const BOX = new THREE.BoxGeometry(1, 1, 1);
@@ -796,9 +800,515 @@ export function buildGunStall(
   };
 }
 
+/** A mannequin's spot in a shop, and the outfit it wears. */
+export interface Display extends Point3 {
+  angle: number;
+  outfit: string;
+}
+/** A place to stand (or sit), facing `angle`, reached by way of `via`. */
+export interface LabSpot extends Point3 {
+  angle: number;
+  via?: Point3;
+}
+/** Where Dr. Krosto works, eats and thinks, and where his lab's kit stands. */
+export interface LabLayout {
+  /** He stands here facing the bench to mix. */
+  bench: LabSpot;
+  /** He sits here, at the pizza table. */
+  seat: LabSpot;
+  /** In front of the fume hood, and at the whiteboard. */
+  hood: LabSpot;
+  board: LabSpot;
+  /** The aisle he walks through between them. */
+  aisle: Point3;
+  /** The beaker he pours into, and the pizza box. */
+  beaker: Point3;
+  pizza: Point3;
+  /** Kit-of-parts models from the Sci-Fi Essentials Kit: name, place, turn. */
+  props: { name: string; x: number; y: number; z: number; angle: number; scale?: number }[];
+  /** The bench's and the pizza table's working tops. */
+  benchTop: Point3;
+  tableTop: Point3;
+  shelfTops: Point3[];
+}
+
+/**
+ * A clothes shop: two display windows with mannequins either side of the door, rails of
+ * clothes along the walls, a pair of fitting rooms and a counter at the back. The
+ * mannequins wear the outfits for sale (see Boutique), so the window shows the stock.
+ */
+export function buildClothesShop(
+  city: City,
+  cx: number,
+  cz: number,
+  name: string,
+  id: string,
+): Venue {
+  const b = new InteriorBuilder(city),
+    m = city.materials;
+  const floor = 0.12,
+    ceiling = 4.1,
+    top = 5.1;
+  const area = { minX: cx - 8, maxX: cx + 8, minZ: cz - 6, maxZ: cz + 6 };
+  b.slab(area, floor, m.parquet, null);
+  const door = { from: cx - 1.3, to: cx + 1.3, bottom: floor, top: floor + 2.7 };
+  const windows = [
+    { from: area.minX + 0.6, to: cx - 2.0, bottom: 0.6, top: 3.3 },
+    { from: cx + 2.0, to: area.maxX - 0.6, bottom: 0.6, top: 3.3 },
+  ];
+  b.wallX(area.maxZ, area.minX, area.maxX, 0, top, m.plaster, m.facadeStore, 1, [
+    windows[0],
+    door,
+    windows[1],
+  ]);
+  for (const pane of windows) {
+    const mid = (pane.from + pane.to) / 2,
+      width = pane.to - pane.from;
+    city.batch.add(BOX, m.glass, mid, 1.95, area.maxZ, width, 2.7, 0.06);
+    city.colliders.push({
+      minX: pane.from,
+      maxX: pane.to,
+      minZ: area.maxZ - 0.15,
+      maxZ: area.maxZ + 0.15,
+      minY: 0,
+      maxY: 3.3,
+    });
+    // The window's display plinth.
+    b.block(pane.from, pane.to, floor, floor + 0.45, area.maxZ - 1.9, area.maxZ - 0.2, m.white);
+  }
+  b.wallX(area.minZ, area.minX, area.maxX, 0, top, m.plaster, m.facadeStore, -1);
+  b.wallZ(area.minX, area.minZ, area.maxZ, 0, top, m.plaster, m.facadeStore, -1);
+  b.wallZ(area.maxX, area.minZ, area.maxZ, 0, top, m.plaster, m.facadeStore, 1);
+  b.slab(
+    { minX: area.minX - 0.3, maxX: area.maxX + 0.3, minZ: area.minZ - 0.3, maxZ: area.maxZ + 0.3 },
+    top,
+    m.roofing,
+    m.ceiling,
+    [],
+    1,
+  );
+  for (const x of [-4.5, 0, 4.5])
+    for (const z of [-2.5, 2]) b.light(cx + x, ceiling, cz + z, 2.2, 0.5, m.lightPanel);
+  // Rails of clothes along both side walls: a chrome bar and garments hung from it.
+  const garments = [0xd8cba8, 0x3b5f8a, 0x23232a, 0x5c6b3a, 0xb89a6a, 0xc8a24a, 0xf1f2ee];
+  const cloth = garments.map((color) => new THREE.MeshStandardMaterial({ color, roughness: 0.92 }));
+  for (const side of [-1, 1]) {
+    const x = cx + side * 7.35;
+    for (const [from, to] of [
+      [-4.6, -0.6],
+      [0.2, 3.0],
+    ]) {
+      city.batch.add(BOX, m.chrome, x, floor + 1.72, cz + (from + to) / 2, 0.05, 0.05, to - from);
+      for (const end of [from, to])
+        city.batch.add(BOX, m.chrome, x - side * 0.25, floor + 0.86, cz + end, 0.04, 1.72, 0.04);
+      city.colliders.push({
+        minX: x - 0.3,
+        maxX: x + 0.3,
+        minZ: cz + from,
+        maxZ: cz + to,
+        minY: 0,
+        maxY: floor + 1.8,
+      });
+      for (let z = from + 0.2, k = 0; z < to - 0.1; z += 0.27, k++) {
+        const long = (k * 7 + Math.round(z * 10)) % 3 === 0;
+        city.batch.add(
+          BOX,
+          cloth[(k + (side > 0 ? 3 : 0)) % cloth.length],
+          x,
+          floor + (long ? 1.05 : 1.25),
+          cz + z,
+          0.5,
+          long ? 1.25 : 0.85,
+          0.07,
+        );
+      }
+    }
+  }
+  // Two fitting rooms at the back left: walls and curtains.
+  for (const k of [0, 1]) {
+    const x0 = area.minX + 0.2 + k * 1.7;
+    b.block(x0 + 1.55, x0 + 1.65, floor, floor + 2.4, area.minZ + 0.2, area.minZ + 1.9, m.white);
+    city.batch.add(BOX, m.awning, x0 + 0.8, floor + 1.3, area.minZ + 1.9, 1.5, 2.2, 0.04);
+  }
+  // The counter and a tall mirror behind it.
+  const counterZ = cz - 3.2;
+  b.block(cx + 1, cx + 5.2, floor, floor + 1.0, counterZ - 0.4, counterZ + 0.4, m.wood);
+  b.block(
+    cx + 0.95,
+    cx + 5.25,
+    floor + 1.0,
+    floor + 1.05,
+    counterZ - 0.45,
+    counterZ + 0.45,
+    m.marble,
+    false,
+  );
+  city.batch.add(BOX, m.chrome, cx + 3.1, floor + 1.9, area.minZ + 0.2, 3.4, 2.4, 0.05);
+  // Round platforms for the mannequins on the floor.
+  const plinth = new THREE.CylinderGeometry(0.55, 0.6, 0.22, 24);
+  const floorSpots = [
+    [-2.6, 0.6],
+    [0, -0.4],
+    [2.6, 0.6],
+  ];
+  for (const [x, z] of floorSpots) {
+    city.batch.add(plinth, m.white, cx + x, floor + 0.11, cz + z, 1, 1, 1);
+    city.colliders.push({
+      minX: cx + x - 0.5,
+      maxX: cx + x + 0.5,
+      minZ: cz + z - 0.5,
+      maxZ: cz + z + 0.5,
+      minY: 0,
+      maxY: 2,
+    });
+  }
+  b.room(area, floor, ceiling);
+  city.buildings.push({
+    x: cx,
+    z: cz,
+    width: 16,
+    depth: 12,
+    height: top,
+    kind: 'store',
+    hollow: true,
+  });
+  city.addSign(name, '#ffd1e8', cx, 4.55, area.maxZ + 0.32, 11, 1.1, 0);
+  city.batch.add(BOX, m.awning, cx, 3.35, area.maxZ + 0.8, 3.4, 0.12, 1.6, 0);
+  // Mannequins face the street from the windows, and the door from the floor.
+  const window = floor + 0.45;
+  const displays: Display[] = [
+    { x: cx - 6.2, y: window, z: area.maxZ - 1.05, angle: Math.PI, outfit: 'woodland' },
+    { x: cx - 3.6, y: window, z: area.maxZ - 1.05, angle: Math.PI, outfit: 'nightstalker' },
+    { x: cx + 3.6, y: window, z: area.maxZ - 1.05, angle: Math.PI, outfit: 'labcoat' },
+    { x: cx + 6.2, y: window, z: area.maxZ - 1.05, angle: Math.PI, outfit: 'warden' },
+    ...floorSpots.map(([x, z], k) => ({
+      x: cx + x,
+      y: floor + 0.22,
+      z: cz + z,
+      angle: Math.PI + (k - 1) * 0.5,
+      outfit: ['olive', 'wanderer', 'desert'][k],
+    })),
+  ];
+  return {
+    id,
+    kind: 'clothes',
+    name,
+    x: cx,
+    z: area.maxZ + 3,
+    door: { x: cx, y: floor, z: area.maxZ + 0.8 },
+    interior: { ...area, floor, ceiling },
+    staff: [{ role: 'clerk', x: cx + 3.1, y: floor, z: counterZ - 1.1, angle: Math.PI }],
+    counter: { x: cx + 3.1, y: floor, z: counterZ + 1.1 },
+    displays,
+  };
+}
+
+/** Width and depth (m) of the Sci-Fi Essentials Kit's furniture, as modelled. */
+const KIT_FOOTPRINT: Record<string, [number, number]> = {
+  Prop_Desk_L: [2.22, 2.22],
+  Prop_Desk_Medium: [2.84, 1.03],
+  Prop_Desk_Small: [2.06, 1.03],
+  Prop_Locker: [0.98, 0.5],
+  Prop_Shelves_WideTall: [1.98, 0.54],
+  Prop_Shelves_ThinTall: [1.37, 0.54],
+  Prop_Shelves_WideShort: [1.98, 0.54],
+  Prop_Barrel1: [0.72, 0.65],
+  Prop_Barrel2_Closed: [0.54, 0.54],
+  Prop_Crate: [1.57, 1.5],
+  Prop_Chest: [1.84, 0.98],
+};
+
+/** A periodic table poster: rows of coloured cells, the way they hang in every lab. */
+function periodicTable() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 300;
+  const g = canvas.getContext('2d')!;
+  g.fillStyle = '#f4f2ea';
+  g.fillRect(0, 0, 512, 300);
+  g.fillStyle = '#23324a';
+  g.font = 'bold 22px sans-serif';
+  g.fillText('PERIODIC TABLE OF THE ELEMENTS', 70, 30);
+  const colors = [
+    '#f28b82',
+    '#fbbc04',
+    '#fff475',
+    '#ccff90',
+    '#a7ffeb',
+    '#cbf0f8',
+    '#aecbfa',
+    '#d7aefb',
+  ];
+  // Columns per row of the table's familiar shape.
+  const rows = [
+    [0, 17],
+    [0, 1, 12, 13, 14, 15, 16, 17],
+    [0, 1, 12, 13, 14, 15, 16, 17],
+    [...Array(18).keys()],
+    [...Array(18).keys()],
+    [...Array(18).keys()],
+    [...Array(18).keys()],
+  ];
+  rows.forEach((columns, row) => {
+    for (const column of columns) {
+      g.fillStyle = colors[Math.min(colors.length - 1, Math.floor(column / 2.3))];
+      g.fillRect(14 + column * 27.4, 46 + row * 34, 25, 31);
+    }
+  });
+  for (let k = 0; k < 15; k++) {
+    g.fillStyle = k % 2 ? '#f6c7a8' : '#e7d3f5';
+    g.fillRect(96 + k * 27.4, 46 + 7.4 * 34, 25, 18);
+  }
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return new THREE.MeshStandardMaterial({ map: texture, roughness: 0.6 });
+}
+
+/** A whiteboard covered in Dr. Krosto's working: formulas, arrows and a pizza. */
+function whiteboard() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 256;
+  const g = canvas.getContext('2d')!;
+  g.fillStyle = '#f7f8f6';
+  g.fillRect(0, 0, 512, 256);
+  g.lineWidth = 3;
+  g.lineCap = 'round';
+  g.font = 'bold 26px "Comic Sans MS", cursive, sans-serif';
+  g.fillStyle = '#1d3c8f';
+  g.fillText('C₆H₁₂O₆ + ??? → ★', 22, 44);
+  g.fillStyle = '#b3241d';
+  g.fillText('PIZZA = FUEL', 300, 110);
+  g.fillStyle = '#1e6b33';
+  g.fillText('ΔG < 0 !!', 30, 120);
+  g.fillStyle = '#1d3c8f';
+  g.font = 'bold 20px "Comic Sans MS", cursive, sans-serif';
+  g.fillText('batch #47 — green, fizzy, smells of basil', 22, 200);
+  g.strokeStyle = '#1d3c8f';
+  g.beginPath();
+  g.moveTo(200, 112);
+  g.quadraticCurveTo(250, 70, 292, 102);
+  g.stroke();
+  // A pizza with one slice missing.
+  g.strokeStyle = '#b3241d';
+  g.beginPath();
+  g.arc(440, 190, 38, 0.6, Math.PI * 2);
+  g.lineTo(440, 190);
+  g.closePath();
+  g.stroke();
+  for (const [x, y] of [
+    [428, 178],
+    [452, 202],
+    [432, 208],
+  ]) {
+    g.beginPath();
+    g.arc(x, y, 5, 0, Math.PI * 2);
+    g.stroke();
+  }
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return new THREE.MeshStandardMaterial({ map: texture, roughness: 0.4 });
+}
+
+/**
+ * Krosto Labs: a white-tiled laboratory in the warehouse district. The building, the
+ * fume hood and the whiteboard are built here; the kit (benches, shelves, lockers,
+ * barrels) comes from the Sci-Fi Essentials Kit and the glassware and pizza are made
+ * by the Lab once models have loaded (see LabLayout).
+ */
+export function buildLab(city: City, cx: number, cz: number, name: string, id: string): Venue {
+  const b = new InteriorBuilder(city),
+    m = city.materials;
+  const floor = 0.12,
+    ceiling = 4.3,
+    top = 5.3;
+  const area = { minX: cx - 10, maxX: cx + 10, minZ: cz - 7, maxZ: cz + 7 };
+  b.slab(area, floor, m.terrazzo, null);
+  const door = { from: cx - 1.3, to: cx + 1.3, bottom: floor, top: floor + 2.7 };
+  const windows = [
+    { from: area.minX + 1.2, to: cx - 2.4, bottom: 1.1, top: 3.2 },
+    { from: cx + 2.4, to: area.maxX - 1.2, bottom: 1.1, top: 3.2 },
+  ];
+  b.wallX(area.maxZ, area.minX, area.maxX, 0, top, m.white, m.facadeBrick, 1, [
+    windows[0],
+    door,
+    windows[1],
+  ]);
+  for (const pane of windows) {
+    city.batch.add(
+      BOX,
+      m.glass,
+      (pane.from + pane.to) / 2,
+      2.15,
+      area.maxZ,
+      pane.to - pane.from,
+      2.1,
+      0.06,
+    );
+    city.colliders.push({
+      minX: pane.from,
+      maxX: pane.to,
+      minZ: area.maxZ - 0.15,
+      maxZ: area.maxZ + 0.15,
+      minY: 0,
+      maxY: 3.2,
+    });
+  }
+  b.wallX(area.minZ, area.minX, area.maxX, 0, top, m.white, m.facadeBrick, -1);
+  b.wallZ(area.minX, area.minZ, area.maxZ, 0, top, m.white, m.facadeBrick, -1);
+  b.wallZ(area.maxX, area.minZ, area.maxZ, 0, top, m.white, m.facadeBrick, 1);
+  b.slab(
+    { minX: area.minX - 0.3, maxX: area.maxX + 0.3, minZ: area.minZ - 0.3, maxZ: area.maxZ + 0.3 },
+    top,
+    m.roofing,
+    m.ceiling,
+    [],
+    1,
+  );
+  for (const x of [-6, -2, 2, 6])
+    for (const z of [-3.5, 1.5]) b.light(cx + x, ceiling, cz + z, 0.5, 2.6, m.lightPanel);
+  // A tiled dado round the walls.
+  const tile = new THREE.MeshStandardMaterial({ color: 0xd9e7e6, roughness: 0.35 });
+  city.batch.add(BOX, tile, cx, floor + 0.6, area.minZ + 0.1, 20, 1.2, 0.03);
+  city.batch.add(BOX, tile, area.minX + 0.1, floor + 0.6, cz, 0.03, 1.2, 14);
+  city.batch.add(BOX, tile, area.maxX - 0.1, floor + 0.6, cz, 0.03, 1.2, 14);
+  // The fume hood against the back wall: cabinet, glass sash, extractor above.
+  const hoodX = cx + 1.5,
+    hoodZ = area.minZ + 0.55;
+  b.block(hoodX - 1.2, hoodX + 1.2, floor, floor + 0.92, hoodZ - 0.45, hoodZ + 0.45, m.white);
+  city.batch.add(BOX, m.dark, hoodX, floor + 0.94, hoodZ, 2.4, 0.04, 0.9);
+  city.batch.add(BOX, m.white, hoodX - 1.17, floor + 1.7, hoodZ, 0.06, 1.55, 0.9);
+  city.batch.add(BOX, m.white, hoodX + 1.17, floor + 1.7, hoodZ, 0.06, 1.55, 0.9);
+  city.batch.add(BOX, m.white, hoodX, floor + 2.75, hoodZ - 0.05, 2.4, 0.55, 1.0);
+  city.batch.add(BOX, m.glass, hoodX, floor + 1.75, hoodZ + 0.43, 2.28, 1.2, 0.03);
+  city.batch.add(BOX, m.metal, hoodX, floor + 3.6, hoodZ - 0.2, 0.5, 1.4, 0.5);
+  city.batch.add(BOX, m.cyan, hoodX, floor + 2.46, hoodZ + 0.44, 2.2, 0.05, 0.02);
+  // The whiteboard on the left wall, a periodic table on the right, the lab's name lit up
+  // on the back wall and hazard stripes round the bench.
+  city.batch.add(BOX, whiteboard(), area.minX + 0.08, floor + 1.75, cz + 3.6, 0.03, 1.3, 2.6);
+  city.batch.add(BOX, periodicTable(), area.maxX - 0.08, floor + 1.9, cz + 3.4, 0.03, 1.2, 2.1);
+  city.addSign(name, '#9df1de', cx - 3.5, floor + 3.3, area.minZ + 0.14, 5.2, 0.75, 0);
+  for (const [x, z, w, d] of [
+    [cx - 3.5, cz - 2.05, 3.6, 0.1],
+    [cx - 5.25, cz - 3.0, 0.1, 2.0],
+    [cx - 1.75, cz - 3.0, 0.1, 2.0],
+  ])
+    city.batch.add(BOX, m.yellow, x, floor + 0.006, z, w, 0.012, d);
+  city.batch.add(BOX, m.chrome, area.minX + 0.1, floor + 1.06, cz + 3.6, 0.1, 0.04, 2.6);
+  b.room(area, floor, ceiling);
+  city.buildings.push({
+    x: cx,
+    z: cz,
+    width: 20,
+    depth: 14,
+    height: top,
+    kind: 'store',
+    hollow: true,
+  });
+  city.addSign(name, '#9df1de', cx, 4.7, area.maxZ + 0.32, 10, 1.1, 0);
+  // Biohazard-yellow stripes by the door.
+  for (const side of [-1, 1])
+    city.batch.add(BOX, m.yellow, cx + side * 1.55, floor + 1.4, area.maxZ + 0.17, 0.12, 2.8, 0.04);
+  const benchTop = { x: cx - 3.5, y: floor + 0.94, z: cz - 3.3 };
+  const tableTop = { x: cx + 6, y: floor + 0.94, z: cz + 3.85 };
+  const chairZ = cz + 5.1;
+  const lab: LabLayout = {
+    bench: { x: cx - 3.5, y: floor, z: cz - 2.5, angle: 0 },
+    seat: {
+      x: cx + 6,
+      y: floor,
+      z: chairZ - 0.22,
+      angle: 0,
+      via: { x: cx + 4.2, y: floor, z: chairZ - 0.3 },
+    },
+    hood: { x: hoodX, y: floor, z: hoodZ + 1.0, angle: 0 },
+    board: { x: area.minX + 1.1, y: floor, z: cz + 3.6, angle: Math.PI / 2 },
+    aisle: { x: cx + 1.2, y: floor, z: cz + 0.8 },
+    beaker: { x: benchTop.x, y: benchTop.y, z: benchTop.z + 0.36 },
+    pizza: { x: tableTop.x - 0.15, y: tableTop.y, z: tableTop.z - 0.05 },
+    benchTop,
+    tableTop,
+    shelfTops: [
+      { x: area.minX + 0.4, y: floor + 1.21, z: cz - 3.0 },
+      { x: area.minX + 0.4, y: floor + 1.21, z: cz - 0.8 },
+    ],
+    props: [
+      { name: 'Prop_Desk_Medium', x: benchTop.x, y: floor, z: benchTop.z, angle: 0 },
+      { name: 'Prop_Desk_L', x: area.minX + 1.9, y: floor, z: area.minZ + 1.5, angle: Math.PI / 2 },
+      { name: 'Prop_Desk_Small', x: tableTop.x, y: floor, z: tableTop.z, angle: 0 },
+      // The kit's chair faces -z.
+      { name: 'Prop_Chair', x: cx + 6, y: floor, z: chairZ, angle: 0 },
+      { name: 'Prop_Chair', x: cx - 1.4, y: floor, z: cz - 1.9, angle: 0.9 },
+      {
+        name: 'Prop_Shelves_WideShort',
+        x: area.minX + 0.4,
+        y: floor,
+        z: cz - 3.0,
+        angle: Math.PI / 2,
+      },
+      {
+        name: 'Prop_Shelves_WideShort',
+        x: area.minX + 0.4,
+        y: floor,
+        z: cz - 0.8,
+        angle: Math.PI / 2,
+      },
+      { name: 'Prop_Shelves_WideTall', x: cx - 6.2, y: floor, z: area.minZ + 0.35, angle: 0 },
+      { name: 'Prop_Shelves_ThinTall', x: cx + 4.3, y: floor, z: area.minZ + 0.35, angle: 0 },
+      { name: 'Prop_Locker', x: area.maxX - 0.35, y: floor, z: cz - 1.6, angle: -Math.PI / 2 },
+      { name: 'Prop_Locker', x: area.maxX - 0.35, y: floor, z: cz - 0.6, angle: -Math.PI / 2 },
+      { name: 'Prop_Locker', x: area.maxX - 0.35, y: floor, z: cz + 0.4, angle: -Math.PI / 2 },
+      { name: 'Prop_Barrel1', x: area.maxX - 0.8, y: floor, z: area.minZ + 0.8, angle: 0.4 },
+      { name: 'Prop_Barrel2_Closed', x: area.maxX - 1.6, y: floor, z: area.minZ + 0.6, angle: 1.2 },
+      { name: 'Prop_Barrel2_Closed', x: area.maxX - 0.7, y: floor, z: area.minZ + 1.7, angle: 2 },
+      { name: 'Prop_Crate', x: cx + 6.4, y: floor, z: area.minZ + 1.0, angle: 0.1 },
+      { name: 'Prop_Chest', x: area.maxX - 1.3, y: floor, z: cz + 2.4, angle: -Math.PI / 2 },
+      { name: 'Prop_HealthPack', x: cx - 2.4, y: floor + 1.5, z: area.maxZ - 0.25, angle: Math.PI },
+      { name: 'Prop_Mug', x: tableTop.x + 0.6, y: tableTop.y, z: tableTop.z + 0.1, angle: 0.5 },
+      { name: 'Prop_Mug', x: benchTop.x + 1.1, y: benchTop.y, z: benchTop.z + 0.2, angle: 2 },
+      {
+        name: 'Prop_HealthPack_Tube',
+        x: benchTop.x - 1.1,
+        y: benchTop.y,
+        z: benchTop.z - 0.2,
+        angle: 0,
+      },
+      { name: 'Prop_SatelliteDish', x: cx + 6, y: top + 0.2, z: cz - 3, angle: 0.6, scale: 0.8 },
+    ],
+  };
+  // The kit's furniture is solid; chairs and things on tables are not.
+  for (const prop of lab.props) {
+    const size = KIT_FOOTPRINT[prop.name];
+    if (!size || prop.y > floor + 0.5) continue;
+    const across = Math.abs(Math.sin(prop.angle)) > 0.7;
+    const w = (across ? size[1] : size[0]) / 2,
+      d = (across ? size[0] : size[1]) / 2;
+    city.colliders.push({
+      minX: prop.x - w,
+      maxX: prop.x + w,
+      minZ: prop.z - d,
+      maxZ: prop.z + d,
+      minY: 0,
+      maxY: floor + 1.2,
+    });
+  }
+  return {
+    id,
+    kind: 'lab',
+    name,
+    x: cx,
+    z: area.maxZ + 3,
+    door: { x: cx, y: floor, z: area.maxZ + 0.8 },
+    interior: { ...area, floor, ceiling },
+    staff: [],
+    counter: { x: lab.bench.x, y: floor, z: lab.bench.z + 1.2 },
+    lab,
+  };
+}
+
 /**
  * The player's safehouse: a six-storey brick walk-up. Switchback stairs climb every
- * floor to the roof. The third floor is furnished; the bed saves and heals. The roof
+ * floor to the roof. The third floor is furnished; the bed heals. The roof
  * parapet is low enough to jump over, which is a long way down.
  */
 export function buildApartment(city: City, cx: number, cz: number): Venue {

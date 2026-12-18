@@ -5,10 +5,14 @@
  * nearby checks such as getting in. `role` decides where the kind appears:
  * sports cars park on the promenade and at homes, civilians drive in traffic, and service
  * vehicles belong to the police and hospitals.
+ *
+ * Names are made up: the models' titles name real cars (see ASSETS.md), but carmakers'
+ * names are trademarks, so in Bay City every car wears a fictional maker and model.
+ * The keys stay as they are, since saves and the server store them.
  */
 export const VEHICLE_TYPES = {
   sports: {
-    name: 'AUDI R8',
+    name: 'VARENNE AXIS',
     model: 'audi-r8',
     drive: 'AWD · V10',
     speed: 46,
@@ -20,7 +24,7 @@ export const VEHICLE_TYPES = {
     role: 'sports',
   },
   ferrari: {
-    name: 'FERRARI 458 ITALIA',
+    name: 'CORSETTI VELA',
     model: 'ferrari',
     drive: 'RWD · V8',
     speed: 59,
@@ -32,7 +36,7 @@ export const VEHICLE_TYPES = {
     role: 'sports',
   },
   f40: {
-    name: 'FERRARI F40',
+    name: 'CORSETTI FULMINE',
     model: 'f40',
     drive: 'RWD · TWIN TURBO',
     speed: 62,
@@ -44,7 +48,7 @@ export const VEHICLE_TYPES = {
     role: 'sports',
   },
   gtr: {
-    name: 'NISSAN GT-R',
+    name: 'KAZEYAMA ARASHI',
     model: 'gtr',
     drive: 'AWD · TWIN TURBO',
     speed: 55,
@@ -56,7 +60,7 @@ export const VEHICLE_TYPES = {
     role: 'sports',
   },
   rx7: {
-    name: 'MAZDA RX-7',
+    name: 'KAZEYAMA KITSUNE',
     model: 'rx7',
     drive: 'RWD · ROTARY',
     speed: 50,
@@ -68,9 +72,9 @@ export const VEHICLE_TYPES = {
     role: 'sports',
   },
   muscle: {
-    name: 'DODGE CHALLENGER',
+    name: 'HARGROVE BRUISER',
     model: 'muscle',
-    drive: 'RWD · HEMI V8',
+    drive: 'RWD · V8',
     speed: 53,
     acceleration: 20,
     handling: 0.95,
@@ -80,7 +84,7 @@ export const VEHICLE_TYPES = {
     role: 'civilian',
   },
   delorean: {
-    name: 'DELOREAN DMC-12',
+    name: 'HALDEN INOX',
     model: 'delorean',
     drive: 'RWD · V6',
     speed: 44,
@@ -92,7 +96,7 @@ export const VEHICLE_TYPES = {
     role: 'civilian',
   },
   luxury: {
-    name: 'ROLLS-ROYCE',
+    name: 'ASHCOMBE EMBASSY',
     model: 'luxury',
     drive: 'RWD · V12',
     speed: 45,

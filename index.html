@@ -38,6 +38,19 @@
       </symbol>
       <symbol id="i-arrow-left" viewBox="0 0 24 24"><path d="M19 12H5m6-6-6 6 6 6" /></symbol>
       <symbol id="i-arrow-right" viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6" /></symbol>
+      <symbol id="i-star" viewBox="0 0 24 24">
+        <path d="m12 2.6 2.8 6 6.5.7-4.9 4.4 1.4 6.4L12 16.8l-5.8 3.3 1.4-6.4-4.9-4.4 6.5-.7Z" />
+      </symbol>
+      <symbol id="i-heart" viewBox="0 0 24 24">
+        <path
+          d="M12 20.3s-7.8-4.6-7.8-10.4A4.3 4.3 0 0 1 12 7.4a4.3 4.3 0 0 1 7.8 2.5c0 5.8-7.8 10.4-7.8 10.4Z"
+        />
+      </symbol>
+      <symbol id="i-github" viewBox="0 0 16 16">
+        <path
+          d="M8 0c4.42 0 8 3.58 8 8a8.01 8.01 0 0 1-5.45 7.59c-.4.08-.55-.17-.55-.38 0-.27.01-1.13.01-2.2 0-.75-.25-1.23-.54-1.48 1.78-.2 3.65-.88 3.65-3.95 0-.88-.31-1.59-.82-2.15.08-.2.36-1.02-.08-2.12 0 0-.67-.22-2.2.82-.64-.18-1.32-.27-2-.27-.68 0-1.36.09-2 .27-1.53-1.03-2.2-.82-2.2-.82-.44 1.1-.16 1.92-.08 2.12-.51.56-.82 1.28-.82 2.15 0 3.06 1.86 3.75 3.64 3.95-.23.2-.44.55-.51 1.07-.46.21-1.61.55-2.33-.66-.15-.24-.6-.83-1.23-.82-.67.01-.27.38.01.53.34.19.73.9.82 1.13.16.45.68 1.31 2.69.94 0 .67.01 1.3.01 1.49 0 .21-.15.45-.55.38A8 8 0 0 1 0 8c0-4.42 3.58-8 8-8Z"
+        />
+      </symbol>
     </svg>
     <main id="auth" class="gate hidden" aria-labelledby="gate-title">
       <div class="gate-card">
@@ -303,11 +316,48 @@
               <span class="menu-label">SETTINGS</span
               ><span class="menu-detail">Controls, graphics, sound and account</span>
             </button>
-            <button id="menu-privacy" class="menu-item" type="button">
-              <span class="menu-label">PRIVACY POLICY</span
-              ><span class="menu-detail">What we keep, and why</span>
-            </button>
+            <div class="menu-pair">
+              <button id="menu-credits" class="menu-item compact" type="button">
+                <span class="menu-label">CREDITS</span
+                ><span class="menu-detail">Who made Bay City</span>
+              </button>
+              <button id="menu-privacy" class="menu-item compact" type="button">
+                <span class="menu-label">PRIVACY</span
+                ><span class="menu-detail">What we keep, and why</span>
+              </button>
+            </div>
           </nav>
+          <aside class="support" aria-labelledby="support-title">
+            <p class="support-eyebrow" id="support-title">A NOTE FROM THE DEVELOPER</p>
+            <p class="support-text">
+              You can support the developer of Solstice on Patreon. It pays for the server,
+              maintenance and development, and helps this project survive.
+              <b>Every dollar counts.</b>
+            </p>
+            <div class="support-actions">
+              <a
+                class="star-button"
+                href="https://github.com/LearnerAnuprash/Solstice-Open-World-Game"
+                target="_blank"
+                rel="noopener"
+              >
+                <svg class="star-github" viewBox="0 0 16 16"><use href="#i-github" /></svg
+                ><span class="star-label">Star on GitHub</span
+                ><span class="star-chip" aria-hidden="true"
+                  ><svg viewBox="0 0 24 24"><use href="#i-star" /></svg
+                ></span>
+              </a>
+              <a
+                class="patreon-button"
+                href="https://www.patreon.com/c/anuprash"
+                target="_blank"
+                rel="noopener"
+              >
+                <svg viewBox="0 0 24 24"><use href="#i-heart" /></svg
+                ><span>Support on Patreon</span>
+              </a>
+            </div>
+          </aside>
           <p id="offline-note" class="menu-note hidden" role="status"></p>
         </section>
         <section class="gate-panel menu-panel hidden" id="menu-settings-view">
@@ -336,13 +386,15 @@
           <p>Your username</p>
           <p>Your first and last name, for our records only</p>
           <p>A scrambled copy of your password, never the password itself</p>
-          <p>Your character, your progress and the cars in your garage</p>
+          <p>Your character and your progress</p>
+          <p>How long you play, and the country you play from</p>
 
           <h3>WHY WE KEEP IT</h3>
           <p>To sign you in</p>
           <p>To send you sign-in codes</p>
           <p>To show your username to other players</p>
-          <p>To bring back your house, your look and your progress</p>
+          <p>To bring back your look and your progress</p>
+          <p>To see how many people play, and to stop accounts that break the rules</p>
 
           <h3>SIGNING IN WITH GOOGLE</h3>
           <p>Google tells us your email address and confirms it is yours</p>
@@ -380,6 +432,149 @@
 
           <h3>CONTACT</h3>
           <p>Write to the address that sends your sign-in codes</p>
+
+          <p class="credits-end">THANKS FOR PLAYING</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="game-credits" class="credits hidden" aria-labelledby="game-credits-title">
+      <button id="game-credits-back" type="button" class="credits-back">
+        <svg><use href="#i-arrow-left" /></svg>BACK <kbd>Esc</kbd>
+      </button>
+      <p class="credits-hint">Scroll or use the arrow keys to move faster</p>
+      <div class="credits-window" id="game-credits-window" tabindex="0">
+        <div class="credits-roll" id="game-credits-roll">
+          <span class="gate-mark credits-mark">S<i></i></span>
+          <h2 id="game-credits-title">CREDITS</h2>
+          <p class="credits-sub">SOLSTICE · BAY CITY</p>
+
+          <h3>CREATED BY</h3>
+          <p>Anuprash</p>
+
+          <h3>CHARACTERS, ANIMATION AND CLOTHES</h3>
+          <p class="credits-pair"><span>Universal Base Characters</span><span>Quaternius</span></p>
+          <p class="credits-pair">
+            <span>Universal Animation Library</span><span>Quaternius</span>
+          </p>
+          <p class="credits-pair">
+            <span>Modular Character Outfits: Fantasy</span><span>Quaternius</span>
+          </p>
+
+          <h3>BUILDINGS, PROPS AND CREATURES</h3>
+          <p class="credits-pair"><span>Medieval Village MegaKit</span><span>Quaternius</span></p>
+          <p class="credits-pair"><span>Sci-Fi Essentials Kit</span><span>Quaternius</span></p>
+          <p class="credits-pair">
+            <span>Bestiary: Dungeon Monsters Kit</span><span>Quaternius</span>
+          </p>
+          <p class="credits-pair">
+            <span>Textures, furniture and props</span><span>Poly Haven</span>
+          </p>
+
+          <h3>WEAPONS</h3>
+          <p class="credits-pair"><span>Ultimate Gun Pack</span><span>Quaternius</span></p>
+
+          <h3>CARS</h3>
+          <p class="credits-pair">
+            <span>“Ferrari 458 Italia”</span><span>vicent091036 <small>CC BY 4.0</small></span>
+          </p>
+          <p class="credits-pair">
+            <span>“Ferrari F40”</span><span>PuKkBuMXDD <small>CC BY 3.0</small></span>
+          </p>
+          <p class="credits-pair">
+            <span>“Nissan GTR”</span><span>David Sirera <small>CC BY 3.0</small></span>
+          </p>
+          <p class="credits-pair">
+            <span>“Mazda RX-7”</span><span>IvOfficial <small>CC BY 3.0</small></span>
+          </p>
+          <p class="credits-pair">
+            <span>“2015 Dodge Challenger”</span><span>Grzybek <small>CC BY 3.0</small></span>
+          </p>
+          <p class="credits-pair">
+            <span>“DeLorean DMC-12”</span><span>David Sirera <small>CC BY 3.0</small></span>
+          </p>
+          <p class="credits-pair">
+            <span>“Rolls Royce”</span><span>David Sirera <small>CC BY 3.0</small></span>
+          </p>
+          <p class="credits-pair">
+            <span>“Policecar”</span><span>Poly by Google <small>CC BY 3.0</small></span>
+          </p>
+          <p class="credits-pair">
+            <span>“Ambulance”</span><span>Poly by Google <small>CC BY 3.0</small></span>
+          </p>
+          <p class="credits-pair">
+            <span>“Motorcycle”</span><span>jeremy <small>CC BY 3.0</small></span>
+          </p>
+          <p class="credits-pair"><span>Super Car 01</span><span>Pink Planet Studios</span></p>
+          <p class="credits-pair"><span>Car Kit</span><span>Kenney</span></p>
+          <p class="credits-fine">
+            The cars were rescaled, merged and fitted with turning wheels for the game. Their titles
+            are their authors&apos; own: in Bay City they wear made-up names, and Solstice is not
+            affiliated with or endorsed by any carmaker.
+          </p>
+          <p class="credits-fine">
+            Licenses:
+            <a href="https://creativecommons.org/licenses/by/3.0/" target="_blank" rel="noopener"
+              >CC BY 3.0</a
+            >,
+            <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener"
+              >CC BY 4.0</a
+            >,
+            <a
+              href="https://creativecommons.org/publicdomain/zero/1.0/"
+              target="_blank"
+              rel="noopener"
+              >CC0</a
+            >
+            and the
+            <a href="https://quaternius.com/license.html" target="_blank" rel="noopener"
+              >Quaternius Asset License</a
+            >.
+          </p>
+
+          <h3>MADE FOR SOLSTICE</h3>
+          <p>Bay City, its streets, buildings and homes</p>
+          <p>The terrain, the interface and every sound you hear</p>
+          <p>The swords, the bazooka, the lab coat and the lab glassware</p>
+
+          <h3>BUILT WITH</h3>
+          <p>Three.js · Vite · TypeScript</p>
+          <p>Jost, by the Jost Project Authors</p>
+
+          <h3>FROM THE DEVELOPER</h3>
+          <p>You can support the developer of Solstice on Patreon.</p>
+          <p>It pays for the server, maintenance and development,</p>
+          <p>and helps this project survive. Every dollar counts.</p>
+          <div class="support-actions on-dark">
+            <a
+              class="star-button"
+              href="https://github.com/LearnerAnuprash/Solstice-Open-World-Game"
+              target="_blank"
+              rel="noopener"
+            >
+              <svg class="star-github" viewBox="0 0 16 16"><use href="#i-github" /></svg
+              ><span class="star-label">Star on GitHub</span
+              ><span class="star-chip" aria-hidden="true"
+                ><svg viewBox="0 0 24 24"><use href="#i-star" /></svg
+              ></span>
+            </a>
+            <a
+              class="patreon-button"
+              href="https://www.patreon.com/c/anuprash"
+              target="_blank"
+              rel="noopener"
+            >
+              <svg viewBox="0 0 24 24"><use href="#i-heart" /></svg><span>Support on Patreon</span>
+            </a>
+          </div>
+          <p class="credits-fine">
+            <a
+              href="https://github.com/LearnerAnuprash/Solstice-Open-World-Game/blob/HEAD/ASSETS.md"
+              target="_blank"
+              rel="noopener"
+              >Every source and license, in full</a
+            >
+          </p>
 
           <p class="credits-end">THANKS FOR PLAYING</p>
         </div>
@@ -427,13 +622,25 @@
             ><button type="button" data-value="blonde">
               <i style="--swatch: #d9b36a"></i>Golden</button
             ><button type="button" data-value="auburn">
-              <i style="--swatch: #8e3b1f"></i>Auburn
+              <i style="--swatch: #8e3b1f"></i>Auburn</button
+            ><button type="button" data-value="silver">
+              <i style="--swatch: #b9b7b2"></i>Silver
             </button>
           </fieldset>
           <fieldset class="choice" data-option="beard">
             <legend>Facial hair</legend>
             <button type="button" data-value="false">Clean shaven</button
             ><button type="button" data-value="true">Beard</button>
+          </fieldset>
+          <fieldset class="choice swatches" data-option="outfit">
+            <legend>Outfit</legend>
+            <button type="button" data-value="tunic">
+              <i style="--swatch: #d8cba8"></i>Linen Tunic</button
+            ><button type="button" data-value="denim">
+              <i style="--swatch: #3b5f8a"></i>Harbour Denim</button
+            ><button type="button" data-value="scout">
+              <i style="--swatch: #23232a"></i>Black Scout
+            </button>
           </fieldset>
         </div>
         <div class="creator-foot">
@@ -513,6 +720,7 @@
           <canvas id="minimap" aria-label="Minimap"></canvas>
           <span id="district" class="radar-district">OCEAN DRIVE</span>
           <span id="compass" class="radar-compass">N · 000°</span>
+          <span id="clock" class="radar-clock" title="Time in Bay City">09:00</span>
         </div>
         <div class="radar-bars">
           <div class="hud-bar health" id="health-meter" title="Health">
@@ -552,12 +760,6 @@
           <span id="coop-step">CREW</span><b id="coop-progress"></b>
         </div>
         <div class="timer hidden" id="coop-timer-row"><span>TIME</span><b id="coop-timer"></b></div>
-        <div class="timer hidden" id="race-checkpoint-row">
-          <span>CHECKPOINT</span><b id="mission-checkpoint"></b>
-        </div>
-        <div class="timer hidden" id="race-time-row">
-          <span>TIME</span><b id="mission-time"></b>
-        </div>
         <div id="drive-info" class="speedo hidden">
           <small id="vehicle-name">CAR</small>
           <div class="speedo-read">
@@ -567,9 +769,6 @@
         </div>
       </div>
 
-      <div id="checkpoint-label" class="checkpoint-label hidden">
-        <strong id="checkpoint-distance">250 m</strong><small>CHECKPOINT</small>
-      </div>
       <div id="banner" class="banner hidden" role="status">
         <strong id="banner-title"></strong><span id="banner-detail"></span>
       </div>
@@ -665,7 +864,7 @@
                 <dd>Weapons you carry</dd>
               </div>
               <div>
-                <dt>T</dt>
+                <dt>R</dt>
                 <dd>Reload</dd>
               </div>
               <div>
@@ -681,16 +880,8 @@
                 <dd>Horn · emergency lights</dd>
               </div>
               <div>
-                <dt>M</dt>
-                <dd>Coastline Sprint (in a car)</dd>
-              </div>
-              <div>
                 <dt>Y · N</dt>
                 <dd>Accept · decline a job</dd>
-              </div>
-              <div>
-                <dt>R</dt>
-                <dd>Reset position</dd>
               </div>
               <div>
                 <dt>G</dt>
@@ -717,13 +908,12 @@
           <section class="pause-page hidden" data-page="exit">
             <h3>EXIT TO MENU</h3>
             <p id="exit-detail" class="pause-text">
-              Progress you haven’t saved at the laptop in your house will be lost.
+              Your progress is saved. You can carry on from here next time.
             </p>
             <div class="pause-actions">
               <button id="exit-confirm" type="button" class="gate-button">
                 <span class="label">EXIT TO MENU</span>
               </button>
-              <button id="reset-button" type="button" class="sheet-button">RESET POSITION</button>
             </div>
           </section>
         </div>
@@ -820,8 +1010,28 @@
         </header>
         <ul id="shop-list" class="shop-list"></ul>
         <footer class="sheet-foot">
-          <span>Weapons are yours to keep. Ammunition sells by the box.</span
+          <span
+            >Guns come empty and are yours to keep. Ammo sells by the magazine; two at once, or a
+            gun with two, cost less.</span
           ><button id="shop-close" type="button" class="sheet-button">CLOSE <kbd>Esc</kbd></button>
+        </footer>
+      </div>
+    </section>
+
+    <section id="clothes-rack" class="sheet-overlay side hidden" aria-labelledby="rack-name">
+      <div class="sheet shop-sheet">
+        <header class="sheet-head">
+          <div>
+            <small>CLOTHES SHOP</small>
+            <h2 id="rack-name">THREADS</h2>
+          </div>
+          <div class="shop-cash"><small>CASH</small><b id="rack-cash">$0</b></div>
+        </header>
+        <ul id="rack-list" class="shop-list"></ul>
+        <footer class="sheet-foot">
+          <span id="rack-note"
+            >Pick an outfit to try it on. The clothes you buy are yours to wear again here.</span
+          ><button id="rack-close" type="button" class="sheet-button">CLOSE <kbd>Esc</kbd></button>
         </footer>
       </div>
     </section>
@@ -861,27 +1071,6 @@
         <button id="quit-job" type="button" class="sheet-button danger hidden">
           CALL OFF THE MISSION
         </button>
-      </div>
-    </section>
-    <section
-      id="garage"
-      class="sheet-overlay side hidden"
-      role="dialog"
-      aria-labelledby="garage-title"
-    >
-      <div class="sheet social-sheet">
-        <header class="sheet-head">
-          <div>
-            <small>YOUR GARAGE · 3 BAYS</small>
-            <h2 id="garage-title">KEPT CARS</h2>
-          </div>
-          <button id="close-garage" type="button" class="sheet-button">CLOSE <kbd>Esc</kbd></button>
-        </header>
-        <p id="garage-note" class="sheet-text">
-          Drive any car into an empty bay and press E to keep it. Kept cars are saved to your
-          account. Only you and your crew can drive them; anyone can ride along.
-        </p>
-        <ul id="garage-list" class="row-list job-list garage-list"></ul>
       </div>
     </section>
 

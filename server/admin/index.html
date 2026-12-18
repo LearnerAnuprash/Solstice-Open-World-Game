@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex, nofollow" />
+    <link rel="icon" href="data:," />
+    <title>Solstice admin</title>
+    <link rel="stylesheet" href="/admin/admin.css" />
+    <script type="module" src="/admin/dashboard.js"></script>
+  </head>
+  <body class="dash">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">S</span>
+        <span class="brand-name">SOLSTICE <small>ADMIN</small></span>
+      </div>
+      <div class="topbar-side">
+        <span id="updated" class="muted" aria-live="polite"></span>
+        <button type="button" id="sign-out" class="ghost">Sign out</button>
+      </div>
+    </header>
+
+    <main id="page" class="page" hidden>
+      <p id="seeded-banner" class="banner" hidden>
+        You are still signed in with the first password.
+        <a href="#settings">Choose your own</a> before sharing this server.
+      </p>
+
+      <section class="kpis" aria-label="Overview">
+        <article class="tile hero">
+          <h2>Online now</h2>
+          <p class="hero-value" id="k-online">–</p>
+          <p class="sub" id="k-peak"></p>
+        </article>
+        <article class="tile">
+          <h2>Signed in</h2>
+          <p class="value" id="k-signed">–</p>
+          <p class="sub">accounts with a live session</p>
+        </article>
+        <article class="tile">
+          <h2>Accounts</h2>
+          <p class="value" id="k-accounts">–</p>
+          <p class="sub" id="k-new"></p>
+        </article>
+        <article class="tile">
+          <h2>Active today</h2>
+          <p class="value" id="k-active-day">–</p>
+          <p class="sub" id="k-active-week"></p>
+        </article>
+        <article class="tile">
+          <h2>Time played</h2>
+          <p class="value" id="k-hours">–</p>
+          <p class="sub" id="k-average"></p>
+        </article>
+        <article class="tile">
+          <h2>Blocked</h2>
+          <p class="value" id="k-blocked">–</p>
+          <p class="sub">accounts</p>
+        </article>
+      </section>
+
+      <section class="panels">
+        <figure class="panel chart-panel">
+          <header class="panel-head">
+            <figcaption><h2>Sign-ups, last 14 days</h2></figcaption>
+            <button
+              type="button"
+              class="link"
+              id="signups-toggle"
+              aria-expanded="false"
+              aria-controls="signups-table"
+            >
+              Show table
+            </button>
+          </header>
+          <div class="chart" id="signups-chart"></div>
+          <div class="tooltip" id="tooltip" hidden>
+            <strong id="tooltip-value"></strong><span id="tooltip-label"></span>
+          </div>
+          <table id="signups-table" class="mini-table" hidden>
+            <thead>
+              <tr>
+                <th scope="col">Day</th>
+                <th scope="col" class="num">New accounts</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </figure>
+        <article class="panel">
+          <header class="panel-head"><h2>Worlds</h2></header>
+          <ul class="ranked" id="worlds"></ul>
+          <p class="note" id="worlds-note"></p>
+        </article>
+        <article class="panel">
+          <header class="panel-head"><h2>Countries</h2></header>
+          <ul class="ranked" id="countries"></ul>
+          <p class="note">Where players last signed in or played from.</p>
+        </article>
+      </section>
+
+      <section class="panel players" aria-labelledby="players-title">
+        <header class="panel-head">
+          <h2 id="players-title">Players</h2>
+          <span id="players-count" class="muted"></span>
+        </header>
+        <div class="toolbar">
+          <input
+            id="search"
+            type="search"
+            placeholder="Search username, name or email"
+            aria-label="Search players"
+            autocomplete="off"
+          />
+          <div class="segmented" role="group" aria-label="Show">
+            <button type="button" data-filter="all" aria-pressed="true">All</button>
+            <button type="button" data-filter="online" aria-pressed="false">Online</button>
+            <button type="button" data-filter="offline" aria-pressed="false">Offline</button>
+            <button type="button" data-filter="blocked" aria-pressed="false">Blocked</button>
+          </div>
+          <label class="sort"
+            >Sort
+            <select id="sort">
+              <option value="recent">Last seen</option>
+              <option value="playtime">Time played</option>
+              <option value="newest">Newest</option>
+              <option value="name">Name</option>
+            </select>
+          </label>
+        </div>
+        <p id="players-message" class="form-error" role="status"></p>
+        <div class="table-wrap">
+          <table class="players-table">
+            <thead>
+              <tr>
+                <th scope="col">Player</th>
+                <th scope="col">Status</th>
+                <th scope="col">Country</th>
+                <th scope="col" class="num">Time played</th>
+                <th scope="col" class="num">Visits</th>
+                <th scope="col">Joined</th>
+                <th scope="col" class="num">XP</th>
+                <th scope="col" class="num">Cash</th>
+                <th scope="col"><span class="sr">Access</span></th>
+              </tr>
+            </thead>
+            <tbody id="players"></tbody>
+          </table>
+        </div>
+        <p id="players-empty" class="empty" hidden>No players match.</p>
+        <footer class="pager">
+          <button type="button" id="prev" class="ghost">← Previous</button>
+          <span id="page-label" class="muted"></span>
+          <button type="button" id="next" class="ghost">Next →</button>
+        </footer>
+      </section>
+
+      <section class="panel settings" id="settings" aria-labelledby="settings-title">
+        <h2 id="settings-title">Admin password</h2>
+        <p class="muted" id="password-age"></p>
+        <form id="password-form" novalidate>
+          <input type="text" name="username" value="admin" autocomplete="username" hidden />
+          <label
+            >Current password
+            <input id="current-password" type="password" autocomplete="current-password" required
+          /></label>
+          <label
+            >New password
+            <input
+              id="new-password"
+              type="password"
+              autocomplete="new-password"
+              minlength="12"
+              required
+          /></label>
+          <label
+            >Repeat the new password
+            <input id="repeat-password" type="password" autocomplete="new-password" required
+          /></label>
+          <p class="hint">
+            At least 12 characters. Every other admin sign-in ends when it changes.
+          </p>
+          <p id="password-message" class="form-error" role="status"></p>
+          <button type="submit" class="primary" id="password-button">Change password</button>
+        </form>
+      </section>
+    </main>
+  </body>
+</html>

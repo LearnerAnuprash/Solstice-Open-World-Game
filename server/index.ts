@@ -26,6 +26,9 @@ import { LogMailer, codeEmail, mailerFromEnv, type CodePurpose, type Mailer } fr
 import { accept, reject } from './websocket.ts';
 import { Hub, type IceProvider, type IceServer } from './world.ts';
 import { parseAppearance } from '../shared/protocol.ts';
+import { DEFAULT_OUTFIT, canWear } from '../shared/outfits.ts';
+import { cookies, json, readObject } from './http.ts';
+import { Admin } from './admin.ts';
 
 export interface ServerOptions {
   port: number;
@@ -56,6 +59,11 @@ export interface ServerOptions {
   mailer?: Mailer;
   /** Email domains accepted besides the big providers (EMAIL_DOMAINS), such as a school's. */
   emailDomains?: string[];
+  /**
+   * The first admin password (ADMIN_PASSWORD), stored on first start only. Without one, a
+   * random password is made and printed in the log. It is changed from /admin.
+   */
+  adminPassword?: string | null;
 }
 
 export interface TurnOptions {
@@ -82,7 +90,7 @@ const CODE_TTL = 10 * 60_000;
 const TICKET_TTL = 30 * 60_000;
 const CODE_ATTEMPTS = 5;
 const MAIL_PROVIDERS = 'Gmail, Outlook, Yahoo, iCloud or Proton';
-const MAX_BODY = 16 * 1024;
+const BLOCKED = 'This account has been blocked from Bay City.';
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
@@ -134,45 +142,6 @@ const clock = (ms: number) => {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 };
 
-function json(response: ServerResponse, status: number, body: unknown) {
-  response.writeHead(status, {
-    'Content-Type': 'application/json; charset=utf-8',
-    'Cache-Control': 'no-store',
-  });
-  response.end(JSON.stringify(body));
-}
-
-function cookies(request: IncomingMessage) {
-  const out = new Map<string, string>();
-  for (const part of (request.headers.cookie ?? '').split(';')) {
-    const index = part.indexOf('=');
-    if (index > 0) out.set(part.slice(0, index).trim(), part.slice(index + 1).trim());
-  }
-  return out;
-}
-
-function readBody(request: IncomingMessage): Promise<unknown> {
-  return new Promise((resolveBody, rejectBody) => {
-    let size = 0;
-    const chunks: Buffer[] = [];
-    request.on('data', (chunk: Buffer) => {
-      size += chunk.length;
-      if (size > MAX_BODY) {
-        rejectBody(new Error('too large'));
-        request.destroy();
-      } else chunks.push(chunk);
-    });
-    request.on('end', () => {
-      try {
-        resolveBody(JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'));
-      } catch {
-        rejectBody(new Error('bad json'));
-      }
-    });
-    request.on('error', rejectBody);
-  });
-}
-
 export function startServer(options: ServerOptions) {
   const store = new Store(options.database);
   const turn = options.turn ?? null;
@@ -211,11 +180,26 @@ export function startServer(options: ServerOptions) {
       return false;
     }
   };
+  /** A blocked account's sessions are gone, but one checked mid-request still counts as none. */
   const sessionUser = (request: IncomingMessage) => {
     const token = cookies(request).get(SESSION_COOKIE);
     if (!token || token.length > 100) return null;
-    return store.sessionUser(tokenHash(token));
+    const user = store.sessionUser(tokenHash(token));
+    return user && !user.blocked_at ? user : null;
   };
+  /** The visitor's country, as CloudFront saw it (only trusted behind the proxy). */
+  const viewerCountry = (request: IncomingMessage) => {
+    const code = request.headers['cloudfront-viewer-country'];
+    return options.trustProxy && typeof code === 'string' && /^[A-Z]{2}$/.test(code) ? code : null;
+  };
+  const admin = new Admin({
+    store,
+    hub,
+    seed: options.adminPassword ?? null,
+    secure: (request) => secure(request),
+    sameOrigin: (request) => sameOrigin(request),
+    clientIp: (request) => clientIp(request),
+  });
   const startSession = (
     request: IncomingMessage,
     response: ServerResponse,
@@ -224,6 +208,7 @@ export function startServer(options: ServerOptions) {
   ) => {
     const token = newToken();
     store.createSession(tokenHash(token), userId, remember ? REMEMBERED_SESSION : BROWSER_SESSION);
+    store.seen(userId, viewerCountry(request));
     response.setHeader(
       'Set-Cookie',
       `${SESSION_COOKIE}=${token}; HttpOnly; SameSite=Lax; Path=/` +
@@ -318,6 +303,7 @@ export function startServer(options: ServerOptions) {
   async function api(request: IncomingMessage, response: ServerResponse, url: URL) {
     const path = url.pathname;
     const method = request.method ?? 'GET';
+    if (path.startsWith('/api/admin/')) return admin.api(request, response, url);
     if (method === 'GET' && path === '/api/config')
       return json(response, 200, {
         google: options.googleClientId,
@@ -350,14 +336,8 @@ export function startServer(options: ServerOptions) {
       return json(response, 403, { error: 'Cross-origin request refused.' });
     if (!(request.headers['content-type'] ?? '').startsWith('application/json'))
       return json(response, 415, { error: 'Send JSON.' });
-    let body: Record<string, unknown>;
-    try {
-      const parsed = await readBody(request);
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('shape');
-      body = parsed as Record<string, unknown>;
-    } catch {
-      return json(response, 400, { error: 'Malformed request.' });
-    }
+    const body = await readObject(request);
+    if (!body) return json(response, 400, { error: 'Malformed request.' });
     const ip = clientIp(request);
     switch (path) {
       case '/api/auth/register': {
@@ -423,6 +403,7 @@ export function startServer(options: ServerOptions) {
         const valid = await verifyPassword(password, user?.password ?? null);
         if (!user || !valid)
           return json(response, 401, { error: 'Wrong email, username or password.' });
+        if (user.blocked_at) return json(response, 403, { error: BLOCKED });
         if (limitKey) emailLimit.clear(limitKey);
         return startChallenge(response, {
           purpose: 'login',
@@ -494,9 +475,10 @@ export function startServer(options: ServerOptions) {
             });
           }
         } else {
-          if (!row.user_id || !store.userById(row.user_id))
-            return json(response, 410, { error: 'This sign-in timed out. Start again.' });
-          userId = row.user_id;
+          const user = row.user_id ? store.userById(row.user_id) : undefined;
+          if (!user) return json(response, 410, { error: 'This sign-in timed out. Start again.' });
+          if (user.blocked_at) return json(response, 403, { error: BLOCKED });
+          userId = user.id;
           store.markVerified(userId);
         }
         startSession(request, response, userId, row.remember === 1);
@@ -558,6 +540,7 @@ export function startServer(options: ServerOptions) {
               verified: true,
             });
         }
+        if (user.blocked_at) return json(response, 403, { error: BLOCKED });
         startSession(request, response, user.id, body.remember === true);
         return json(response, 200, account(user.id));
       }
@@ -589,17 +572,18 @@ export function startServer(options: ServerOptions) {
         return json(response, 200, account(user.id));
       }
       case '/api/profile': {
-        // The player's name in the world is their username; only the look is chosen here.
+        // The player's name in the world is their username; only the look is chosen here,
+        // and only once: after that it is fixed (outfits change through saves).
         const user = sessionUser(request);
         if (!user) return json(response, 401, { error: 'Sign in first.' });
         if (!user.username) return json(response, 409, { error: 'Choose a username first.' });
+        if (store.profile(user.id)) return json(response, 200, account(user.id));
         const appearance = parseAppearance(body.appearance);
         if (!appearance) return json(response, 400, { error: 'Pick an appearance.' });
-        if (hub.isOnline(user.id))
-          return json(response, 409, { error: 'You are already in the world on another tab.' });
+        // A new player wears one of the starter outfits.
+        if (!canWear(appearance.outfit, [])) appearance.outfit = DEFAULT_OUTFIT;
         try {
-          if (store.profile(user.id)) store.setAppearance(user.id, appearance);
-          else store.createProfile(user.id, user.username, appearance);
+          store.createProfile(user.id, user.username, appearance);
         } catch {
           return json(response, 409, { error: 'Your profile could not be created. Try again.' });
         }
@@ -657,6 +641,9 @@ export function startServer(options: ServerOptions) {
     securityHeaders(response);
     const url = new URL(request.url ?? '/', 'http://localhost');
     if (url.pathname === '/health') return json(response, 200, { ok: true, online: hub.count });
+    // The admin pages: not linked from anywhere in the game.
+    if (url.pathname === '/admin' || url.pathname.startsWith('/admin/'))
+      return admin.page(request, response, url.pathname);
     if (url.pathname.startsWith('/api/'))
       return void api(request, response, url).catch((error: unknown) => {
         console.error(error);
@@ -676,7 +663,7 @@ export function startServer(options: ServerOptions) {
     const profile = store.profile(user.id);
     if (!profile) return reject(stream, 409, 'Conflict');
     const socket = accept(request, stream, 24 * 1024);
-    if (socket) hub.connect(socket, user.id, profile);
+    if (socket) hub.connect(socket, user.id, profile, viewerCountry(request));
   });
 
   server.listen(options.port, options.host);
@@ -684,6 +671,7 @@ export function startServer(options: ServerOptions) {
     server,
     store,
     hub,
+    admin,
     close: () =>
       new Promise<void>((done) => {
         hub.stop();
@@ -739,6 +727,7 @@ if (import.meta.main) {
     staticDir: existsSync('dist/index.html') ? 'dist' : null,
     mailer: mailerFromEnv(process.env),
     emailDomains: [...parseDomains(process.env.EMAIL_DOMAINS)],
+    adminPassword: process.env.ADMIN_PASSWORD || null,
   };
   const { close } = startServer(options);
   console.log(

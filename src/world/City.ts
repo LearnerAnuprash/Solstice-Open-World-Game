@@ -1,6 +1,6 @@
 import type { Footprint } from '../core/Footprint.js';
 import type { VillageLot } from './MedievalVillage.js';
-import type { Bounds, Position2D, CityBlock, Building, Atmosphere, Solid } from '../core/types.js';
+import type { Bounds, Position2D, CityBlock, Building, Solid } from '../core/types.js';
 import * as THREE from 'three';
 import { CITY, ROADS } from '../core/config.js';
 import { seededRandom } from '../core/math.js';
@@ -8,14 +8,21 @@ import { StaticBatch, type WorldUV, type ShadowCaster } from './StaticBatch.js';
 import { StreetProps } from './StreetProps.js';
 import { terrainHeight, biomeAt, WORLD } from './Terrain.js';
 import { SUBURB } from '../../shared/homes.js';
-import type { Neighborhood } from './Homes.js';
 import { createRegion } from './Region.js';
 import { CollisionWorld } from './CollisionWorld.js';
 import { SurfaceWorld } from './Surfaces.js';
 import { Vegetation, TRUNK_RADIUS, type Species } from './Vegetation.js';
 import { PropPlacer, type WorldAssets, type SurfaceName } from '../assets/WorldAssets.js';
 import { buildArchetype, type Archetype } from './Architecture.js';
-import { buildBank, buildStore, buildApartment, buildGunShop, type Venue } from './Venues.js';
+import {
+  buildBank,
+  buildStore,
+  buildApartment,
+  buildGunShop,
+  buildClothesShop,
+  buildLab,
+  type Venue,
+} from './Venues.js';
 import {
   FACADE_STYLES,
   type FacadeName,
@@ -129,8 +136,6 @@ export class City {
   })[] = [];
   /** Areas kept clear of random trees and rocks (farmyards and the like). */
   readonly reserved: (Position2D & { radius: number })[] = [];
-  /** Solstice Heights, built with the region. */
-  neighborhood!: Neighborhood;
   /** Wind turbine rotors, spun by `update`. */
   readonly turbines: THREE.Object3D[] = [];
   /** Terrain material, given photographed ground textures once they load. */
@@ -418,6 +423,14 @@ export class City {
         if (i === 1 && j === 5) {
           this.venues.push(buildApartment(this, x + 29, z + 36));
           reserved.add('1,1');
+        }
+        if (i === 3 && j === 3) {
+          this.venues.push(buildClothesShop(this, x + 29, z + 40, 'THREADS & CO.', 'clothes-city'));
+          reserved.add('1,1');
+        }
+        if (i === 6 && j === 2) {
+          this.venues.push(buildLab(this, x - 29, z + 39, 'KROSTO LABS', 'lab-krosto'));
+          reserved.add('-1,1');
         }
         for (const sx of [-1, 1])
           for (const sz of [-1, 1]) {
@@ -870,23 +883,22 @@ export class City {
   update(dt: number) {
     for (const rotor of this.turbines) rotor.rotation.z -= dt * 0.9;
   }
-  setAtmosphere(name: Atmosphere) {
-    const night = name === 'night';
+  /** Lit windows and shopfronts, as much as it is night (0 to 1). */
+  setNight(night: number) {
     for (const mat of [
       ...Object.values(this.facades),
       this.materials.facadeBrick,
       this.materials.facadeStore,
       ...this.curtainWalls,
     ])
-      mat.emissiveIntensity = night ? 1.1 : 0;
-    this.materials.storefront.emissiveIntensity = night ? 1.2 : 0.12;
+      mat.emissiveIntensity = 1.1 * night;
+    this.materials.storefront.emissiveIntensity = 0.12 + 1.08 * night;
   }
   /**
    * Browser-side dressing once photographs have loaded: paint facades, signs, foliage and
    * goods, apply surface photos, and place furniture. Geometry is already built.
    */
   dress(assets: WorldAssets) {
-    this.neighborhood.paint();
     const image = (name: SurfaceName, map: 'diff' | 'nor_gl' = 'diff') =>
       (assets.texture(name, map)?.image as CanvasImageSource | undefined) ?? null;
     const photos: Record<FacadeName, SurfaceName> = {

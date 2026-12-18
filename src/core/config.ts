@@ -10,20 +10,8 @@ export const CITY = Object.freeze({
   seed: 1937,
 });
 export const ROADS = STREETS;
-export const SPAWN = Object.freeze({ x: -555, z: 215, angle: 0 });
-export const RACE = Object.freeze({
-  duration: 150,
-  checkpoints: [
-    { x: -555, z: 0 },
-    { x: -555, z: -280 },
-    { x: -280, z: -555 },
-    { x: 0, z: -555 },
-    { x: 285, z: -280 },
-    { x: 285, z: 0 },
-    { x: 0, z: 285 },
-    { x: -555, z: 285 },
-  ],
-});
+/** Where every player starts, by the car on Ocean Drive (shared with the server). */
+export { SPAWN } from '../../shared/protocol.js';
 export const VEHICLE_COLORS = [
   0xeb7c51, 0x73bfc2, 0xf1dba3, 0x273c55, 0xd8e0e1, 0xb97494, 0x77917e, 0x334049,
 ];

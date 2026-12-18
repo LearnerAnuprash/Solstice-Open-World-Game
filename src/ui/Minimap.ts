@@ -1,9 +1,8 @@
 import type { City } from '../world/City.js';
 import type { Position2D } from '../core/types.js';
 import type { Vehicle } from '../entities/Vehicle.js';
-import type { Race } from '../game/Race.js';
 import { WORLD, biomeAt, BIOME_COLORS, VILLAGES } from '../world/Terrain.js';
-import { RACE, ROADS } from '../core/config.js';
+import { ROADS } from '../core/config.js';
 
 /** Something to mark on the map: a job, a mission target, the police, another player. */
 export interface Blip extends Position2D {
@@ -60,8 +59,14 @@ export const LEGEND: readonly { color: string; label: string; title: string; det
   { color: '#96d7fa', label: 'S', title: 'School', detail: 'A quiet landmark.' },
   { color: '#89e9df', label: '◆', title: 'Store', detail: 'Shop, or hold it up.' },
   { color: '#ff9a5c', label: '⌖', title: 'Gun shop', detail: 'Weapons and ammunition.' },
-  { color: '#c1ee80', label: '⌂', title: 'Safehouse', detail: 'Sleep and buy armor.' },
-  { color: '#f4f1de', label: '⌂', title: 'Your house', detail: 'Save at the laptop.' },
+  { color: '#ffb3d9', label: '♦', title: 'Clothes shop', detail: 'Try on outfits and buy them.' },
+  {
+    color: '#7ff0cf',
+    label: '⚗',
+    title: 'Krosto Labs',
+    detail: 'Dr. Krosto, his chemicals and his pizza.',
+  },
+  { color: '#c1ee80', label: '⌂', title: 'Safehouse', detail: 'Rest, heal and buy armor.' },
   {
     color: '#e5b9a3',
     label: '⚔',
@@ -121,7 +126,6 @@ export class Minimap {
     position: Position2D;
     heading: number;
     vehicles: Vehicle[];
-    race: Race;
   } | null = null;
   private drag: { x: number; y: number; moved: boolean } | null = null;
   /** The big map keeps the player in the middle until it is moved by hand. */
@@ -154,7 +158,13 @@ export class Minimap {
       bank: { color: '#efce83', label: '$', detail: 'Bank · the vault is inside.' },
       store: { color: '#89e9df', label: '◆', detail: 'Store · buy supplies, or hold it up.' },
       gunshop: { color: '#ff9a5c', label: '⌖', detail: 'Gun shop · weapons and ammunition.' },
-      safehouse: { color: '#c1ee80', label: '⌂', detail: 'Safehouse · sleep, heal and buy armor.' },
+      clothes: {
+        color: '#ffb3d9',
+        label: '♦',
+        detail: 'Clothes shop · try outfits on and buy them.',
+      },
+      lab: { color: '#7ff0cf', label: '⚗', detail: 'Krosto Labs · say hello to Dr. Krosto.' },
+      safehouse: { color: '#c1ee80', label: '⌂', detail: 'Safehouse · rest, heal and buy armor.' },
     } as const;
     for (const venue of city.venues) {
       const icon = VENUE_ICONS[venue.kind as keyof typeof VENUE_ICONS] ?? VENUE_ICONS.safehouse;
@@ -176,14 +186,6 @@ export class Minimap {
         title: village.name,
         detail: 'Creature village · defeat creatures for XP.',
       });
-    this.staticIcons.push({
-      x: RACE.checkpoints[0].x,
-      z: RACE.checkpoints[0].z,
-      color: '#93e7d8',
-      label: '⚐',
-      title: 'Coastline Sprint',
-      detail: 'Eight checkpoints against the clock. Press M in any car.',
-    });
     this.wireBigMap();
   }
   /** The big map opens centered on the player, zoomed to show the neighborhood. */
@@ -229,19 +231,18 @@ export class Minimap {
     position: Position2D,
     heading: number,
     vehicles: Vehicle[],
-    race: Race,
     fullMap: boolean,
     blips: readonly Blip[] = [],
   ) {
     this.blips = blips;
-    this.last = { position, heading, vehicles, race };
-    this.renderMini(position, heading, vehicles, race);
-    if (fullMap) this.renderFull(position, heading, vehicles, race);
+    this.last = { position, heading, vehicles };
+    this.renderMini(position, heading, vehicles);
+    if (fullMap) this.renderFull(position, heading, vehicles);
   }
   private redraw() {
     const last = this.last;
     if (last && this.fullCanvas.clientWidth)
-      this.renderFull(last.position, last.heading, last.vehicles, last.race);
+      this.renderFull(last.position, last.heading, last.vehicles);
   }
   /** Match the canvas to its on-screen size for crisp lines; false while hidden. */
   private fit(canvas: HTMLCanvasElement) {
@@ -261,7 +262,7 @@ export class Minimap {
   }
   // ----- the corner minimap -----------------------------------------------------------
 
-  private renderMini(position: Position2D, heading: number, vehicles: Vehicle[], race: Race) {
+  private renderMini(position: Position2D, heading: number, vehicles: Vehicle[]) {
     const fitted = this.fit(this.miniCanvas);
     if (!fitted) return;
     const { ctx, width, height } = fitted;
@@ -284,7 +285,7 @@ export class Minimap {
     ctx.rotate(heading);
     ctx.scale(zoom, zoom);
     ctx.translate(-position.x, -position.z);
-    this.drawWorld(ctx, zoom, race, false);
+    this.drawWorld(ctx, zoom);
     this.drawRoute(ctx, zoom);
     for (const vehicle of vehicles) {
       if (Math.abs(vehicle.position.x - position.x) > 400) continue;
@@ -343,7 +344,7 @@ export class Minimap {
   }
   // ----- the big map ------------------------------------------------------------------
 
-  private renderFull(position: Position2D, heading: number, vehicles: Vehicle[], race: Race) {
+  private renderFull(position: Position2D, heading: number, vehicles: Vehicle[]) {
     const fitted = this.fit(this.fullCanvas);
     if (!fitted) return;
     const { ctx, width, height } = fitted;
@@ -362,7 +363,7 @@ export class Minimap {
     ctx.translate(width / 2, height / 2);
     ctx.scale(zoom, zoom);
     ctx.translate(-this.view.x, -this.view.z);
-    this.drawWorld(ctx, zoom, race, true);
+    this.drawWorld(ctx, zoom);
     this.drawRoute(ctx, zoom);
     if (zoom > 1.2)
       for (const vehicle of vehicles) {
@@ -423,7 +424,7 @@ export class Minimap {
     };
   }
   /** Terrain, roads, blocks and buildings, in world coordinates. */
-  private drawWorld(ctx: CanvasRenderingContext2D, zoom: number, race: Race, full: boolean) {
+  private drawWorld(ctx: CanvasRenderingContext2D, zoom: number) {
     ctx.imageSmoothingEnabled = true;
     ctx.drawImage(
       this.terrain,
@@ -476,30 +477,6 @@ export class Minimap {
       ctx.beginPath();
       ctx.arc(village.x, village.z, 135, 0, Math.PI * 2);
       ctx.stroke();
-    }
-    if (race.active || full) {
-      ctx.strokeStyle = race.active ? '#93e7d8' : '#93e7d850';
-      ctx.lineWidth = 2.5 / zoom;
-      ctx.setLineDash(race.active ? [] : [7 / zoom, 6 / zoom]);
-      ctx.beginPath();
-      const checkpoints = RACE.checkpoints;
-      ctx.moveTo(checkpoints[0].x, checkpoints[0].z);
-      for (let i = 1; i < checkpoints.length; i++) {
-        const previous = checkpoints[i - 1],
-          target = checkpoints[i];
-        ctx.lineTo(previous.x, target.z);
-        ctx.lineTo(target.x, target.z);
-      }
-      ctx.stroke();
-      ctx.setLineDash([]);
-      if (race.active)
-        checkpoints.forEach((p, index) => {
-          const current = index === race.checkpoint;
-          ctx.fillStyle = current ? '#bdff9e' : '#81bfb8';
-          ctx.beginPath();
-          ctx.arc(p.x, p.z, (current ? 7 : 4) / zoom, 0, Math.PI * 2);
-          ctx.fill();
-        });
     }
   }
   /** The way to the marker (or the mission), as a bright line over the roads. */

@@ -60,8 +60,18 @@ async function bootstrap() {
       });
     menu.onSettings = () => game.settings.mount('menu-settings-mount');
     menu.onPlay = () => {
-      menu.hide();
-      game.showCreator();
+      // The look is chosen once: players who have one go straight into the world.
+      if (game.choosesLook) {
+        menu.hide();
+        game.showCreator();
+        return;
+      }
+      menu.loading(1, 'Joining Bay City…');
+      void game.join().then((failure) => {
+        if (!failure) return menu.hide();
+        menu.ready();
+        element('menu-play-detail').textContent = failure;
+      });
     };
     game.onCreatorBack = () => menu.show();
     await game.initialize((fraction, text) => menu.loading(fraction, text));

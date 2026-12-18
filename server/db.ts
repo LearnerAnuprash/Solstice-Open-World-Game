@@ -2,7 +2,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { ECONOMY, type Appearance, type Garage, type Progress } from '../shared/protocol.ts';
+import { ECONOMY, LEGACY_OUTFIT, type Appearance, type Progress } from '../shared/protocol.ts';
 import { emailKey } from '../shared/email.ts';
 
 export interface UserRow {
@@ -19,6 +19,15 @@ export interface UserRow {
   email_key: string | null;
   /** When a code sent to the address was last entered. */
   verified_at: number | null;
+  /** Time spent in the shared world, in seconds, and how many times they came in. */
+  play_seconds: number;
+  plays: number;
+  /** When they were last in the world (or signed in), and the country they came from. */
+  last_seen_at: number | null;
+  country: string | null;
+  /** Blocked by an admin: no sign-in, no sessions, no world. */
+  blocked_at: number | null;
+  blocked_reason: string | null;
 }
 export interface NewUser {
   email: string;
@@ -50,11 +59,8 @@ export interface ProfileRow {
   name: string;
   appearance: Appearance;
   progress: Progress;
-  home_plot: number | null;
   saved_at: number | null;
   created_at: number;
-  /** Cars kept in the garage at home; null until the first visit after garages arrived. */
-  garage: Garage | null;
 }
 
 export const DEFAULT_PROGRESS: Progress = Object.freeze({
@@ -67,6 +73,7 @@ export const DEFAULT_PROGRESS: Progress = Object.freeze({
   stats: { coop: 0, races: 0, kills: 0 },
   weapons: [],
   ammo: [],
+  outfits: [],
 }) as Progress;
 
 export class Store {
@@ -96,15 +103,16 @@ export class Store {
         name TEXT NOT NULL UNIQUE COLLATE NOCASE,
         appearance TEXT NOT NULL,
         progress TEXT NOT NULL,
-        home_plot INTEGER,
         saved_at INTEGER,
         created_at INTEGER NOT NULL
       );
     `);
-    // Added with garages: databases from before get the column in place.
+    // Houses and their garages were taken out, kept cars with them: databases from then
+    // lose the house each player was given and the cars they kept.
     const columns = this.db.prepare('PRAGMA table_info(profiles)').all() as { name: string }[];
-    if (!columns.some((c) => c.name === 'garage'))
-      this.db.exec('ALTER TABLE profiles ADD COLUMN garage TEXT');
+    for (const column of ['garage', 'home_plot'])
+      if (columns.some((c) => c.name === column))
+        this.db.exec(`ALTER TABLE profiles DROP COLUMN ${column}`);
     this.migrateAccounts();
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS email_codes (
@@ -122,6 +130,17 @@ export class Store {
         created_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS email_codes_key ON email_codes(email_key);
+      CREATE TABLE IF NOT EXISTS admin (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        password TEXT NOT NULL,
+        seeded INTEGER NOT NULL DEFAULT 1,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS admin_sessions (
+        token_hash TEXT PRIMARY KEY,
+        expires_at INTEGER NOT NULL,
+        created_at INTEGER NOT NULL
+      );
     `);
   }
   /**
@@ -138,6 +157,12 @@ export class Store {
       ['last_name', 'TEXT'],
       ['email_key', 'TEXT'],
       ['verified_at', 'INTEGER'],
+      ['play_seconds', 'INTEGER NOT NULL DEFAULT 0'],
+      ['plays', 'INTEGER NOT NULL DEFAULT 0'],
+      ['last_seen_at', 'INTEGER'],
+      ['country', 'TEXT'],
+      ['blocked_at', 'INTEGER'],
+      ['blocked_reason', 'TEXT'],
     ])
       if (!columns.has(name)) this.db.exec(`ALTER TABLE users ADD COLUMN ${name} ${type}`);
     const missing = this.db
@@ -284,18 +309,17 @@ export class Store {
   }
   profile(userId: number): ProfileRow | null {
     const row = this.db.prepare('SELECT * FROM profiles WHERE user_id = ?').get(userId) as
-      | (Omit<ProfileRow, 'appearance' | 'progress' | 'garage'> & {
+      | (Omit<ProfileRow, 'appearance' | 'progress'> & {
           appearance: string;
           progress: string;
-          garage: string | null;
         })
       | undefined;
     if (!row) return null;
     return {
       ...row,
-      appearance: JSON.parse(row.appearance),
+      // Profiles from before outfits existed wear the default one.
+      appearance: { outfit: LEGACY_OUTFIT, ...JSON.parse(row.appearance) },
       progress: { ...DEFAULT_PROGRESS, ...JSON.parse(row.progress) },
-      garage: row.garage ? JSON.parse(row.garage) : null,
     };
   }
   nameTaken(name: string, exceptUser: number) {
@@ -325,12 +349,6 @@ export class Store {
       throw error;
     }
   }
-  /** A look chosen before entering the world; the name never changes here. */
-  setAppearance(userId: number, appearance: Appearance) {
-    this.db
-      .prepare('UPDATE profiles SET appearance = ? WHERE user_id = ?')
-      .run(JSON.stringify(appearance), userId);
-  }
   /** A username for an account that has none yet (made with Google). It is set only once. */
   setUsername(userId: number, username: string) {
     const result = this.db
@@ -338,21 +356,185 @@ export class Store {
       .run(username, userId);
     if (!result.changes) throw new Error('username already set');
   }
-  setHome(userId: number, plot: number) {
-    this.db.prepare('UPDATE profiles SET home_plot = ? WHERE user_id = ?').run(plot, userId);
-  }
-  /** The garage is saved the moment it changes, not at the laptop: kept cars are never lost. */
-  saveGarage(userId: number, garage: Garage) {
-    this.db
-      .prepare('UPDATE profiles SET garage = ? WHERE user_id = ?')
-      .run(JSON.stringify(garage), userId);
-  }
   saveProgress(userId: number, progress: Progress, appearance: Appearance) {
     const at = Date.now();
     this.db
       .prepare('UPDATE profiles SET progress = ?, appearance = ?, saved_at = ? WHERE user_id = ?')
       .run(JSON.stringify(progress), JSON.stringify(appearance), at, userId);
     return at;
+  }
+  // ----- play time, presence and blocking -----
+  /** Into the world: one more visit, seen now, from this country (when known). */
+  arrived(userId: number, country: string | null, now = Date.now()) {
+    this.db
+      .prepare(
+        'UPDATE users SET plays = plays + 1, last_seen_at = ?, country = COALESCE(?, country) WHERE id = ?',
+      )
+      .run(now, country, userId);
+  }
+  /** Signed in (or out of the world): seen now, from this country (when known). */
+  seen(userId: number, country: string | null, now = Date.now()) {
+    this.db
+      .prepare('UPDATE users SET last_seen_at = ?, country = COALESCE(?, country) WHERE id = ?')
+      .run(now, country, userId);
+  }
+  /** Time in the world, added when a visit ends. */
+  played(userId: number, seconds: number, now = Date.now()) {
+    this.db
+      .prepare('UPDATE users SET play_seconds = play_seconds + ?, last_seen_at = ? WHERE id = ?')
+      .run(Math.max(0, Math.round(seconds)), now, userId);
+  }
+  /**
+   * Block an account (with a reason) or lift the block (null). Blocking signs it out
+   * everywhere and cancels any sign-in waiting on an emailed code.
+   */
+  setBlocked(userId: number, reason: string | null, now = Date.now()) {
+    const result = this.db
+      .prepare('UPDATE users SET blocked_at = ?, blocked_reason = ? WHERE id = ?')
+      .run(reason === null ? null : now, reason, userId);
+    if (reason !== null) {
+      this.db.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId);
+      this.db.prepare('DELETE FROM email_codes WHERE user_id = ?').run(userId);
+    }
+    return result.changes > 0;
+  }
+  // ----- the admin side -----
+  adminPassword() {
+    return (this.db.prepare('SELECT password, seeded, updated_at FROM admin WHERE id = 1').get() ??
+      null) as { password: string; seeded: number; updated_at: number } | null;
+  }
+  /** The first password (seeded) or a chosen one. A new one signs every other admin out. */
+  setAdminPassword(hash: string, seeded: boolean, keep: string | null = null) {
+    const now = Date.now();
+    this.db
+      .prepare(
+        `INSERT INTO admin (id, password, seeded, updated_at) VALUES (1, ?, ?, ?)
+          ON CONFLICT (id) DO UPDATE SET password = excluded.password, seeded = excluded.seeded,
+          updated_at = excluded.updated_at`,
+      )
+      .run(hash, seeded ? 1 : 0, now);
+    this.db.prepare('DELETE FROM admin_sessions WHERE token_hash != ?').run(keep ?? '');
+  }
+  createAdminSession(tokenHash: string, ttl: number) {
+    const now = Date.now();
+    this.db.prepare('DELETE FROM admin_sessions WHERE expires_at < ?').run(now);
+    this.db
+      .prepare('INSERT INTO admin_sessions (token_hash, expires_at, created_at) VALUES (?, ?, ?)')
+      .run(tokenHash, now + ttl, now);
+  }
+  adminSession(tokenHash: string) {
+    const row = this.db
+      .prepare('SELECT expires_at FROM admin_sessions WHERE token_hash = ?')
+      .get(tokenHash) as { expires_at: number } | undefined;
+    return !!row && row.expires_at > Date.now();
+  }
+  deleteAdminSession(tokenHash: string) {
+    this.db.prepare('DELETE FROM admin_sessions WHERE token_hash = ?').run(tokenHash);
+  }
+  /** Totals for the admin overview. `online` are the accounts in the world right now. */
+  adminStats(online: number[], now = Date.now()) {
+    const day = 86_400_000;
+    const one = (sql: string, ...params: (number | string)[]) =>
+      (this.db.prepare(sql).get(...params) as { n: number | null }).n ?? 0;
+    const onlineIds = JSON.stringify(online);
+    const countries = this.db
+      .prepare(
+        `SELECT country AS code, COUNT(*) AS players FROM users WHERE country IS NOT NULL
+          GROUP BY country ORDER BY players DESC, country LIMIT 8`,
+      )
+      .all() as { code: string; players: number }[];
+    // Sign-ups per day for the last 14 days (UTC days), oldest first, zeros included.
+    const today = Math.floor(now / day);
+    const counts = new Map(
+      (
+        this.db
+          .prepare(
+            'SELECT CAST(created_at / ? AS INTEGER) AS d, COUNT(*) AS n FROM users WHERE created_at >= ? GROUP BY d',
+          )
+          .all(day, (today - 13) * day) as { d: number; n: number }[]
+      ).map((row) => [row.d, row.n]),
+    );
+    const signups = Array.from({ length: 14 }, (_, i) => ({
+      day: new Date((today - 13 + i) * day).toISOString().slice(0, 10),
+      accounts: counts.get(today - 13 + i) ?? 0,
+    }));
+    return {
+      accounts: one('SELECT COUNT(*) AS n FROM users'),
+      players: one('SELECT COUNT(*) AS n FROM profiles'),
+      newDay: one('SELECT COUNT(*) AS n FROM users WHERE created_at >= ?', now - day),
+      newWeek: one('SELECT COUNT(*) AS n FROM users WHERE created_at >= ?', now - 7 * day),
+      activeDay: one(
+        `SELECT COUNT(*) AS n FROM users WHERE last_seen_at >= ? OR id IN (SELECT value FROM json_each(?))`,
+        now - day,
+        onlineIds,
+      ),
+      activeWeek: one(
+        `SELECT COUNT(*) AS n FROM users WHERE last_seen_at >= ? OR id IN (SELECT value FROM json_each(?))`,
+        now - 7 * day,
+        onlineIds,
+      ),
+      signedIn: one('SELECT COUNT(DISTINCT user_id) AS n FROM sessions WHERE expires_at > ?', now),
+      blocked: one('SELECT COUNT(*) AS n FROM users WHERE blocked_at IS NOT NULL'),
+      playSeconds: one('SELECT SUM(play_seconds) AS n FROM users'),
+      everPlayed: one('SELECT COUNT(*) AS n FROM users WHERE plays > 0'),
+      countries,
+      signups,
+    };
+  }
+  /**
+   * One page of accounts for the admin list, newest activity first (or by play time,
+   * sign-up or name), after `cursor`: the sort value and id of the last row shown.
+   */
+  adminPlayers(query: AdminQuery) {
+    const sort = ADMIN_SORTS[query.sort];
+    const where: string[] = [];
+    const params: (number | string | null)[] = [];
+    const ids = JSON.stringify(query.online);
+    if (query.filter === 'online') where.push('u.id IN (SELECT value FROM json_each(?))');
+    if (query.filter === 'offline') where.push('u.id NOT IN (SELECT value FROM json_each(?))');
+    if (query.filter === 'online' || query.filter === 'offline') params.push(ids);
+    if (query.filter === 'blocked') where.push('u.blocked_at IS NOT NULL');
+    if (query.search) {
+      const like = `%${query.search.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+      where.push(
+        `(u.username LIKE ? ESCAPE '\\' OR u.email LIKE ? ESCAPE '\\' OR u.first_name LIKE ? ESCAPE '\\'
+          OR u.last_name LIKE ? ESCAPE '\\')`,
+      );
+      params.push(like, like, like, like);
+    }
+    const filtered = where.length ? `WHERE ${where.join(' AND ')}` : '';
+    const total = (
+      this.db.prepare(`SELECT COUNT(*) AS n FROM users u ${filtered}`).get(...params) as {
+        n: number;
+      }
+    ).n;
+    const page = [...where];
+    const pageParams = [...params];
+    if (query.cursor) {
+      const [value, id] = query.cursor;
+      const after = sort.dir === 'DESC' ? '<' : '>';
+      page.push(`(${sort.expr} ${after} ? OR (${sort.expr} = ? AND u.id ${after} ?))`);
+      pageParams.push(value, value, id);
+    }
+    const rows = this.db
+      .prepare(
+        `SELECT u.id, u.username, u.first_name, u.last_name, u.email, u.created_at, u.last_seen_at,
+          u.play_seconds, u.plays, u.country, u.blocked_at, u.blocked_reason, u.google_sub,
+          p.user_id IS NOT NULL AS has_profile, json_extract(p.progress, '$.xp') AS xp,
+          json_extract(p.progress, '$.cash') AS cash, ${sort.expr} AS sort_value
+          FROM users u LEFT JOIN profiles p ON p.user_id = u.id
+          ${page.length ? `WHERE ${page.join(' AND ')}` : ''}
+          ORDER BY ${sort.expr} ${sort.dir}, u.id ${sort.dir} LIMIT ?`,
+      )
+      .all(...pageParams, query.limit + 1) as unknown as AdminPlayerRow[];
+    const more = rows.length > query.limit;
+    const shown = rows.slice(0, query.limit);
+    const last = shown.at(-1);
+    return {
+      total,
+      rows: shown,
+      next: more && last ? ([last.sort_value, last.id] as [number | string, number]) : null,
+    };
   }
   leaderboard(limit = 10) {
     const rows = this.db
@@ -371,4 +553,42 @@ export class Store {
       .sort((a, b) => b.xp - a.xp || b.cash - a.cash)
       .slice(0, limit);
   }
+}
+
+/** How the admin list can be ordered: each is a column (with a stable tie-break on id). */
+export const ADMIN_SORTS = {
+  recent: { expr: 'COALESCE(u.last_seen_at, 0)', dir: 'DESC' },
+  playtime: { expr: 'u.play_seconds', dir: 'DESC' },
+  newest: { expr: 'u.created_at', dir: 'DESC' },
+  name: { expr: "COALESCE(u.username, '') COLLATE NOCASE", dir: 'ASC' },
+} as const;
+export type AdminSort = keyof typeof ADMIN_SORTS;
+export type AdminFilter = 'all' | 'online' | 'offline' | 'blocked';
+export interface AdminQuery {
+  sort: AdminSort;
+  filter: AdminFilter;
+  search: string;
+  cursor: [number | string, number] | null;
+  limit: number;
+  /** Accounts in the world right now. */
+  online: number[];
+}
+export interface AdminPlayerRow {
+  id: number;
+  username: string | null;
+  first_name: string | null;
+  last_name: string | null;
+  email: string;
+  created_at: number;
+  last_seen_at: number | null;
+  play_seconds: number;
+  plays: number;
+  country: string | null;
+  blocked_at: number | null;
+  blocked_reason: string | null;
+  google_sub: string | null;
+  has_profile: number;
+  xp: number | null;
+  cash: number | null;
+  sort_value: number | string;
 }

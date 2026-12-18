@@ -19,6 +19,7 @@ data/
 Assets_Reference/
 scripts/.reference-car.fbx
 scripts/.reference-weapons/
+scripts/.reference-outfits/
 
 # Screenshots, tool state and editor/OS files
 artifacts/

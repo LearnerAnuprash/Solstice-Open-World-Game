@@ -38,11 +38,9 @@ export type Atmosphere = 'sunset' | 'night' | 'day';
 export type Action =
   | 'interact'
   | 'camera'
-  | 'race'
   | 'map'
   | 'mapClose'
   | 'pause'
-  | 'reset'
   | 'horn'
   | 'jump'
   | 'reload'
@@ -74,7 +72,8 @@ export interface SaveData {
   bestTime: number | null;
   distance: number;
   quality: Quality;
-  atmosphere: Atmosphere;
+  /** The solo clock: the game hour (0 up to 24). Online the world keeps its own. */
+  hour: number;
   sound: boolean;
   appearance: Appearance;
   xp: number;
@@ -88,6 +87,8 @@ export interface SaveData {
   /** Weapons bought at the gun shops and the rounds carried for each slot. */
   weapons: number[];
   ammo: number[];
+  /** Outfits bought at the clothes shop; the starter outfits are everyone's. */
+  outfits: string[];
   playerName: string;
   netServer: string;
   netRoom: string;

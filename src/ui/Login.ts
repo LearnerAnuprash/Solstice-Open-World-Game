@@ -59,7 +59,7 @@ const COPY: Record<View, { eyebrow: string; title: string; lede: string; link: s
   username: {
     eyebrow: 'ONE LAST THING',
     title: 'PICK A USERNAME',
-    lede: 'It is your name in Bay City: on your house, in chat and on the leaderboard. It can’t be changed later.',
+    lede: 'It is your name in Bay City: above your head, in chat and on the leaderboard. It can’t be changed later.',
     link: '',
   },
 };

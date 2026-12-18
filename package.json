@@ -11,7 +11,7 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "test:systems": "playwright test --config playwright.systems.config.ts",
-    "assets:prepare": "python3 scripts/extract-reference-assets.py && node scripts/convert-reference-car.mjs && python3 scripts/extract-expansion-assets.py && node scripts/convert-reference-weapons.mjs",
+    "assets:prepare": "python3 scripts/extract-reference-assets.py && node scripts/convert-reference-car.mjs && python3 scripts/extract-expansion-assets.py && node scripts/convert-reference-weapons.mjs && node --experimental-transform-types --no-warnings scripts/fit-outfits.mjs",
     "assets:cc0": "python3 -I scripts/fetch-cc0-assets.py",
     "assets:vehicles": "node scripts/fetch-vehicle-assets.mjs && node scripts/prepare-vehicles.mjs",
     "server": "node --env-file-if-exists=.env server/index.ts",
