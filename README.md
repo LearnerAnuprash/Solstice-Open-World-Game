@@ -154,7 +154,7 @@ The admin side is separate from the game: nothing in the game links to it, it ha
 - **Block** a player, with a reason: they are taken out of the world at once, signed out everywhere, and refused at sign-in (by password, code or Google) until they are unblocked from the same list.
 - **Change the admin password.** Changing it ends every other admin sign-in.
 
-**The first password** is seeded on the server's first start: from `ADMIN_PASSWORD` in `.env` (or the environment) when set, otherwise a random one printed once in the server log. It is only a seed; once one is stored, `ADMIN_PASSWORD` is ignored, and the dashboard asks you to choose your own. Admin sign-in allows 10 tries per address every 15 minutes. Admin sessions last 12 hours.
+**The first password** is seeded on the server's first start: from `ADMIN_PASSWORD` in `.env` (or the environment) when set, otherwise a random one printed once in the server log. It is only a seed; once one is stored, `ADMIN_PASSWORD` is ignored, and the dashboard asks you to choose your own. A lost password is replaced with `npm run admin:password` (local server; it prints a new random one) or `npm run deploy:admin` (the AWS server, below). Either ends every admin sign-in. Admin sign-in allows 10 tries per address every 15 minutes. Admin sessions last 12 hours.
 
 **Time played** counts time in the shared world, from joining to leaving. **Country** is the one CloudFront reports (`CloudFront-Viewer-Country`) when a player signs in or joins the world; it is only trusted behind the proxy (`TRUST_PROXY=1`), so in development it shows as —.
 
@@ -175,9 +175,10 @@ npm run deploy:mail     # send the SMTP settings for sign-in codes to the server
 npm run deploy:infra -- --instance-type t4g.medium   # resize later (about a minute of downtime)
 npm run deploy:infra -- --domain solstice.social     # serve the game at its own domain
 npm run deploy:mail -- --ses                         # send sign-in codes as noreply@ that domain
+npm run deploy:admin                                 # a new admin password, shown only here
 ```
 
-**The admin side** needs a `deploy:infra` run once, so CloudFront passes each visitor's country to the server and never caches `/admin`. The first `npm run deploy` with the admin side prints its first password (the server's log line); sign in at `https://<your address>/admin/login` and change it.
+**The admin side** needs a `deploy:infra` run once, so CloudFront passes each visitor's country to the server and never caches `/admin`. The server makes a random admin password on its first start but never shows it outside the server. After the first deploy, run `npm run deploy:admin` from your own machine: it makes a new password there, sends only its hash to the server and prints the password in your terminal. Sign in at `https://<your address>/admin/login` and choose your own. Run it again whenever the password is lost. It refuses to run in CI, where the password would land in the run's log.
 
 **The domain** (`solstice.social`) is served by Route 53. `--domain` finds the domain's hosted zone, or makes one and prints its nameservers to enter at the registrar. It then requests a free certificate for the domain and `www` in us-east-1 (the only region CloudFront takes them from), adds its validation records and waits until it is issued. That happens once the registrar's nameservers point at Route 53. Then the stack adds the domain to CloudFront, points the apex and `www` at it and redirects `www` to the apex. The hosted zone is not part of the stack, so the nameservers stay the same even if the stack is rebuilt. It costs $0.50 a month. The `d….cloudfront.net` address keeps working. Later `deploy:infra` runs keep the domain. The next `npm run deploy` makes the domain the server's site origin. Add `https://solstice.social` to the Google OAuth client's authorized JavaScript origins.
 

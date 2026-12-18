@@ -21,7 +21,9 @@
     "deploy:infra": "node scripts/deploy-aws.mjs infra",
     "deploy": "node scripts/deploy-aws.mjs release",
     "deploy:status": "node scripts/deploy-aws.mjs status",
-    "deploy:mail": "node --env-file-if-exists=.env scripts/deploy-aws.mjs mail"
+    "deploy:mail": "node --env-file-if-exists=.env scripts/deploy-aws.mjs mail",
+    "deploy:admin": "node scripts/deploy-aws.mjs admin",
+    "admin:password": "node --env-file-if-exists=.env server/admin-password.ts"
   },
   "license": "UNLICENSED",
   "type": "module",
