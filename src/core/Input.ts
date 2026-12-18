@@ -44,13 +44,11 @@ export class Input {
       KeyE: 'interact',
       KeyQ: 'passenger',
       KeyC: 'camera',
-      KeyM: 'race',
       Tab: 'map',
       Escape: 'pause',
-      KeyR: 'reset',
+      KeyR: 'reload',
       KeyH: 'horn',
       Space: 'jump',
-      KeyT: 'reload',
       KeyY: 'accept',
       KeyN: 'decline',
       Digit1: 'weapon1',
@@ -69,6 +67,11 @@ export class Input {
     };
     window.addEventListener('keydown', (event) => {
       if (['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement?.tagName ?? '')) return;
+      // Keys aimed at a menu or rolling page on screen are theirs: Enter, Space and Tab press
+      // and move between their buttons and links. A hidden one may still hold focus, and
+      // then the keys are the game's.
+      const screen = (event.target as Element | null)?.closest?.('.gate, .credits');
+      if (screen && !screen.classList.contains('hidden')) return;
       // Browsers may deliver Escape after their own pointer-unlock event.
       if (event.code === 'Escape' && performance.now() - this.lastUnlock < 200) return;
       // Enter opens chat; its default action would submit the chat box it just focused.

@@ -16,11 +16,10 @@ export interface Weapon {
   aimFov: number;
   /** Swords are earned by level, not bought. */
   level: number;
-  /** Gun shop price; 0 for what cannot be bought. */
+  /** Gun shop price of the weapon alone (guns are sold empty); 0 for what cannot be bought. */
   price: number;
-  /** A box of ammunition: how many rounds and what it costs. */
-  ammoBox: number;
-  ammoPrice: number;
+  /** One magazine's worth of rounds at the gun shop; 0 for weapons without ammunition. */
+  magazinePrice: number;
   /** The most spare rounds a player can carry. */
   maxReserve: number;
 }
@@ -36,8 +35,7 @@ const weapon = (
   aimFov: 42,
   level: 1,
   price: 0,
-  ammoBox: 0,
-  ammoPrice: 0,
+  magazinePrice: 0,
   maxReserve: 0,
   ...data,
 });
@@ -63,8 +61,7 @@ const ARMORY: Weapon[] = [
     magazine: 12,
     reload: 1.1,
     spread: 0.014,
-    ammoBox: 24,
-    ammoPrice: 40,
+    magazinePrice: 55,
   }),
   weapon({
     name: 'ASSAULT RIFLE',
@@ -78,8 +75,7 @@ const ARMORY: Weapon[] = [
     spread: 0.025,
     automatic: true,
     aimFov: 36,
-    ammoBox: 60,
-    ammoPrice: 110,
+    magazinePrice: 110,
   }),
   weapon({
     name: 'SHOTGUN',
@@ -93,8 +89,7 @@ const ARMORY: Weapon[] = [
     pellets: 8,
     spread: 0.1,
     aimFov: 45,
-    ammoBox: 16,
-    ammoPrice: 70,
+    magazinePrice: 70,
   }),
   weapon({
     name: 'SMG',
@@ -107,8 +102,7 @@ const ARMORY: Weapon[] = [
     reload: 1.4,
     spread: 0.045,
     automatic: true,
-    ammoBox: 80,
-    ammoPrice: 80,
+    magazinePrice: 90,
   }),
   weapon({
     name: 'SNIPER RIFLE',
@@ -121,8 +115,7 @@ const ARMORY: Weapon[] = [
     reload: 2.5,
     spread: 0.06,
     aimFov: 16,
-    ammoBox: 10,
-    ammoPrice: 120,
+    magazinePrice: 150,
   }),
   weapon({
     name: 'BAZOOKA',
@@ -133,8 +126,7 @@ const ARMORY: Weapon[] = [
     magazine: 1,
     reload: 2.8,
     aimFov: 38,
-    ammoBox: 2,
-    ammoPrice: 400,
+    magazinePrice: 400,
   }),
   weapon({ name: 'WARDEN SWORD', kind: 'sword', range: 3.2, damage: 70, interval: 0.55, level: 2 }),
   weapon({ name: 'DAWNBREAKER', kind: 'sword', range: 4, damage: 125, interval: 0.48, level: 4 }),
@@ -152,6 +144,38 @@ export const SNIPER = 5;
 export const HOTBAR: readonly number[] = [FISTS, 0, 1, 4, 3, 2, 5, 6, 7, 8];
 /** What the gun shops sell, in the order they show it. */
 export const SHOP_STOCK: readonly number[] = HOTBAR.filter((slot) => WEAPONS[slot].price > 0);
+
+/**
+ * Gun shop pricing, the same rule for every gun. The gun is sold empty. Ammunition comes
+ * one or two magazines at a time, and the pack of two costs 10% less than two singles.
+ * Bought with the gun as a kit, the two magazines are half price.
+ * The pistol: $400 alone, $55 a magazine, $100 for two, $450 as a kit.
+ */
+export const AMMO_PACKS = [1, 2] as const;
+export type AmmoPack = (typeof AMMO_PACKS)[number];
+const roundTo = (amount: number, step: number) => Math.round(amount / step) * step;
+/** Rounds in a pack of `magazines` magazines for the weapon in `slot`. */
+export const packRounds = (slot: number, magazines: AmmoPack) => WEAPONS[slot].magazine * magazines;
+/** What a pack of `magazines` magazines costs for the weapon in `slot`. */
+export function packPrice(slot: number, magazines: AmmoPack) {
+  const single = WEAPONS[slot].magazinePrice;
+  return magazines === 1 ? single : roundTo(single * magazines * 0.9, 5);
+}
+/** The gun and two magazines bought together; 0 for weapons without ammunition. */
+export function kitPrice(slot: number) {
+  const weapon = WEAPONS[slot];
+  if (!weapon.price || !weapon.magazinePrice) return 0;
+  return roundTo(weapon.price + packPrice(slot, 2) / 2, 5);
+}
+/**
+ * A pack that only partly fits what the player can carry is sold for what fits: the
+ * rounds that fit, and their share of the price (rounded up to the dollar).
+ */
+export function packSale(arsenal: Arsenal, slot: number, magazines: AmmoPack) {
+  const rounds = Math.min(packRounds(slot, magazines), arsenal.room(slot));
+  const full = packRounds(slot, magazines);
+  return { rounds, price: rounds ? Math.ceil((packPrice(slot, magazines) * rounds) / full) : 0 };
+}
 
 /** What a player owns, as saved: bought weapons and the rounds they carry (loaded + spare). */
 export interface Loadout {
@@ -246,25 +270,31 @@ export class Arsenal {
     this.cooldown = this.weapon.interval;
     return true;
   }
-  /** A weapon from the gun shop: it comes with one full magazine. */
+  /** A weapon from the gun shop: it comes empty (ammunition is sold by the magazine). */
   buy(slot: number) {
     const weapon = WEAPONS[slot];
     if (!weapon || !weapon.price || this.owned.has(slot)) return false;
     this.owned.add(slot);
-    this.ammo[slot] = weapon.magazine;
+    this.ammo[slot] = 0;
     this.reserve[slot] = 0;
     return true;
   }
-  /** Room for another box of ammunition for this weapon. */
-  canCarry(slot: number) {
+  /** How many more rounds this player can carry for an owned gun, loaded and spare. */
+  room(slot: number) {
     const weapon = WEAPONS[slot];
-    return !!weapon?.ammoBox && this.owned.has(slot) && this.reserve[slot] < weapon.maxReserve;
+    if (!weapon?.magazinePrice || !this.owned.has(slot)) return 0;
+    return Math.max(0, weapon.magazine + weapon.maxReserve - this.rounds(slot));
   }
-  addAmmo(slot: number) {
-    if (!this.canCarry(slot)) return false;
+  /** Bought rounds: they load an empty magazine first, and the rest are spare. */
+  addAmmo(slot: number, rounds: number) {
+    const take = Math.min(rounds, this.room(slot));
+    if (take <= 0) return 0;
     const weapon = WEAPONS[slot];
-    this.reserve[slot] = Math.min(weapon.maxReserve, this.reserve[slot] + weapon.ammoBox);
-    return true;
+    const load = this.reloading && slot === this.slot ? 0 : weapon.magazine - this.ammo[slot];
+    const loaded = Math.min(take, Math.max(0, load));
+    this.ammo[slot] += loaded;
+    this.reserve[slot] += take - loaded;
+    return take;
   }
   /** Spawning (a new game, the hospital, release from jail): bare hands, nothing drawn. */
   holster() {

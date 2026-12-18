@@ -92,3 +92,55 @@ with ZipFile(ROOT / 'Assets_Reference/OBJ-20261214T163008Z-1-001.zip') as archiv
         for extension in ['obj', 'mtl']:
             (target / (name + '.' + extension)).write_bytes(archive.read('OBJ/' + name + '.' + extension))
 print('Extracted 43 animation clips, village modules, two monsters and five firearms.')
+
+# Modular outfits: the separate parts go to the fitting step (scripts/fit-outfits.mjs), which
+# re-binds them to the game's own bodies. Textures are reduced for the web: the color sheets
+# carry the detail, so the normal and occlusion/roughness/metal sheets can be smaller.
+from io import BytesIO
+from PIL import Image
+
+def save_jpeg(data, path, size, quality=86):
+    image = Image.open(BytesIO(data))
+    image = image.convert('RGB').resize((size, size), Image.LANCZOS)
+    image.save(path, 'JPEG', quality=quality, optimize=True, progressive=True)
+
+with ZipFile(ROOT / 'Assets_Reference/Modular Character Outfits - Fantasy[Standard].zip') as archive:
+    prefix = 'Modular Character Outfits - Fantasy[Standard]/'
+    parts = prefix + 'Exports/glTF (Godot-Unreal)/Modular Parts/'
+    source = ROOT / 'scripts/.reference-outfits'
+    source.mkdir(exist_ok=True)
+    for name in archive.namelist():
+        if name.startswith(parts) and name.endswith(('.gltf', '.bin')):
+            (source / Path(name).name).write_bytes(archive.read(name))
+    target = OUT / 'outfits'
+    target.mkdir(parents=True, exist_ok=True)
+    for sheet in ['Peasant', 'Ranger']:
+        folder = prefix + f'Textures/{sheet}/'
+        for variant, file in enumerate([f'T_{sheet}_BaseColor.png', f'T_{sheet}_2_BaseColor.png', f'T_{sheet}_3_BaseColor.png'], 1):
+            save_jpeg(archive.read(folder + file), target / f'T_{sheet}_{variant}.jpg', 1024)
+        # The sheets beside Normals-UnrealEngine/ are the OpenGL-convention normals three.js wants.
+        save_jpeg(archive.read(folder + f'T_{sheet}_Normal.png'), target / f'T_{sheet}_Normal.jpg', 512, 90)
+        save_jpeg(archive.read(folder + f'T_{sheet}_ORM.png'), target / f'T_{sheet}_ORM.jpg', 512)
+    (target / 'LICENSE.txt').write_bytes(archive.read(prefix + 'License_Standard.txt'))
+
+# Sci-Fi Essentials: furniture and equipment for Dr. Krosto's laboratory.
+SCIFI_MODELS = ['Prop_Desk_L', 'Prop_Desk_Medium', 'Prop_Desk_Small', 'Prop_Shelves_WideTall', 'Prop_Shelves_ThinTall', 'Prop_Shelves_WideShort', 'Prop_Locker', 'Prop_Chair', 'Prop_Barrel1', 'Prop_Barrel2_Closed', 'Prop_Crate', 'Prop_Crate_Tarp', 'Prop_Chest', 'Prop_HealthPack', 'Prop_HealthPack_Tube', 'Prop_Syringe', 'Prop_Mug', 'Prop_KeyCard', 'Prop_SatelliteDish']
+with ZipFile(ROOT / 'Assets_Reference/Sci-Fi Essentials Kit[Standard].zip') as archive:
+    folder = 'glTF/'
+    target = OUT / 'scifi'
+    target.mkdir(parents=True, exist_ok=True)
+    images = set()
+    for name in SCIFI_MODELS:
+        model = json.loads(archive.read(folder + name + '.gltf'))
+        for buffer in model['buffers']:
+            (target / buffer['uri']).write_bytes(archive.read(folder + buffer['uri']))
+        for image in model.get('images', []):
+            images.add(image['uri'])
+            image['uri'] = image['uri'].replace('.png', '.jpg')
+            image['mimeType'] = 'image/jpeg'
+        (target / (name + '.gltf')).write_text(json.dumps(model, separators=(',', ':')))
+    for uri in sorted(images):
+        large = 'Normal' not in uri and 'ORM' not in uri and 'Crates' not in uri
+        save_jpeg(archive.read(folder + uri), target / uri.replace('.png', '.jpg'), 1024 if large else 512)
+    (target / 'LICENSE.txt').write_bytes(archive.read('License_Standard.txt'))
+print('Extracted the modular outfit parts and textures, and the laboratory props.')

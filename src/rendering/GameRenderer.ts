@@ -6,7 +6,19 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { terrainHeight } from '../world/Terrain.js';
 import { ATMOSPHERES } from '../core/config.js';
+import { PHASE_HOURS, daylight, type Daylight } from '../core/Daylight.js';
 import type { Atmosphere, Position2D, Quality } from '../core/types.js';
+
+/**
+ * The drawing resolution each quality may use, as [lowest, highest] pixel ratio: the
+ * governor below works between them to hold the frame rate.
+ */
+const PIXELS: Record<Quality, readonly [number, number]> = {
+  high: [0.9, 1.5],
+  medium: [0.7, 1.2],
+  low: [0.55, 0.85],
+};
+const SHADOW_SIZE: Record<Quality, number> = { high: 2048, medium: 1024, low: 512 };
 
 export class GameRenderer {
   readonly scene = new THREE.Scene();
@@ -20,8 +32,17 @@ export class GameRenderer {
   readonly water: THREE.Mesh<THREE.PlaneGeometry, THREE.ShaderMaterial>;
   needsRender = true;
   quality: Quality = 'high';
+  /** The look nearest the current blend; headlights and the settings go by it. */
   atmosphere: Atmosphere = 'sunset';
+  /** How much of the night look is in the sky now (0 to 1). */
+  night = 0;
   elapsed = 0;
+  /** Height of the sun above the player, for its shadows: low in the evening. */
+  private sunHeight = 65;
+  private readonly fog = new THREE.FogExp2(0, 0);
+  private readonly fromColor = new THREE.Color();
+  private readonly toColor = new THREE.Color();
+  private readonly toVector = new THREE.Vector3();
 
   constructor(container: HTMLElement) {
     this.renderer = new THREE.WebGLRenderer({
@@ -123,36 +144,99 @@ export class GameRenderer {
     this.bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.22, 0.6, 1.1);
     this.composer.addPass(this.bloom);
     this.composer.addPass(new OutputPass());
-    this.setAtmosphere('sunset');
+    this.scene.fog = this.fog;
+    this.setDaylight(daylight(PHASE_HOURS.sunset));
     window.addEventListener('resize', () => this.resize());
   }
-  setAtmosphere(name: Atmosphere) {
-    this.atmosphere = name;
-    this.scene.environmentIntensity = name === 'night' ? 0.2 : 0.45;
+  /** Light the world for a moment of the day: the two nearest looks, blended. */
+  setDaylight(light: Daylight) {
+    const from = ATMOSPHERES[light.from],
+      to = ATMOSPHERES[light.to],
+      t = light.blend;
+    const mix = (a: number, b: number) => a + (b - a) * t;
+    const color = (target: THREE.Color, a: number, b: number) =>
+      target.lerpColors(this.fromColor.setHex(a), this.toColor.setHex(b), t);
+    this.atmosphere = light.phase;
+    this.night = light.night;
     this.needsRender = true;
-    const settings = ATMOSPHERES[name];
-    this.sky.material.uniforms.top.value.set(settings.top);
-    this.sky.material.uniforms.horizon.value.set(settings.horizon);
-    this.sky.material.uniforms.sunDirection.value.fromArray(settings.skySun).normalize();
-    this.sky.material.uniforms.night.value = name === 'night' ? 1 : 0;
-    this.sun.color.set(settings.sun);
-    this.sun.intensity = settings.sunPower;
-    this.ambient.intensity = settings.ambient;
-    this.scene.fog = new THREE.FogExp2(settings.fog, settings.fogDensity);
-    this.renderer.toneMappingExposure = settings.exposure;
-    this.water.material.uniforms.skyColor.value.set(settings.horizon);
-    this.water.material.uniforms.waterColor.value.set(name === 'night' ? 0x102d42 : 0x407d89);
-    this.water.material.uniforms.night.value = name === 'night' ? 1 : 0;
+    this.scene.environmentIntensity = 0.45 - 0.25 * light.night;
+    const sky = this.sky.material.uniforms;
+    color(sky.top.value, from.top, to.top);
+    color(sky.horizon.value, from.horizon, to.horizon);
+    sky.sunDirection.value
+      .fromArray(from.skySun)
+      .lerp(this.toVector.fromArray(to.skySun), t)
+      .normalize();
+    sky.night.value = light.night;
+    color(this.sun.color, from.sun, to.sun);
+    this.sun.intensity = mix(from.sunPower, to.sunPower);
+    this.sunHeight = mix(light.from === 'sunset' ? 65 : 160, light.to === 'sunset' ? 65 : 160);
+    this.ambient.intensity = mix(from.ambient, to.ambient);
+    color(this.fog.color, from.fog, to.fog);
+    this.fog.density = mix(from.fogDensity, to.fogDensity);
+    this.renderer.toneMappingExposure = mix(from.exposure, to.exposure);
+    const water = this.water.material.uniforms;
+    color(water.skyColor.value, from.horizon, to.horizon);
+    water.waterColor.value.lerpColors(
+      this.fromColor.setHex(0x407d89),
+      this.toColor.setHex(0x102d42),
+      light.night,
+    );
+    water.night.value = light.night;
   }
   setQuality(quality: Quality) {
     this.quality = quality;
     this.renderer.shadowMap.enabled = quality !== 'low';
-    this.renderer.setPixelRatio(
-      Math.min(devicePixelRatio, quality === 'high' ? 1.5 : quality === 'medium' ? 1.2 : 0.85),
-    );
+    this.renderer.shadowMap.autoUpdate = quality === 'high';
+    this.renderer.shadowMap.needsUpdate = true;
+    const size = SHADOW_SIZE[quality];
+    if (this.sun.shadow.mapSize.x !== size) {
+      this.sun.shadow.mapSize.set(size, size);
+      this.sun.shadow.map?.dispose();
+      this.sun.shadow.map = null;
+    }
+    this.renderer.setPixelRatio(this.pixelRange()[1]);
     this.bloom.enabled = quality === 'high';
+    this.frameTime = 1 / 60;
+    this.settled = 0;
     this.resize();
   }
+  /** The pixel ratios this quality may draw at on this screen. */
+  private pixelRange() {
+    const [lowest, highest] = PIXELS[this.quality];
+    const top = Math.min(devicePixelRatio, highest);
+    return [Math.min(lowest, top), top] as const;
+  }
+  /** Average time between frames, and how long since the resolution last changed. */
+  private frameTime = 1 / 60;
+  private settled = 0;
+  /**
+   * Hold the frame rate by drawing fewer pixels when frames run long, and more again once
+   * they have been quick for a while. The gap between the two thresholds, and the wait
+   * between changes, keep it from hunting back and forth.
+   */
+  private govern(dt: number) {
+    if (dt <= 0) return;
+    this.frameTime += (Math.min(dt, 0.1) - this.frameTime) * 0.04;
+    this.settled += dt;
+    if (this.settled < 2.5) return;
+    const [lowest, highest] = this.pixelRange();
+    const ratio = this.renderer.getPixelRatio();
+    let next = ratio;
+    if (this.frameTime > 1 / 46 && ratio > lowest + 0.01) next = Math.max(lowest, ratio - 0.1);
+    else if (this.frameTime < 1 / 57 && ratio < highest - 0.01 && this.settled > 8)
+      next = Math.min(highest, ratio + 0.05);
+    if (next === ratio) return;
+    this.renderer.setPixelRatio(next);
+    this.settled = 0;
+    this.resize();
+  }
+  /** The current drawing resolution, for diagnostics. */
+  get pixelRatio() {
+    return this.renderer.getPixelRatio();
+  }
+  private shadowFrame = 0;
+  private readonly sunAt = new THREE.Vector3();
   resize() {
     this.needsRender = true;
     this.camera.aspect = innerWidth / innerHeight;
@@ -169,10 +253,19 @@ export class GameRenderer {
     const x = Math.round(focus.x / 4) * 4,
       z = Math.round(focus.z / 4) * 4;
     const elevation = terrainHeight(x, z);
-    this.sun.position.set(x - 90, elevation + (this.atmosphere === 'sunset' ? 65 : 160), z - 100);
+    this.sun.position.set(x - 90, elevation + this.sunHeight, z - 100);
     this.sun.target.position.set(x, elevation, z);
     this.sky.position.copy(this.camera.position);
-    if (this.quality === 'low') this.renderer.render(this.scene, this.camera);
-    else this.composer.render();
+    // At medium quality the sun's shadows are drawn every other frame, and at once when
+    // the sun has moved with the player.
+    if (this.quality === 'medium') {
+      const moved = !this.sunAt.equals(this.sun.position);
+      this.sunAt.copy(this.sun.position);
+      this.renderer.shadowMap.needsUpdate = moved || (this.shadowFrame++ & 1) === 0;
+    }
+    this.govern(dt);
+    // Bloom needs the composer; without it, drawing straight to the screen saves a pass.
+    if (this.quality === 'high') this.composer.render();
+    else this.renderer.render(this.scene, this.camera);
   }
 }

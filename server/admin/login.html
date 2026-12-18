@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex, nofollow" />
+    <link rel="icon" href="data:," />
+    <title>Solstice admin · Sign in</title>
+    <link rel="stylesheet" href="/admin/admin.css" />
+    <script type="module" src="/admin/login.js"></script>
+  </head>
+  <body class="login-page">
+    <main class="login-card">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">S</span>
+        <span class="brand-name">SOLSTICE <small>ADMIN</small></span>
+      </div>
+      <h1>Sign in</h1>
+      <p class="muted">For the people who run Bay City.</p>
+      <form id="login-form" novalidate>
+        <input type="text" name="username" value="admin" autocomplete="username" hidden />
+        <label for="password">Admin password</label>
+        <input
+          id="password"
+          name="password"
+          type="password"
+          autocomplete="current-password"
+          required
+          autofocus
+        />
+        <p id="login-error" class="form-error" role="alert"></p>
+        <button type="submit" class="primary" id="login-button">Sign in</button>
+      </form>
+    </main>
+  </body>
+</html>

@@ -140,11 +140,14 @@ test('only bought weapons and earned swords come to hand, and rounds follow the 
   expect(arsenal.available).toEqual([FISTS]);
   expect(arsenal.equip(1)).toBe(false);
   expect(arsenal.cycle(1)).toBe(FISTS);
-  // A bought gun comes with one magazine and no spare rounds.
+  // A bought gun comes empty; bought rounds fill its magazine first, then are spare.
   expect(arsenal.buy(1)).toBe(true);
   expect(arsenal.buy(1)).toBe(false);
-  expect([arsenal.ammo[1], arsenal.reserve[1]]).toEqual([12, 0]);
+  expect([arsenal.ammo[1], arsenal.reserve[1]]).toEqual([0, 0]);
+  expect(arsenal.addAmmo(1, 24)).toBe(24);
+  expect([arsenal.ammo[1], arsenal.reserve[1]]).toEqual([12, 12]);
   arsenal.buy(6);
+  arsenal.addAmmo(6, 1);
   expect(arsenal.available).toEqual([FISTS, 1, 6]);
   arsenal.equip(6);
   expect(arsenal.cycle(1)).toBe(FISTS);
@@ -161,6 +164,7 @@ test('only bought weapons and earned swords come to hand, and rounds follow the 
   expect(progress.level).toBe(4);
   expect(arsenal.equip(8)).toBe(true);
   arsenal.buy(5);
+  arsenal.addAmmo(5, 5);
   arsenal.equip(5);
   expect(arsenal.update(2, true)).toBe(true);
   expect(arsenal.update(2, true)).toBe(false);
@@ -176,9 +180,12 @@ test('only bought weapons and earned swords come to hand, and rounds follow the 
   expect(arsenal.update(0.1, true)).toBe(false);
   expect(arsenal.dry).toBe(true);
   expect(arsenal.reloading).toBe(0);
-  // A box of rockets from the shop: the next pull reloads.
-  expect(arsenal.addAmmo(6)).toBe(true);
-  expect(arsenal.reserve[6]).toBe(2);
+  // Two rockets from the shop: one goes straight into the empty launcher, one is spare,
+  // and once that one is fired the next pull reloads.
+  expect(arsenal.addAmmo(6, 2)).toBe(2);
+  expect([arsenal.ammo[6], arsenal.reserve[6]]).toEqual([1, 1]);
+  arsenal.update(2, false);
+  expect(arsenal.update(0.1, true)).toBe(true);
   arsenal.update(2, false);
   expect(arsenal.update(0.1, true)).toBe(false);
   expect(arsenal.reloading).toBeGreaterThan(0);

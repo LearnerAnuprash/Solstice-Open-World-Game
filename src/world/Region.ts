@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import type { City } from './City.js';
 import { WORLD, VILLAGES, terrainHeight, biomeAt, BIOME_COLORS } from './Terrain.js';
 import { SUBURB } from '../../shared/homes.js';
-import { Neighborhood } from './Homes.js';
+import { buildSuburb } from './Suburb.js';
 import { PRISM } from './Architecture.js';
 import { seededRandom } from '../core/math.js';
 import { buildGunStall } from './Venues.js';
@@ -135,7 +135,7 @@ export function createRegion(city: City) {
       [1900, 560],
       [1700, 1000],
     ],
-    // Solstice Heights avenue, continuing the city's 140 street east to the homes.
+    // Solstice Heights avenue, continuing the city's 140 street east to the suburb.
     [
       [SUBURB.street.fromX, SUBURB.street.z],
       [(SUBURB.street.fromX + SUBURB.street.toX) / 2, SUBURB.street.z],
@@ -199,7 +199,7 @@ export function createRegion(city: City) {
     roadMesh.receiveShadow = true;
     city.scene.add(roadMesh);
   }
-  city.neighborhood = new Neighborhood(city);
+  buildSuburb(city);
   const nearRoad = (x: number, z: number, clearance: number) =>
     city.countryRoads.some((road) => road.some((p) => Math.hypot(p.x - x, p.z - z) < clearance));
   for (const village of VILLAGES) {

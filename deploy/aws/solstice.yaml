@@ -265,7 +265,9 @@ Resources:
             - - EventType: viewer-request
                 FunctionARN: !GetAtt WwwRedirect.FunctionMetadata.FunctionARN
             - !Ref AWS::NoValue
-        # Accounts and the live world: never cached, all headers and cookies forwarded.
+        # Accounts and the live world: never cached, all headers and cookies forwarded, with
+        # CloudFront's own headers too (CloudFront-Viewer-Country: where a player signs in
+        # and plays from, for the admin side).
         CacheBehaviors:
           - PathPattern: /api/*
             TargetOriginId: game
@@ -273,11 +275,19 @@ Resources:
             AllowedMethods: [GET, HEAD, OPTIONS, PUT, POST, PATCH, DELETE]
             CachedMethods: [GET, HEAD]
             CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad # Managed-CachingDisabled
-            OriginRequestPolicyId: 216adef6-5c7f-47e4-b989-5492eafa07d3 # Managed-AllViewer
+            OriginRequestPolicyId: 33f36d7e-f396-46d9-90e0-52428a34d9dc # Managed-AllViewerAndCloudFrontHeaders-2022-06
           - PathPattern: /ws
             TargetOriginId: game
             ViewerProtocolPolicy: https-only
             AllowedMethods: [GET, HEAD, OPTIONS, PUT, POST, PATCH, DELETE]
+            CachedMethods: [GET, HEAD]
+            CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
+            OriginRequestPolicyId: 33f36d7e-f396-46d9-90e0-52428a34d9dc
+          # The admin pages (/admin/login, /admin): never kept at the edge.
+          - PathPattern: /admin*
+            TargetOriginId: game
+            ViewerProtocolPolicy: https-only
+            AllowedMethods: [GET, HEAD]
             CachedMethods: [GET, HEAD]
             CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
             OriginRequestPolicyId: 216adef6-5c7f-47e4-b989-5492eafa07d3

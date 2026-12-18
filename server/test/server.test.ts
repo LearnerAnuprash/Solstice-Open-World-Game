@@ -7,9 +7,8 @@ import { createServer as createTcpServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startServer } from '../index.ts';
-import { HOME_PLOTS, garageBay, garageKeypad, homeDoor, homeSpawn } from '../../shared/homes.ts';
 import { CREATURE_DENS, CREATURE_FIELDS, TRAFFIC_FIELDS } from '../../shared/npcs.ts';
-import type { ServerMessage } from '../../shared/protocol.ts';
+import { DAY, SPAWN, hourAt, type ServerMessage } from '../../shared/protocol.ts';
 import { CodeThrottle } from '../auth.ts';
 import { allowedProvider, emailKey, maskEmail } from '../../shared/email.ts';
 import { SmtpMailer, codeEmail, type MailMessage, type Mailer } from '../mail.ts';
@@ -28,6 +27,7 @@ class TestMailer implements Mailer {
   }
 }
 const mail = new TestMailer();
+const ADMIN_PASSWORD = 'first-admin-password';
 
 let base = '';
 let origin = '';
@@ -47,6 +47,7 @@ before(async () => {
     registrations: 100,
     mailer: mail,
     emailDomains: ['example.com'],
+    adminPassword: ADMIN_PASSWORD,
   });
   await new Promise<void>((done) => instance.server.once('listening', () => done()));
   const port = (instance.server.address() as AddressInfo).port;
@@ -117,11 +118,16 @@ class Client {
   }[] = [];
   socket!: WebSocket;
   welcome!: Extract<ServerMessage, { type: 'welcome' }>;
+  /** The close code, once the socket closes. */
+  closed!: Promise<number>;
   static async open(cookie: string) {
     const client = new Client();
     const url = base.replace('http', 'ws') + '/ws';
     // Node's WebSocket (undici) accepts extra handshake headers.
     client.socket = new WebSocket(url, { headers: { Cookie: cookie, Origin: origin } } as never);
+    client.closed = new Promise((done) =>
+      client.socket.addEventListener('close', (event) => done(event.code)),
+    );
     client.socket.onmessage = (event) => {
       const message = JSON.parse(String(event.data)) as ServerMessage;
       client.messages.push(message);
@@ -401,9 +407,20 @@ describe('accounts', () => {
     assert.equal(named.status, 200);
     assert.equal((named.body.profile as { name: string }).name, 'first_one');
     assert.equal(named.body.username, 'first_one');
-    // Choosing a look again keeps the name.
-    const again = await post('/api/profile', { name: 'Other', appearance }, first.cookie);
-    assert.equal((again.body.profile as { name: string }).name, 'first_one');
+    // The look is chosen once: asking again changes neither the name nor the look.
+    const again = await post(
+      '/api/profile',
+      { name: 'Other', appearance: { ...appearance, hair: 'buzz', outfit: 'nightstalker' } },
+      first.cookie,
+    );
+    assert.equal(again.status, 200);
+    const kept = again.body.profile as {
+      name: string;
+      appearance: { hair: string; outfit: string };
+    };
+    assert.equal(kept.name, 'first_one');
+    assert.equal(kept.appearance.hair, 'long');
+    assert.equal(kept.appearance.outfit, 'tunic');
     // Only accounts without a username (made with Google) may choose one, and only once.
     const chosen = await post('/api/account/username', { username: 'new_name' }, first.cookie);
     assert.equal(chosen.status, 409);
@@ -534,13 +551,14 @@ describe('shared world', () => {
     leo.close();
   });
 
-  test('each player gets their own house and sees the other arrive', async () => {
-    const mayaHome = instance.hub.worlds[0].players.size;
-    assert.equal(mayaHome, 2);
-    const homes = await maya.next('homes', (m) => m.homes.filter((h) => h.owner).length === 2);
-    const names = homes.homes.filter((h) => h.name).map((h) => h.name);
-    assert.deepEqual(names.sort(), ['Leo', 'Maya']);
+  test('everyone starts on Ocean Drive and sees the other arrive', async () => {
+    const world = instance.hub.worlds[0];
+    assert.equal(world.players.size, 2);
+    for (const player of world.players.values())
+      assert.ok(Math.hypot(player.state.x - SPAWN.x, player.state.z - SPAWN.z) < 5, player.name);
     await maya.next('join', (m) => m.player.name === 'Leo');
+    // Nothing about houses is sent any more.
+    assert.ok(!('homes' in maya.welcome));
   });
 
   test('chat reaches everyone; whispers only reach their target', async () => {
@@ -550,10 +568,9 @@ describe('shared world', () => {
     assert.equal(line.line.name, 'Maya');
   });
 
-  test('saving only works inside your own house', async () => {
+  test('progress saves from anywhere, and only what was earned and paid for', async () => {
     const world = instance.hub.worlds[0];
     const mayaPlayer = [...world.players.values()].find((p) => p.name === 'Maya')!;
-    const plot = HOME_PLOTS[mayaPlayer.home];
     const progress = {
       cash: 900,
       xp: 40,
@@ -563,42 +580,64 @@ describe('shared world', () => {
       car: { kind: 'ferrari', color: 0xff0000 },
       stats: { coop: 0, races: 0, kills: 0 },
     };
-    maya.move(0, 0);
-    maya.send({ type: 'save', progress, appearance });
-    await maya.next('save-denied');
-    const spawn = homeSpawn(plot);
-    maya.move(spawn.x, spawn.z);
-    maya.send({ type: 'save', progress, appearance });
+    // Out in the street, nowhere near a bed: autosaves work wherever the player is.
+    maya.move(900, 300);
+    maya.send({ type: 'save', progress, outfit: 'tunic' });
     await maya.next('saved');
     const row = instance.store.profile(mayaPlayer.userId)!;
     assert.equal(row.progress.cash, 900);
     assert.equal(row.progress.car.kind, 'ferrari');
     // A tampered client cannot save millions it never earned.
-    maya.send({ type: 'save', progress: { ...progress, cash: 50_000_000 }, appearance });
+    maya.send({ type: 'save', progress: { ...progress, cash: 50_000_000 }, outfit: 'tunic' });
     await maya.next('saved');
     assert.ok(instance.store.profile(mayaPlayer.userId)!.progress.cash < 10_000);
     // Weapons have to be paid for: a bazooka (6000) is more than one save can have earned.
     const armed = { ...progress, weapons: [1, 6], ammo: [0, 500, 0, 0, 0, 0, 9] };
-    maya.send({ type: 'save', progress: armed, appearance });
+    maya.send({ type: 'save', progress: armed, outfit: 'tunic' });
     await maya.next('saved');
     const saved = instance.store.profile(mayaPlayer.userId)!.progress;
     assert.deepEqual(saved.weapons, []);
     // A pistol is affordable; its rounds are capped at what can be carried.
-    maya.send({ type: 'save', progress: { ...armed, weapons: [1] }, appearance });
+    maya.send({ type: 'save', progress: { ...armed, weapons: [1] }, outfit: 'tunic' });
     await maya.next('saved');
     const pistol = instance.store.profile(mayaPlayer.userId)!.progress;
     assert.deepEqual(pistol.weapons, [1]);
     assert.equal(pistol.ammo[1], 132);
-  });
-
-  test('walking into someone else’s house gets you sent back outside', async () => {
-    const world = instance.hub.worlds[0];
-    const mayaPlayer = [...world.players.values()].find((p) => p.name === 'Maya')!;
-    const plot = HOME_PLOTS[mayaPlayer.home];
-    leo.move(plot.x, plot.z);
-    const evict = await leo.next('evict');
-    const door = homeDoor(plot);
-    assert.ok(Math.hypot(evict.x - door.x, evict.z - door.z) < 4);
+    // Outfits too: one not bought cannot be worn, and the dear ones need the money.
+    maya.send({ type: 'save', progress: { ...armed, weapons: [1] }, outfit: 'warden' });
+    await maya.next('saved');
+    assert.equal(instance.store.profile(mayaPlayer.userId)!.appearance.outfit, 'tunic');
+    maya.send({
+      type: 'save',
+      progress: { ...armed, weapons: [1], outfits: ['olive'] },
+      outfit: 'olive',
+    });
+    await maya.next('saved');
+    const dressed = instance.store.profile(mayaPlayer.userId)!;
+    assert.deepEqual(dressed.progress.outfits, ['olive']);
+    assert.equal(dressed.appearance.outfit, 'olive');
+    // Leo sees her new clothes.
+    await leo.next(
+      'player',
+      (m) => m.player.name === 'Maya' && m.player.appearance.outfit === 'olive',
+    );
+    maya.send({
+      type: 'save',
+      progress: { ...armed, weapons: [1], outfits: ['olive', 'nightstalker'] },
+      outfit: 'nightstalker',
+    });
+    await maya.next('saved');
+    const after = instance.store.profile(mayaPlayer.userId)!;
+    assert.deepEqual(after.progress.outfits, ['olive']);
+    assert.equal(after.appearance.outfit, 'tunic');
+    // A save changes only the clothes: the rest of the look stays as it was first chosen.
+    assert.equal(after.appearance.hair, appearance.hair);
+    assert.equal(after.appearance.body, appearance.body);
+    // The old shape of a save, with a whole appearance, is refused.
+    maya.send({ type: 'save', progress, appearance: { ...appearance, hair: 'buzz' } });
+    await new Promise((r) => setTimeout(r, 100));
+    assert.equal(instance.store.profile(mayaPlayer.userId)!.appearance.hair, appearance.hair);
+    maya.move(0, 0);
   });
 
   test('voice connects nearby players and drops far ones', async () => {
@@ -780,103 +819,6 @@ describe('shared world', () => {
     maya.move(0, 0);
   });
 
-  test('garages: kept cars are saved at once, wait in their bays, and only the crew drives them', async () => {
-    const world = instance.hub.worlds[0];
-    const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-    const player = [...world.players.values()].find((p) => p.name === 'Maya')!;
-    const mayaId = player.id;
-    const plot = HOME_PLOTS[player.home];
-    // The car that used to wait in the driveway moved into bay 1.
-    assert.deepEqual(maya.welcome.garage, [{ kind: 'sports', color: 0x7ac9bb }, null, null]);
-    const g0 = `${mayaId}.g0`;
-    const first = world.cars.get(g0)!;
-    const bay0 = garageBay(plot, 0);
-    assert.equal(first.keeper, mayaId);
-    assert.ok(Math.hypot(first.x - bay0.x, first.z - bay0.z) < 0.01);
-    // Leo is in her crew (since the crew mission): he may drive it.
-    const leoId = [...world.players.values()].find((p) => p.name === 'Leo')!.id;
-    leo.move(bay0.x + 2, bay0.z);
-    await sleep(50);
-    leo.send({ type: 'car-enter', id: g0, seat: 'driver' });
-    await maya.next('car', (m) => m.car.id === g0 && m.car.driver === leoId);
-    leo.send({ type: 'car-exit', id: g0, pose: { x: bay0.x, y: 0, z: bay0.z, angle: bay0.angle } });
-    await maya.next('car', (m) => m.car.id === g0 && m.car.driver === null);
-    // Out of her crew, he can ride along but not drive it.
-    leo.send({ type: 'crew-leave' });
-    await leo.next('crew', (m) => m.crew === null);
-    leo.send({ type: 'car-enter', id: g0, seat: 'driver' });
-    await leo.next('notice', (m) => /only their crew/.test(m.text));
-    leo.send({ type: 'car-enter', id: g0, seat: 'passenger' });
-    await maya.next('car', (m) => m.car.id === g0 && m.car.passengers.length === 1);
-    leo.move(bay0.x + 2, bay0.z, { ride: g0 });
-    // Ids under "g" are the server's: nobody can claim one.
-    maya.send({
-      type: 'car-claim',
-      car: { id: `${mayaId}.g2`, kind: 'gtr', color: 1, x: bay0.x, y: 0, z: bay0.z, angle: 0 },
-      seat: null,
-    });
-    // Maya drives a street car into bay 2, gets out and keeps it.
-    const bay1 = garageBay(plot, 1);
-    maya.move(bay1.x + 1.5, bay1.z);
-    await sleep(50);
-    assert.ok(!world.cars.has(`${mayaId}.g2`));
-    const street = `${mayaId}.20`;
-    maya.send({
-      type: 'car-claim',
-      car: { id: street, kind: 'ferrari', color: 0xe63433, x: bay1.x, y: 0, z: bay1.z, angle: 3 },
-      seat: 'driver',
-    });
-    await maya.next('car', (m) => m.car.id === street);
-    // Not with someone else inside, and not outside the garage.
-    maya.send({
-      type: 'car-exit',
-      id: street,
-      pose: { x: bay1.x, y: 0, z: bay1.z + 30, angle: 3 },
-    });
-    await maya.next('car', (m) => m.car.id === street && m.car.driver === null);
-    maya.send({ type: 'garage-store', id: street });
-    await maya.next('notice', (m) => /inside your garage/.test(m.text));
-    maya.move(bay1.x + 1.5, bay1.z + 30);
-    await sleep(50);
-    maya.send({ type: 'car-enter', id: street, seat: 'driver' });
-    await maya.next('car', (m) => m.car.id === street && m.car.driver === mayaId);
-    maya.send({ type: 'car-exit', id: street, pose: { x: bay1.x, y: 0, z: bay1.z, angle: 3 } });
-    maya.send({ type: 'garage-store', id: street });
-    const saved = await maya.next('garage', (m) => !!m.garage[1]);
-    assert.deepEqual(saved.garage[1], { kind: 'ferrari', color: 0xe63433 });
-    await leo.next('car-gone', (m) => m.id === street);
-    const kept = await leo.next('car', (m) => m.car.id === `${mayaId}.g1`);
-    assert.equal(kept.car.keeper, mayaId);
-    assert.equal(kept.car.bay, 1);
-    // Saved to her account right away, not only at the laptop.
-    assert.deepEqual(instance.store.profile(player.userId)!.garage, saved.garage);
-    // She drives it off and leaves it out; the keypad brings it back to its bay.
-    const g1 = `${mayaId}.g1`;
-    maya.move(bay1.x + 1.5, bay1.z);
-    await sleep(50);
-    maya.send({ type: 'car-enter', id: g1, seat: 'driver' });
-    await maya.next('car', (m) => m.car.id === g1 && m.car.driver === mayaId);
-    maya.move(900, 300, { vehicle: { id: g1, kind: 'ferrari', color: 0xe63433 } });
-    await sleep(50);
-    maya.send({ type: 'car-exit', id: g1, pose: { x: 900, y: 0, z: 300, angle: 0 } });
-    await maya.next('car', (m) => m.car.id === g1 && m.car.driver === null);
-    maya.send({ type: 'garage-recall', slot: 1 });
-    await maya.next('notice', (m) => /keypad/.test(m.text));
-    const pad = garageKeypad(plot);
-    maya.move(pad.x, pad.z);
-    await sleep(50);
-    maya.send({ type: 'garage-recall', slot: 1 });
-    const back = await leo.next('car', (m) => m.car.id === g1 && Math.abs(m.car.x - bay1.x) < 0.01);
-    assert.equal(back.car.z, bay1.z);
-    // Scrapping frees the bay, for good.
-    maya.send({ type: 'garage-scrap', slot: 1 });
-    await leo.next('car-gone', (m) => m.id === g1);
-    const freed = await maya.next('garage', (m) => !m.garage[1]);
-    assert.equal(freed.garage[1], null);
-    // Logging off takes her garage cars home; Leo, riding in one, is let out.
-    leo.move(bay0.x + 2, bay0.z);
-  });
-
   test('traffic and creatures are the server’s: everyone nearby sees the same ones', async () => {
     const world = instance.hub.worlds[0];
     const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -979,57 +921,247 @@ describe('shared world', () => {
     leo.move(30, 0);
   });
 
-  test('sleep: the time moves on for everyone, and only once everyone is in bed', async () => {
-    const world = instance.hub.worlds[0];
-    const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-    const id = (name: string) => [...world.players.values()].find((p) => p.name === name)!.id;
-    assert.equal(maya.welcome.time, 'sunset');
-    assert.equal(world.time, 'sunset');
-    maya.move(10, 10);
-    leo.move(30, 0);
-    await sleep(50);
-    // Maya lies down: Leo hears, and the time waits for him.
-    maya.send({ type: 'sleep', on: true });
-    assert.deepEqual((await leo.next('sleepers')).asleep, [id('Maya')]);
-    // Nobody sleeps dead.
-    leo.move(30, 0, { dead: true });
-    await sleep(50);
-    leo.send({ type: 'sleep', on: true });
-    await sleep(100);
-    assert.equal(world.time, 'sunset');
-    // Once he is in bed too, night falls for both.
-    leo.move(30, 0);
-    await sleep(50);
-    leo.send({ type: 'sleep', on: true });
-    const night = await maya.next('time');
-    assert.deepEqual(night, { type: 'time', time: 'night', slept: true });
-    assert.deepEqual(await leo.next('time'), night);
-    assert.equal(world.time, 'night');
-    // Walking away from the bed gets you up again.
-    maya.send({ type: 'sleep', on: true });
-    await leo.next('sleepers', (m) => m.asleep.length === 1);
-    maya.move(20, 10);
-    await leo.next('sleepers', (m) => m.asleep.length === 0);
-    // A newcomer gets the world's time; when the last one up leaves, the sleepers sleep through.
+  test('one clock for every world: a 48-minute day that carries on across restarts', async () => {
+    // The hour is counted from a fixed moment, not from when the server started: a
+    // newcomer's world time matches the wall clock (one real second is 30 game seconds).
     const sam = await Client.open(await account('sam@example.com', 'Sam'));
-    assert.equal(sam.welcome.time, 'night');
-    sam.move(-30, 0);
-    maya.move(10, 10);
-    await sleep(50);
-    maya.send({ type: 'sleep', on: true });
-    leo.send({ type: 'sleep', on: true });
-    await sam.next('sleepers', (m) => m.asleep.length === 2);
-    assert.equal(world.time, 'night');
+    const now = hourAt(sam.welcome.day, sam.welcome.clock);
+    const expected = hourAt(0, Date.now() / 1000);
+    const gap = Math.abs(now - expected);
+    assert.ok(Math.min(gap, 24 - gap) < 0.05, `${now} vs ${expected}`);
+    // Everyone in the world shares it.
+    assert.equal(sam.welcome.day, maya.welcome.day);
+    assert.equal(DAY.seconds, 48 * 60);
     sam.close();
-    assert.deepEqual(await maya.next('time'), { type: 'time', time: 'day', slept: true });
-    assert.equal(world.time, 'day');
   });
 
   test('a second login replaces the first connection', async () => {
     const again = await Client.open(mayaCookie);
-    await new Promise((r) => setTimeout(r, 200));
+    // The old socket is told to close; give the closing handshake a moment to finish.
+    for (let i = 0; i < 20 && maya.socket.readyState !== WebSocket.CLOSED; i++)
+      await new Promise((r) => setTimeout(r, 50));
     assert.equal(maya.socket.readyState, WebSocket.CLOSED);
     again.close();
+  });
+});
+
+describe('the admin side', () => {
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  async function get(path: string, cookie = '') {
+    const response = await fetch(base + path, { headers: { Cookie: cookie } });
+    const text = await response.text();
+    let body: Record<string, any> = {};
+    try {
+      body = JSON.parse(text) as Record<string, any>;
+    } catch {
+      /* A page, not JSON. */
+    }
+    return { status: response.status, headers: response.headers, text, body };
+  }
+  async function adminLogin(password = ADMIN_PASSWORD) {
+    const signed = await post('/api/admin/login', { password });
+    assert.equal(signed.status, 200, JSON.stringify(signed.body));
+    return signed.cookie;
+  }
+  let admin = '';
+
+  test('its own pages and sign-in, apart from the game and kept out of search', async () => {
+    const login = await get('/admin/login');
+    assert.equal(login.status, 200);
+    assert.match(login.headers.get('content-type') ?? '', /text\/html/);
+    assert.match(login.headers.get('x-robots-tag') ?? '', /noindex/);
+    assert.equal(login.headers.get('cache-control'), 'no-store');
+    assert.match(login.text, /Admin password/);
+    assert.equal((await get('/admin')).status, 200);
+    assert.match((await get('/admin/admin.css')).headers.get('content-type') ?? '', /text\/css/);
+    assert.equal((await get('/admin/secrets')).status, 404);
+    // Nothing without signing in; a player's session is not an admin's.
+    assert.equal((await get('/api/admin/stats')).status, 401);
+    const player = await account('admin.player@example.com', 'adm_player');
+    assert.equal((await get('/api/admin/stats', player)).status, 401);
+    assert.equal(
+      (await post('/api/admin/players/block', { id: 1, blocked: true }, player)).status,
+      401,
+    );
+    // Sign-in: the wrong password, another site, then the right one.
+    assert.equal((await post('/api/admin/login', { password: 'nope' })).status, 401);
+    const foreign = await post('/api/admin/login', { password: ADMIN_PASSWORD }, '', {
+      Origin: 'https://evil.example',
+    });
+    assert.equal(foreign.status, 403);
+    const signed = await post('/api/admin/login', { password: ADMIN_PASSWORD });
+    assert.equal(signed.status, 200);
+    assert.match(signed.setCookie, /^solstice_admin=/);
+    assert.match(signed.setCookie, /HttpOnly/);
+    assert.match(signed.setCookie, /SameSite=Strict/);
+    assert.match(signed.setCookie, /Path=\/api\/admin/);
+    admin = signed.cookie;
+    const me = await get('/api/admin/me', admin);
+    assert.equal(me.status, 200);
+    assert.equal(me.body.seeded, true);
+    // Without a proxy in front, a country header is the client's own invention: ignored.
+    const started = await post(
+      '/api/auth/login',
+      { login: 'adm_player', password: 'bay-city-9' },
+      '',
+      { 'CloudFront-Viewer-Country': 'FR' },
+    );
+    await post(
+      '/api/auth/verify',
+      { ticket: started.body.ticket, code: mail.code('admin.player@example.com') },
+      '',
+      { 'CloudFront-Viewer-Country': 'FR' },
+    );
+    assert.equal(instance.store.userByUsername('adm_player')!.country, null);
+  });
+
+  test('who is online, for how long, and every account a page at a time', async () => {
+    const ana = await Client.open(await account('adm.ana@example.com', 'adm_ana'));
+    await account('adm.ben@example.com', 'adm_ben');
+    await account('adm.cy@example.com', 'adm_cy');
+    await sleep(1100);
+    const stats = (await get('/api/admin/stats', admin)).body;
+    assert.ok(stats.online >= 1);
+    assert.ok(stats.accounts >= 4);
+    assert.ok(stats.newDay >= 4);
+    assert.ok(stats.signedIn >= 4);
+    assert.ok(stats.playSeconds >= 1, `played ${stats.playSeconds}`);
+    assert.equal(stats.signups.length, 14);
+    assert.ok(stats.signups.at(-1).accounts >= 4);
+    assert.ok(stats.worlds.some((w: { players: number }) => w.players >= 1));
+    assert.ok(stats.peak.players >= 1);
+    // Online, with its world and time so far.
+    const online = (await get('/api/admin/players?filter=online&limit=100', admin)).body;
+    const seen = online.players.find((p: { username: string }) => p.username === 'adm_ana');
+    assert.ok(seen, 'adm_ana is online');
+    assert.match(seen.online.world, /^Bay City/);
+    assert.ok(seen.playSeconds >= 1);
+    assert.equal(seen.visits, 1);
+    const offline = (await get('/api/admin/players?filter=offline&limit=100', admin)).body;
+    assert.ok(!offline.players.some((p: { username: string }) => p.username === 'adm_ana'));
+    // Search.
+    const found = (await get('/api/admin/players?q=adm_be', admin)).body;
+    assert.deepEqual(
+      found.players.map((p: { username: string }) => p.username),
+      ['adm_ben'],
+    );
+    // Every order pages through every account once, by cursor.
+    for (const sort of ['recent', 'playtime', 'newest', 'name']) {
+      const ids: number[] = [];
+      let cursor: string | null = null;
+      let total = 0;
+      do {
+        const page: Record<string, any> = (
+          await get(
+            `/api/admin/players?sort=${sort}&limit=2${cursor ? `&cursor=${cursor}` : ''}`,
+            admin,
+          )
+        ).body;
+        assert.ok(page.players.length <= 2);
+        ids.push(...page.players.map((p: { id: number }) => p.id));
+        total = page.total;
+        cursor = page.next;
+      } while (cursor);
+      assert.equal(ids.length, total, sort);
+      assert.equal(new Set(ids).size, total, `${sort}: no account twice`);
+    }
+    const byName = (await get('/api/admin/players?sort=name&limit=100', admin)).body.players.map(
+      (p: { username: string | null }) => (p.username ?? '').toLowerCase(),
+    );
+    assert.deepEqual(byName, [...byName].sort());
+    assert.equal((await get('/api/admin/players?cursor=bad!', admin)).status, 400);
+    assert.equal((await get('/api/admin/players?sort=wealth', admin)).status, 400);
+    // Leaving keeps the time played.
+    ana.close();
+    await ana.closed;
+    await sleep(50);
+    const row = instance.store.userByUsername('adm_ana')!;
+    assert.ok(row.play_seconds >= 1, `kept ${row.play_seconds}`);
+    assert.equal(row.plays, 1);
+    assert.ok(row.last_seen_at! > Date.now() - 5000);
+  });
+
+  test('blocking: out of the world at once, signed out, and no way back until unblocked', async () => {
+    const cookie = await account('adm.dee@example.com', 'adm_dee');
+    const dee = await Client.open(cookie);
+    const id = instance.store.userByUsername('adm_dee')!.id;
+    const blocked = await post(
+      '/api/admin/players/block',
+      { id, blocked: true, reason: 'cheating' },
+      admin,
+    );
+    assert.equal(blocked.status, 200, JSON.stringify(blocked.body));
+    assert.equal(blocked.body.kicked, true);
+    assert.equal(await dee.closed, 4003);
+    // Signed out everywhere, and signing in again is refused once the password is right.
+    assert.equal((await get('/api/me', cookie)).status, 401);
+    const wrong = await post('/api/auth/login', { login: 'adm_dee', password: 'not-it-at-all' });
+    assert.equal(wrong.status, 401);
+    const refused = await post('/api/auth/login', { login: 'adm_dee', password: 'bay-city-9' });
+    assert.equal(refused.status, 403);
+    assert.match(String(refused.body.error), /blocked/);
+    // On the list as blocked, with the reason.
+    const list = (await get('/api/admin/players?filter=blocked', admin)).body;
+    const row = list.players.find((p: { id: number }) => p.id === id);
+    assert.equal(row.blocked.reason, 'cheating');
+    assert.equal(row.online, null);
+    assert.ok((await get('/api/admin/stats', admin)).body.blocked >= 1);
+    // Unblocked: signing in works again.
+    assert.equal(
+      (await post('/api/admin/players/block', { id, blocked: false }, admin)).status,
+      200,
+    );
+    const back = await post('/api/auth/login', { login: 'adm_dee', password: 'bay-city-9' });
+    assert.equal(back.status, 202);
+    // Nobody to block, or nonsense.
+    assert.equal(
+      (await post('/api/admin/players/block', { id: 999_999, blocked: true }, admin)).status,
+      404,
+    );
+    assert.equal((await post('/api/admin/players/block', { id: 'x' }, admin)).status, 400);
+  });
+
+  test('the admin password changes, ending every other admin sign-in', async () => {
+    const other = await adminLogin();
+    const bad = await post(
+      '/api/admin/password',
+      { current: 'wrong', next: 'a-new-password!' },
+      admin,
+    );
+    assert.equal(bad.status, 400);
+    assert.equal(bad.body.field, 'current');
+    const short = await post(
+      '/api/admin/password',
+      { current: ADMIN_PASSWORD, next: 'short' },
+      admin,
+    );
+    assert.equal(short.body.field, 'next');
+    const same = await post(
+      '/api/admin/password',
+      { current: ADMIN_PASSWORD, next: ADMIN_PASSWORD },
+      admin,
+    );
+    assert.equal(same.status, 400);
+    const changed = await post(
+      '/api/admin/password',
+      { current: ADMIN_PASSWORD, next: 'a-new-password!' },
+      admin,
+    );
+    assert.equal(changed.status, 200);
+    assert.equal((await get('/api/admin/me', admin)).body.seeded, false);
+    assert.equal((await get('/api/admin/me', other)).status, 401);
+    assert.equal((await post('/api/admin/login', { password: ADMIN_PASSWORD })).status, 401);
+    const again = await adminLogin('a-new-password!');
+    // Signing out ends that session.
+    assert.equal((await post('/api/admin/logout', {}, again)).status, 200);
+    assert.equal((await get('/api/admin/me', again)).status, 401);
+  });
+
+  test('ten wrong admin passwords from one address are enough for a while', async () => {
+    let status = 0;
+    for (let i = 0; i < 12 && status !== 429; i++)
+      status = (await post('/api/admin/login', { password: `guess-${i}` })).status;
+    assert.equal(status, 429);
   });
 });
 
@@ -1060,6 +1192,7 @@ describe('deployed behind a proxy, with a voice relay', () => {
       logins: 10,
       mailer: mail,
       emailDomains: ['example.com'],
+      adminPassword: ADMIN_PASSWORD,
     });
     await new Promise<void>((done) => proxied.server.once('listening', () => done()));
     saved = { base, origin };
@@ -1069,6 +1202,29 @@ describe('deployed behind a proxy, with a voice relay', () => {
     ({ base, origin } = saved);
     await proxied.close();
     rmSync(dir, { recursive: true, force: true });
+  });
+
+  test('the country a player signs in from is the one CloudFront saw', async () => {
+    await register('gia@example.com', 'gia_from_in');
+    const started = await post(
+      '/api/auth/login',
+      { login: 'gia_from_in', password: 'bay-city-9' },
+      '',
+      { 'CloudFront-Viewer-Country': 'IN' },
+    );
+    const verified = await post(
+      '/api/auth/verify',
+      { ticket: started.body.ticket, code: mail.code('gia@example.com') },
+      '',
+      { 'CloudFront-Viewer-Country': 'IN' },
+    );
+    assert.equal(verified.status, 200);
+    assert.equal(proxied.store.userByUsername('gia_from_in')!.country, 'IN');
+    // Anything that is not a country code is ignored.
+    await post('/api/auth/login', { login: 'gia_from_in', password: 'bay-city-9' }, '', {
+      'CloudFront-Viewer-Country': '<script>',
+    });
+    assert.equal(proxied.store.userByUsername('gia_from_in')!.country, 'IN');
   });
 
   test('each player gets their own short-lived relay credentials', async () => {

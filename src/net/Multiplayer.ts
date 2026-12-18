@@ -19,14 +19,12 @@ import {
   type CoopState,
   type CrewInfo,
   type CrewMission,
-  type Garage,
-  type HomeInfo,
   type PedEvent,
   type PlayerInfo,
   type PlayerState,
   type Progress,
   type ServerMessage,
-  type TimeOfDay,
+  hourAt,
 } from '../../shared/protocol.js';
 import { VoiceChat } from './VoiceChat.js';
 import { RemotePolice } from './RemotePolice.js';
@@ -171,24 +169,19 @@ export interface LocalPlayer {
 /**
  * The connection to the Solstice server: other players' avatars, shared cars (parked where
  * they were left, driven or ridden by anyone), the police chasing other players, the
- * shared street crowd, gunfire, player-versus-player hits, homes, chat, crews, crew
- * missions and proximity voice.
+ * shared street crowd, gunfire, player-versus-player hits, the time of day, chat, crews,
+ * crew missions and proximity voice.
  */
 export class Multiplayer {
   status: NetStatus = 'offline';
   self: PlayerInfo | null = null;
   world = '';
-  homes: HomeInfo[] = [];
   crew: CrewInfo | null = null;
   coop: CoopState | null = null;
   missions: CrewMission[] = [];
   chat: ChatLine[] = [];
-  /** This player's garage at home, bay by bay. */
-  garage: Garage = [];
-  /** The world's time of day, the same for everyone in it. */
-  time: TimeOfDay | null = null;
-  /** Who is in bed now; the time moves on once that is everyone. */
-  readonly asleep = new Set<string>();
+  /** The game hour when the world clock read 0 (see `hour`). */
+  private day = 0;
   /** Player list, including those whose first position has not arrived yet. */
   readonly roster = new Map<string, PlayerInfo>();
   readonly remotes = new Map<string, RemotePlayer>();
@@ -215,7 +208,6 @@ export class Multiplayer {
   onHit: ((damage: number, from: string) => void) | null = null;
   onNotice: ((text: string) => void) | null = null;
   onChat: ((line: ChatLine) => void) | null = null;
-  onHomes: ((homes: HomeInfo[]) => void) | null = null;
   onRoster: (() => void) | null = null;
   onCrew: ((crew: CrewInfo | null) => void) | null = null;
   onInvite: ((from: string, name: string) => void) | null = null;
@@ -225,8 +217,6 @@ export class Multiplayer {
   /** A crew reward kept back until the police are lost (0 once it is paid or lost). */
   onHeld: ((cash: number, reason: string) => void) | null = null;
   onSaved: ((at: number) => void) | null = null;
-  onSaveDenied: ((reason: string) => void) | null = null;
-  onEvict: ((x: number, z: number) => void) | null = null;
   /** A shared car appeared that this game did not have; add it to the drivable cars. */
   onCarAdded: ((vehicle: Vehicle, info: CarInfo) => void) | null = null;
   onCarRemoved: ((vehicle: Vehicle) => void) | null = null;
@@ -240,11 +230,6 @@ export class Multiplayer {
   onNpcs: ((traffic: number[], creatures: number[]) => void) | null = null;
   onCreatureDown: ((index: number, mine: boolean) => void) | null = null;
   onBitten: ((index: number, damage: number) => void) | null = null;
-  onGarage: ((garage: Garage) => void) | null = null;
-  /** The world's time of day changed; `slept` when everyone sleeping moved it on. */
-  onTime: ((time: TimeOfDay, slept: boolean) => void) | null = null;
-  /** Someone went to bed or got up; `fresh` are those who just lay down. */
-  onSleepers: ((fresh: string[]) => void) | null = null;
   private welcomed = false;
   constructor(scene: THREE.Scene, local: LocalPlayer) {
     this.scene = scene;
@@ -269,6 +254,10 @@ export class Multiplayer {
   /** Seconds on the world's shared clock. */
   get clock() {
     return this.clockBase + (performance.now() - this.clockAt) / 1000;
+  }
+  /** The world's game hour (0 up to 24): everyone in it sees the same time of day. */
+  get hour() {
+    return hourAt(this.day, this.clock);
   }
   /**
    * A message read late (the page was busy) makes the clock look behind, never ahead, so
@@ -309,8 +298,14 @@ export class Multiplayer {
         this.setStatus('error', 'You signed in from another tab. This one is now offline.');
         return;
       }
+      // Blocked by an admin: coming back would only be refused.
+      if (event.code === 4003) {
+        this.wanted = false;
+        this.setStatus('error', 'This account has been blocked from Bay City.');
+        return;
+      }
       if (!this.wanted) return this.setStatus('offline');
-      // Reconnect with backoff; the server keeps the house for whoever logs in next.
+      // Reconnect with backoff.
       const delay = Math.min(15000, 1000 * 2 ** this.retry++);
       this.setStatus('connecting', `Connection lost. Retrying in ${Math.round(delay / 1000)} s…`);
       this.retryTimer = setTimeout(() => this.open(), delay);
@@ -364,12 +359,9 @@ export class Multiplayer {
         this.retry = 0;
         this.self = message.you;
         this.world = message.world;
-        this.homes = message.homes;
         this.missions = message.missions;
         this.chat = [...message.chat];
-        this.garage = message.garage ?? [];
-        this.time = message.time ?? null;
-        this.asleep.clear();
+        this.day = message.day;
         this.clockBase = message.clock;
         this.clockAt = performance.now();
         this.voice.ice = message.ice as RTCIceServer[];
@@ -381,9 +373,6 @@ export class Multiplayer {
         this.setStatus('online');
         this.onWelcome?.(first, message.progress, message.savedAt);
         this.onPeds?.(message.peds);
-        this.onHomes?.(this.homes);
-        this.onGarage?.(this.garage);
-        if (this.time) this.onTime?.(this.time, false);
         this.onRoster?.();
         if (this.voice.active) this.send({ type: 'voice', enabled: true });
         return;
@@ -449,22 +438,6 @@ export class Multiplayer {
       case 'bitten':
         this.onBitten?.(message.i, message.damage);
         return;
-      case 'garage':
-        this.garage = message.garage;
-        this.onGarage?.(this.garage);
-        return;
-      case 'time':
-        this.time = message.time;
-        this.asleep.clear();
-        this.onTime?.(message.time, message.slept);
-        return;
-      case 'sleepers': {
-        const fresh = message.asleep.filter((id) => !this.asleep.has(id));
-        this.asleep.clear();
-        for (const id of message.asleep) this.asleep.add(id);
-        this.onSleepers?.(fresh);
-        return;
-      }
       case 'clock':
         this.syncClock(message.clock);
         return;
@@ -475,10 +448,6 @@ export class Multiplayer {
         this.onHit?.(message.damage, this.roster.get(message.id)?.name ?? 'Someone');
         return;
       case 'emote':
-        return;
-      case 'homes':
-        this.homes = message.homes;
-        this.onHomes?.(message.homes);
         return;
       case 'chat':
         this.chat.push(message.line);
@@ -513,12 +482,6 @@ export class Multiplayer {
         return;
       case 'saved':
         this.onSaved?.(message.at);
-        return;
-      case 'save-denied':
-        this.onSaveDenied?.(message.reason);
-        return;
-      case 'evict':
-        this.onEvict?.(message.x, message.z);
         return;
       case 'notice':
         this.onNotice?.(message.text);
@@ -627,30 +590,6 @@ export class Multiplayer {
   }
   carOf(vehicle: Vehicle | null) {
     return vehicle?.netId ? (this.cars.get(vehicle.netId) ?? null) : null;
-  }
-  /** Whose garage car this is (null for ordinary cars), and whether this player may drive it. */
-  keeper(car: NetCar) {
-    const keeper = car.info.keeper;
-    if (!keeper) return null;
-    const self = this.self?.id;
-    const crewmate = !!this.crew?.members.some((m) => m.id === keeper) && keeper !== self;
-    return {
-      mine: keeper === self,
-      name: keeper === self ? 'you' : (this.roster.get(keeper)?.name ?? 'someone'),
-      canDrive: keeper === self || crewmate,
-    };
-  }
-  /** Into bed, or up again. */
-  sleep(on: boolean) {
-    this.send({ type: 'sleep', on });
-  }
-  /** Everyone in the world who is still up, by name (you first). */
-  get awake() {
-    const self = this.self?.id;
-    const names = self && !this.asleep.has(self) ? ['you'] : [];
-    for (const [id, player] of this.roster)
-      if (id !== self && !this.asleep.has(id)) names.push(player.name);
-    return names;
   }
   nameOf(id: string) {
     return this.roster.get(id)?.name ?? 'someone';

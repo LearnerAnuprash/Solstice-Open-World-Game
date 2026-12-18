@@ -2,13 +2,11 @@ import { test, expect } from '@playwright/test';
 import * as THREE from 'three';
 import { CollisionWorld } from '../src/world/CollisionWorld.js';
 import { Vehicle } from '../src/entities/Vehicle.js';
-import { Race } from '../src/game/Race.js';
-import { RACE } from '../src/core/config.js';
+import { SPAWN } from '../src/core/config.js';
 import type { Controls } from '../src/core/types.js';
 import { fakeCity } from './helpers/city.js';
 import { Traffic } from '../src/entities/Traffic.js';
 import { CREATURE_DENS, PATROL_CARS, VILLAGE_WALLS, trafficPlan } from '../shared/npcs.js';
-import { HOME_PLOTS, garageBay, garageFront, garageKeypad, garageRect } from '../shared/homes.js';
 
 const drive: Controls = { throttle: 1, steer: 0, boost: false, brake: false };
 
@@ -52,28 +50,18 @@ test('fast vehicles do not tunnel through thin building boundaries', () => {
   expect(collisions).toBeGreaterThan(0);
 });
 
-test('race requires a vehicle and ordered checkpoints, then completes or expires cleanly', () => {
-  const race = new Race(new THREE.Scene());
-  race.start();
-  expect(race.update(0.1, RACE.checkpoints[3], true)).toBe(null);
-  expect(race.checkpoint).toBe(0);
-  expect(race.update(0.1, RACE.checkpoints[0], false)).toBe(null);
-  for (let i = 0; i < RACE.checkpoints.length; i++) {
-    expect(race.update(0.1, RACE.checkpoints[i], true)).toBe(i === 7 ? 'complete' : 'checkpoint');
-  }
-  expect(race.active).toBe(false);
-  expect(race.marker.visible).toBe(false);
-  race.start();
-  expect(race.update(RACE.duration + 1, { x: 0, z: 0 }, true)).toBe('failed');
-  expect(race.remaining).toBe(0);
-  race.start();
-  race.cancel();
-  expect(race.update(10, RACE.checkpoints[0], true)).toBe(null);
-});
-
 // These verify gameplay rules without a GPU or a running animation loop.
 import { Vitals, impactDamage } from '../src/game/Vitals.js';
-import { Arsenal, FISTS } from '../src/game/Weapons.js';
+import {
+  Arsenal,
+  FISTS,
+  SHOP_STOCK,
+  WEAPONS,
+  kitPrice,
+  packPrice,
+  packRounds,
+  packSale,
+} from '../src/game/Weapons.js';
 import { terrainHeight, biomeAt, WORLD } from '../src/world/Terrain.js';
 import { StreetProps } from '../src/world/StreetProps.js';
 import { VEHICLE_TYPES, type VehicleKind } from '../src/entities/VehicleTypes.js';
@@ -107,10 +95,10 @@ test('health has damage immunity, fatal impacts and full recovery; stamina exhau
 
 test('weapons enforce semi/automatic fire, per-weapon ammo, reload timing and switching cancellation', () => {
   const arsenal = new Arsenal();
-  // Bought guns, each with a box of spare rounds.
+  // Bought guns, each with two magazines: one loaded and one spare.
   for (const slot of [1, 2]) {
     arsenal.buy(slot);
-    arsenal.addAmmo(slot);
+    arsenal.addAmmo(slot, packRounds(slot, 2));
   }
   arsenal.equip(1);
   expect(arsenal.update(0.1, true)).toBe(true);
@@ -131,6 +119,39 @@ test('weapons enforce semi/automatic fire, per-weapon ammo, reload timing and sw
   arsenal.reload();
   arsenal.update(1.2, false);
   expect(arsenal.ammo[1]).toBe(12);
+});
+
+test('gun shop prices follow one rule: empty guns, magazines one or two at a time, half-price ammo in a kit', () => {
+  // The pistol: $400, 24 rounds for $100 ($500 together), or $450 as a kit.
+  expect(WEAPONS[1].price).toBe(400);
+  expect([packRounds(1, 1), packPrice(1, 1)]).toEqual([12, 55]);
+  expect([packRounds(1, 2), packPrice(1, 2)]).toEqual([24, 100]);
+  expect(kitPrice(1)).toBe(450);
+  for (const slot of SHOP_STOCK) {
+    const weapon = WEAPONS[slot];
+    if (!weapon.magazinePrice) {
+      expect(kitPrice(slot), weapon.name).toBe(0);
+      continue;
+    }
+    // The other guns, and their ammunition, cost more than the pistol's.
+    if (slot !== 1) {
+      expect(weapon.price, weapon.name).toBeGreaterThan(WEAPONS[1].price);
+      expect(packPrice(slot, 1), weapon.name).toBeGreaterThan(packPrice(1, 1));
+    }
+    // Two magazines at once cost less; the kit less again, but never less than the gun.
+    expect(packPrice(slot, 2), weapon.name).toBeLessThan(2 * packPrice(slot, 1));
+    expect(kitPrice(slot), weapon.name).toBeLessThan(weapon.price + packPrice(slot, 2));
+    expect(kitPrice(slot), weapon.name).toBeGreaterThan(weapon.price);
+  }
+  // Near the most that can be carried, a pack sells only what fits, for its share.
+  const arsenal = new Arsenal();
+  arsenal.buy(1);
+  expect(arsenal.addAmmo(1, 130)).toBe(130);
+  expect(packSale(arsenal, 1, 2)).toEqual({ rounds: 2, price: 9 });
+  arsenal.addAmmo(1, 2);
+  expect(packSale(arsenal, 1, 1)).toEqual({ rounds: 0, price: 0 });
+  // Ammunition is only sold for guns that are owned.
+  expect(packSale(arsenal, 2, 1)).toEqual({ rounds: 0, price: 0 });
 });
 
 test('regional terrain keeps the city flat, changes elevation and grounds every vehicle class', () => {
@@ -156,6 +177,15 @@ test('regional terrain keeps the city flat, changes elevation and grounds every 
   expect(speeds.get('ferrari')!).toBeGreaterThan(speeds.get('police')!);
   expect(speeds.get('police')!).toBeGreaterThan(speeds.get('ambulance')!);
   expect(speeds.get('f40')!).toBeGreaterThan(speeds.get('van')!);
+});
+
+test("cars are shown under made-up names, never a carmaker's trademark", () => {
+  const makers =
+    /audi|ferrari|nissan|gt-?r\b|mazda|rx-?7|dodge|challenger|hemi|delorean|dmc|rolls|royce/i;
+  for (const type of Object.values(VEHICLE_TYPES)) {
+    expect(type.name).not.toMatch(makers);
+    expect(type.drive).not.toMatch(makers);
+  }
 });
 
 test('street props block pedestrians and slow cars, then topple once after a fast impact', () => {
@@ -236,12 +266,10 @@ import { Game } from '../src/game/Game.js';
 import { Wanted } from '../src/game/Police.js';
 import { Input } from '../src/core/Input.js';
 
-test('death stops the car and race, then respawns at the nearest hospital with restored vitals', () => {
+test('death stops the car, then respawns at the nearest hospital with restored vitals', () => {
   const scene = new THREE.Scene();
   const character = new Character(scene);
   const car = new Vehicle(scene, 0, 0xffffff, { x: 1040, z: -890 });
-  const race = new Race(scene);
-  race.start();
   car.controlled = true;
   car.speed = 40;
   const game = Object.create(Game.prototype) as Game;
@@ -258,14 +286,17 @@ test('death stops the car and race, then respawns at the nearest hospital with r
     character,
     vehicle: car,
     vehicles: [car],
-    race,
     input,
     deathHospital: null,
     city: { landmarks: hospitals, groundHeight: terrainHeight },
     camera: { angle: 0, snap() {} },
     hud: { toast() {} },
     cash: 1000,
-    save: { write() {} },
+    // Solo: the hospital bill is saved on this device at once.
+    save: { write() {}, data: { outfits: [] } },
+    progression: { xp: 0 },
+    distance: 0,
+    hour: 9,
     wanted: Object.assign(new Wanted(), { level: 3 }),
     police: { reset() {} },
     dialogue: { clear() {} },
@@ -285,7 +316,6 @@ test('death stops the car and race, then respawns at the nearest hospital with r
   expect(car.speed).toBe(0);
   expect(car.controlled).toBe(false);
   expect(car.parked).toBe(true);
-  expect(race.active).toBe(false);
   expect(input.keys.size).toBe(0);
   expect(character.vitals.dead).toBe(true);
   // A hospital bill of 10%, the loot is gone and the police stand down.
@@ -335,20 +365,17 @@ test('walking is responsive, sprint exhausts, and jumping lands correctly on ele
 test('the generated region has finite geometry, clear hospital entrances and connected driveable country roads', () => {
   // Texture painting is irrelevant to spatial generation; retain real Three.js geometry.
   const originalDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
-  const context = {
-    fillRect() {},
-    strokeRect() {},
-    beginPath() {},
-    moveTo() {},
-    lineTo() {},
-    stroke() {},
-    fillText() {},
-    drawImage() {},
-    putImageData() {},
-    getImageData(_x: number, _y: number, w: number, h: number) {
-      return { data: new Uint8ClampedArray(w * h * 4) };
-    },
-  };
+  // Every drawing call is a no-op; only pixel reads need a real answer.
+  const context = new Proxy(
+    {
+      getImageData(_x: number, _y: number, w: number, h: number) {
+        return { data: new Uint8ClampedArray(w * h * 4) };
+      },
+      createLinearGradient: () => ({ addColorStop() {} }),
+      createRadialGradient: () => ({ addColorStop() {} }),
+    } as Record<string | symbol, unknown>,
+    { get: (target, key) => (key in target ? target[key] : () => undefined), set: () => true },
+  );
   Object.defineProperty(globalThis, 'document', {
     configurable: true,
     value: {
@@ -371,16 +398,28 @@ test('the generated region has finite geometry, clear hospital entrances and con
       'police',
     ])
       expect(kinds.has(kind as never), kind).toBe(true);
-    // Walk-in venues: one bank, two gun shops, three stores and the safehouse.
+    // Walk-in venues: one bank, two gun shops, a clothes shop, Krosto Labs, three stores
+    // and the safehouse.
     expect(city.venues.map((v) => v.kind).sort()).toEqual([
       'bank',
+      'clothes',
       'gunshop',
       'gunshop',
+      'lab',
       'safehouse',
       'store',
       'store',
       'store',
     ]);
+    // The new places can be walked into and up to, and Dr. Krosto's rounds are clear.
+    for (const venue of city.venues.filter((v) => v.kind === 'clothes' || v.kind === 'lab')) {
+      expect(city.resolve({ ...venue.door }, 0.4), `${venue.name} door`).toBe(false);
+      expect(city.resolve({ ...venue.counter }, 0.4), `${venue.name} counter`).toBe(false);
+    }
+    const lab = city.venues.find((v) => v.kind === 'lab')!.lab!;
+    for (const spot of [lab.bench, lab.hood, lab.board, lab.aisle, lab.seat.via!])
+      expect(city.resolve({ x: spot.x, z: spot.z }, 0.25), `lab ${spot.x},${spot.z}`).toBe(false);
+    expect(city.venues.find((v) => v.kind === 'clothes')!.displays!.length).toBe(7);
     for (const hospital of city.landmarks.filter((l) => l.kind === 'hospital')) {
       const entrance = { ...hospital.entrance };
       expect(city.resolve(entrance, 0.4), `hospital at ${hospital.x},${hospital.z}`).toBe(false);
@@ -437,19 +476,8 @@ test('the generated region has finite geometry, clear hospital entrances and con
       );
       expect(onRoad, `den at ${den.x},${den.z} sits on a road`).toBe(false);
     }
-    // Every garage: bays and the way in are clear, its back wall is solid, the keypad free.
-    for (const plot of HOME_PLOTS) {
-      const front = garageFront(plot),
-        back = front - plot.facing * (garageRect(plot).maxZ - garageRect(plot).minZ);
-      for (let slot = 0; slot < 3; slot++) {
-        const bay = garageBay(plot, slot);
-        expect(city.resolve({ ...bay }, 1.2), `plot ${plot.id} bay ${slot}`).toBe(false);
-        expect(city.resolve({ x: bay.x, z: front + plot.facing * 4 }, 1.2)).toBe(false);
-        expect(city.resolve({ x: bay.x, z: back }, 0.5), 'back wall').toBe(true);
-      }
-      const pad = garageKeypad(plot);
-      expect(city.resolve({ x: pad.x, z: pad.z + plot.facing * 0.9 }, 0.4)).toBe(false);
-    }
+    // Everyone starts on foot beside the car on Ocean Drive: that spot is clear.
+    expect(city.resolve({ x: SPAWN.x - 3, z: SPAWN.z }, 0.6), 'spawn').toBe(false);
     for (const object of scene.children)
       if (object instanceof THREE.Mesh && !(object instanceof THREE.InstancedMesh)) {
         object.geometry.computeBoundingBox();
@@ -550,7 +578,8 @@ test('police cruisers patrol in traffic, and one taken off its loop is no longer
 
 import { Vegetation } from '../src/world/Vegetation.js';
 import { Climb, REACH, type ClimbEvent } from '../src/game/Climbing.js';
-import { parseState } from '../shared/protocol.js';
+import { DAY, hourAt, parseState } from '../shared/protocol.js';
+import { PHASE_HOURS, clockText, daylight } from '../src/core/Daylight.js';
 
 test('trees: up the trunk, out along a branch, sitting, slipping, and back down', () => {
   const x = 1000,
@@ -666,4 +695,35 @@ test('a car placed from network updates turns with its driver instead of sliding
   car.angle = 0;
   car.orient((_x, z) => -z * 0.2);
   expect(car.mesh.rotation.x).toBeGreaterThan(0.1);
+});
+
+test('the world clock: a 48-minute day, 65% daylight and 35% night, blended smoothly', () => {
+  // A game day passes in 48 real minutes, the same in every world from the same moment.
+  expect(DAY.seconds).toBe(48 * 60);
+  expect(hourAt(6, 0)).toBe(6);
+  expect(hourAt(6, DAY.seconds / 4)).toBeCloseTo(12);
+  expect(hourAt(23, DAY.seconds / 12)).toBeCloseTo(1);
+  // Minute by minute through a day: night (by the sky) 35% of it, between sunset and sunrise.
+  let night = 0;
+  for (let minute = 0; minute < 1440; minute++) {
+    const light = daylight(minute / 60);
+    if (light.phase === 'night') night++;
+    expect(light.night).toBeGreaterThanOrEqual(0);
+    expect(light.night).toBeLessThanOrEqual(1);
+  }
+  expect(night / 1440).toBeCloseTo(0.35, 2);
+  expect(daylight(DAY.sunset + 0.05).phase).toBe('night');
+  expect(daylight(DAY.sunset - 0.05).phase).toBe('sunset');
+  expect(daylight(DAY.sunrise + 0.05).phase).toBe('sunset');
+  expect(daylight(13).phase).toBe('day');
+  // No jumps: a game minute never changes the light by more than a little.
+  for (let minute = 0; minute < 1440; minute++)
+    expect(Math.abs(daylight((minute + 1) / 60).night - daylight(minute / 60).night)).toBeLessThan(
+      0.03,
+    );
+  // The times Settings jumps to look like what they are named.
+  for (const [phase, hour] of Object.entries(PHASE_HOURS)) expect(daylight(hour).phase).toBe(phase);
+  expect(clockText(0)).toBe('00:00');
+  expect(clockText(13.5)).toBe('13:30');
+  expect(clockText(23.999)).toBe('23:59');
 });

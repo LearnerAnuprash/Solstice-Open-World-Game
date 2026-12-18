@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { Vehicle } from '../entities/Vehicle.js';
 import { Avatar } from '../entities/Avatar.js';
-import { OUTFITS } from '../entities/Outfit.js';
+import { UNIFORMS } from '../../shared/outfits.js';
 import { weaponModel, releaseWeapon } from '../entities/WeaponModel.js';
 import { WEAPONS } from '../game/Weapons.js';
 import { crowdAppearance } from '../core/Appearance.js';
@@ -72,7 +72,7 @@ export class RemotePolice {
       const target = { x, y, z, angle, speed };
       let officer = this.officers[i];
       if (!officer && this.assets) {
-        const avatar = new Avatar(this.assets, crowdAppearance(9000 + i * 7), OUTFITS.police);
+        const avatar = new Avatar(this.assets, crowdAppearance(9000 + i * 7), UNIFORMS.police);
         const weapon = new THREE.Group();
         weapon.add(weaponModel(WEAPONS[1], this.assets));
         avatar.mountWeapon(weapon);

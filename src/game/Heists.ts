@@ -35,7 +35,8 @@ interface StoreState {
   robbedAt: number;
   announced: boolean;
 }
-interface GunShopState {
+/** A gun shop or a clothes shop: a counter, someone behind it, and stock to browse. */
+interface ShopState {
   venue: Venue;
   clerk: Agent | null;
   announced: boolean;
@@ -62,7 +63,7 @@ export const COUNTER_REACH = 2.2;
 /** Store holdups, the bank vault, store purchases and the safehouse bed. */
 export class Heists {
   readonly stores: StoreState[] = [];
-  readonly gunShops: GunShopState[] = [];
+  readonly shops: ShopState[] = [];
   bank: BankState | null = null;
   safehouse: Venue | null = null;
   /** Incremented when a vault cash stack is collected, for missions. */
@@ -85,8 +86,8 @@ export class Heists {
           robbedAt: -Infinity,
           announced: false,
         });
-      else if (venue.kind === 'gunshop')
-        this.gunShops.push({ venue, clerk: null, announced: false });
+      else if (venue.kind === 'gunshop' || venue.kind === 'clothes')
+        this.shops.push({ venue, clerk: null, announced: false });
       else if (venue.kind === 'safehouse') this.safehouse = venue;
       else if (venue.kind === 'bank') this.bank = this.prepareBank(venue);
     }
@@ -170,12 +171,17 @@ export class Heists {
           z: spot.z,
           angle: spot.angle,
           tag: venue.id,
-          name: venue.kind === 'gunshop' ? 'GUNSMITH' : spot.role.toUpperCase(),
+          name:
+            venue.kind === 'gunshop'
+              ? 'GUNSMITH'
+              : venue.kind === 'clothes'
+                ? 'TAILOR'
+                : spot.role.toUpperCase(),
           ...(spot.armed ? { armed: true } : {}),
         }),
       );
-      if (venue.kind === 'gunshop') {
-        const shop = this.gunShops.find((s) => s.venue === venue)!;
+      if (venue.kind === 'gunshop' || venue.kind === 'clothes') {
+        const shop = this.shops.find((s) => s.venue === venue)!;
         shop.clerk = people[0] ?? null;
       }
       if (venue.kind === 'store') {
@@ -231,13 +237,13 @@ export class Heists {
       if (result) prompt = result;
     }
     if (this.bank) prompt = this.updateBank(this.bank, dt, context, player) ?? prompt;
-    for (const shop of this.gunShops) prompt = this.updateGunShop(shop, context, player) ?? prompt;
+    for (const shop of this.shops) prompt = this.updateShop(shop, context, player) ?? prompt;
     if (this.safehouse && !context.inVehicle) {
       const bed = this.safehouse.counter;
       if (Math.hypot(player.x - bed.x, player.z - bed.z) < 2.2 && Math.abs(player.y - bed.y) < 1.5)
         prompt = this.wanted.level
           ? { text: 'Lose the police before you can rest' }
-          : { text: 'Sleep · save and heal', key: 'E' };
+          : { text: 'Rest · restore health', key: 'E' };
     }
     return prompt;
   }
@@ -392,12 +398,11 @@ export class Heists {
   get stackValue() {
     return Math.floor(ECONOMY.bankTake / Math.max(1, this.bank?.stacks.length ?? 1));
   }
-  /** The gunsmith greets customers, and fights back if a gun is pointed at them. */
-  private updateGunShop(
-    shop: GunShopState,
-    context: HeistContext,
-    player: THREE.Vector3,
-  ): Prompt | null {
+  /**
+   * Shopkeepers greet customers. The gunsmith fights back if a gun is pointed at them;
+   * the tailor cowers.
+   */
+  private updateShop(shop: ShopState, context: HeistContext, player: THREE.Vector3): Prompt | null {
     const clerk = shop.clerk;
     if (!clerk || clerk.mode === 'dead' || context.inVehicle) return null;
     const counter = shop.venue.counter;
@@ -410,18 +415,20 @@ export class Heists {
     }
     if (!shop.announced && clerk.mode === 'idle') {
       shop.announced = true;
-      context.say(clerk, pick(LINES.gunsmith));
+      context.say(clerk, pick(shop.venue.kind === 'clothes' ? LINES.tailor : LINES.gunsmith));
     }
     if (clerk.mode === 'idle' && this.aimingAt(context, clerk)) {
       this.agents.provoke(clerk);
       this.wanted.report(1);
       return null;
     }
-    return this.atCounter(shop, player)
-      ? { text: `${shop.venue.name} · weapons and ammunition`, key: 'E' }
-      : null;
+    if (!this.atCounter(shop, player)) return null;
+    return {
+      text: `${shop.venue.name} · ${shop.venue.kind === 'clothes' ? 'outfits to try on and buy' : 'weapons and ammunition'}`,
+      key: 'E',
+    };
   }
-  private atCounter(shop: GunShopState, player: THREE.Vector3) {
+  private atCounter(shop: ShopState, player: THREE.Vector3) {
     const counter = shop.venue.counter;
     return (
       !!shop.clerk &&
@@ -430,9 +437,9 @@ export class Heists {
       Math.abs(player.y - counter.y) < 1.5
     );
   }
-  /** The gun shop whose counter the player stands at, ready to serve. */
+  /** The shop whose counter the player stands at, ready to serve. */
   shopAt(player: THREE.Vector3) {
-    return this.gunShops.find((shop) => this.atCounter(shop, player)) ?? null;
+    return this.shops.find((shop) => this.atCounter(shop, player)) ?? null;
   }
   resetBank(bank = this.bank) {
     if (!bank) return;
@@ -450,7 +457,7 @@ export class Heists {
     }
     this.staff(bank.venue);
   }
-  /** Handle E: browse a gun shop, buy supplies at a store counter, or sleep at the safehouse. */
+  /** Handle E: browse a shop, buy supplies at a store counter, or sleep at the safehouse. */
   interact(
     context: HeistContext,
     sleep: () => void,

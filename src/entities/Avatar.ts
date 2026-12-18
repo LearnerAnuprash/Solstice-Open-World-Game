@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { clone } from 'three/addons/utils/SkeletonUtils.js';
 import { HAIR_COLORS, normalizeAppearance, type Appearance } from '../core/Appearance.js';
 import type { ReferenceAssets } from '../assets/ReferenceAssets.js';
-import { OUTFITS, dressMaterial, hatMesh, type Outfit } from './Outfit.js';
+import { AVATAR_BOUNDS, hatMesh, styleOf, type OutfitStyle } from './Clothes.js';
 
 interface Joint {
   bone: THREE.Bone;
@@ -73,21 +73,29 @@ export class Avatar {
   /** Joints turned on top of this frame's animation, and what the animation had set. */
   private readonly turned = new Set<THREE.Bone>();
   private readonly untouched = new Map<THREE.Bone, THREE.Quaternion>();
-  private body: THREE.MeshStandardMaterial | null = null;
+  private bodyMesh: THREE.SkinnedMesh | null = null;
+  /** The body as loaded; the clothes choose which of its triangles to draw. */
+  private bodySource: THREE.BufferGeometry | null = null;
+  private skin: THREE.MeshStandardMaterial | null = null;
+  private eyebrows: THREE.MeshStandardMaterial | null = null;
   private bodyHeight = 1.8;
   private hat: THREE.Group | null = null;
-  outfit: Outfit;
+  private readonly hair: THREE.Group[] = [];
+  private readonly garments: THREE.SkinnedMesh[] = [];
+  private hooded = false;
+  /** A uniform that overrides the appearance's outfit, or null. */
+  private dress: OutfitStyle | null;
   constructor(
     private readonly assets: ReferenceAssets,
     appearance: Appearance,
-    outfit: Outfit = OUTFITS.player,
+    dress: OutfitStyle | null = null,
   ) {
     this.appearance = normalizeAppearance(appearance);
-    this.outfit = outfit;
+    this.dress = dress;
     this.build();
   }
   private firstPerson = false;
-  /** Hide what would sit in front of a first-person camera: eyes, brows, hair and hat. */
+  /** Hide what would sit in front of a first-person camera: eyes, brows, hair, hat, hood. */
   setFirstPerson(on: boolean) {
     if (on === this.firstPerson) return;
     this.firstPerson = on;
@@ -96,8 +104,10 @@ export class Avatar {
   private applyFirstPerson() {
     this.attachments.visible = !this.firstPerson;
     this.model?.traverse((object) => {
-      if (object instanceof THREE.Mesh && /^(Eyes|Eyebrows)/.test(object.name))
-        object.visible = !this.firstPerson;
+      if (!(object instanceof THREE.Mesh)) return;
+      const face = /^(Eyes|Eyebrows)/.test(object.name);
+      if (face || object.name === 'hood')
+        object.visible = !this.firstPerson && !(face && this.plastic);
     });
   }
   /** World position of the head joint, posed for this frame. */
@@ -107,13 +117,53 @@ export class Avatar {
     head.updateWorldMatrix(true, false);
     return head.getWorldPosition(target);
   }
-  /** Change clothes without rebuilding the rig. */
-  setOutfit(outfit: Outfit) {
-    const hatChanged = outfit.hat !== this.outfit.hat || outfit.hatColor !== this.outfit.hatColor;
-    this.outfit = outfit;
-    if (this.body) dressMaterial(this.body, this.bodyHeight, outfit);
-    if (hatChanged) this.wearHat();
+  /** What this avatar wears: a uniform it was given, or the outfit its appearance names. */
+  get style(): OutfitStyle {
+    return this.dress ?? styleOf(this.appearance.outfit);
   }
+  /** Put on a uniform (or, with null, the appearance's own outfit) without rebuilding. */
+  setOutfit(style: OutfitStyle | null) {
+    if (style === this.dress) return;
+    this.dress = style;
+    this.wear();
+  }
+  /** Skin the outfit's garments to the body's skeleton and hide the skin they cover. */
+  private wear() {
+    if (!this.bodyMesh || !this.bodySource) return;
+    for (const garment of this.garments.splice(0)) garment.removeFromParent();
+    const style = this.style;
+    const dressing = this.assets.clothes.dress(this.appearance.body, style, this.bodySource);
+    this.bodyMesh.geometry = dressing.body;
+    const parent = this.bodyMesh.parent!;
+    for (const { geometry, material, hood } of dressing.garments) {
+      const mesh = new THREE.SkinnedMesh(geometry, material);
+      mesh.name = hood ? 'hood' : 'clothes';
+      mesh.castShadow = this.bodyMesh.castShadow;
+      mesh.receiveShadow = true;
+      mesh.boundingSphere = AVATAR_BOUNDS;
+      parent.add(mesh);
+      mesh.bind(this.bodyMesh.skeleton, this.bodyMesh.bindMatrix);
+      this.garments.push(mesh);
+    }
+    if (dressing.hood !== this.hooded) {
+      this.hooded = dressing.hood;
+      this.dressHair();
+    }
+    if (style.hat !== this.hatKind || style.hatColor !== this.hatColor) this.wearHat();
+    this.applyFirstPerson();
+  }
+  /** Cast shadows only when near enough for them to show: a crowd's worth is costly. */
+  setShadows(on: boolean) {
+    if (!this.bodyMesh || this.bodyMesh.castShadow === on) return;
+    this.model.traverse((object) => {
+      if (object instanceof THREE.Mesh) object.castShadow = on;
+    });
+    this.attachments.traverse((object) => {
+      if (object instanceof THREE.Mesh) object.castShadow = on;
+    });
+  }
+  private hatKind: OutfitStyle['hat'];
+  private hatColor: number | undefined;
   private wearHat() {
     if (this.hat) {
       this.hat.removeFromParent();
@@ -125,18 +175,26 @@ export class Avatar {
       });
       this.hat = null;
     }
-    if (!this.outfit.hat) return;
+    const style = this.style;
+    this.hatKind = style.hat;
+    this.hatColor = style.hatColor;
+    // A hood is up: no hat over it.
+    if (!style.hat || this.hooded) return;
     const anchor = new THREE.Group();
     anchor.applyMatrix4(this.bindHead);
-    anchor.add(hatMesh(this.outfit.hat, this.outfit.hatColor ?? 0x222222, this.bodyHeight));
+    anchor.add(hatMesh(style.hat, style.hatColor ?? 0x222222, this.bodyHeight));
     this.attachments.add(anchor);
     this.hat = anchor;
   }
   private releaseModel() {
     this.turned.clear();
     this.untouched.clear();
-    this.body = null;
     this.hat = null;
+    this.hatKind = undefined;
+    this.hair.length = 0;
+    this.garments.length = 0;
+    this.bodyMesh = null;
+    this.bodySource = null;
     this.animator?.dispose();
     this.animator = null;
     const skeletons = new Set<THREE.Skeleton>();
@@ -171,24 +229,61 @@ export class Avatar {
         this.ownedMaterials.push(material);
         object.material = material;
         object.castShadow = true;
+        if (object instanceof THREE.SkinnedMesh) {
+          // A fixed sphere that holds any pose lets the renderer cull avatars off screen.
+          object.frustumCulled = true;
+          object.boundingSphere = AVATAR_BOUNDS;
+        }
         if (object.name.toLowerCase().includes('superhero')) {
-          material.map = this.assets.skinTextures.get(
-            `${this.appearance.body}:${this.appearance.complexion}`,
-          )!;
           object.geometry.computeBoundingBox();
           this.bodyHeight = object.geometry.boundingBox!.max.y;
-          this.body = material;
-          dressMaterial(material, this.bodyHeight, this.outfit);
+          this.bodyMesh = object as THREE.SkinnedMesh;
+          this.bodySource = object.geometry;
+          this.skin = material;
         } else if (object.name.toLowerCase().includes('eyebrow')) {
           // A neutral surface keeps the selectable color faithful instead of multiplying brown paint.
           material.map = null;
-          material.color.set(HAIR_COLORS[this.appearance.hairColor]);
+          this.eyebrows = material;
         }
       }
     });
     const head = this.joints.get('Head')!.bone;
     this.bindHead.copy(head.matrixWorld).invert();
     head.add(this.attachments);
+    this.paint();
+    this.hooded = false;
+    this.wear();
+    this.dressHair();
+    this.model.rotation.y = Math.PI;
+    this.model.position.y = 0.01;
+    this.root.add(this.model);
+    if (this.assets.animationSource)
+      this.animator = new RigAnimator(this.model, this.assets, this.appearance.body);
+    this.pose(0, 0);
+  }
+  /** Skin and brow colors. */
+  private paint() {
+    if (this.skin && this.plastic) {
+      this.skin.map = null;
+      this.skin.color.set(0xe9e5de);
+      this.skin.roughness = 0.32;
+    } else if (this.skin)
+      this.skin.map = this.assets.skinTextures.get(
+        `${this.appearance.body}:${this.appearance.complexion}`,
+      )!;
+    this.eyebrows?.color.set(HAIR_COLORS[this.appearance.hairColor]);
+  }
+  private dressHair() {
+    for (const anchor of this.hair.splice(0)) {
+      anchor.removeFromParent();
+      anchor.traverse((object) => {
+        if (object instanceof THREE.Mesh) {
+          const material = object.material as THREE.Material;
+          this.ownedMaterials.splice(this.ownedMaterials.indexOf(material), 1);
+          material.dispose();
+        }
+      });
+    }
     const name =
       this.appearance.hair === 'buzz'
         ? this.appearance.body === 'female'
@@ -197,16 +292,10 @@ export class Avatar {
         : { parted: 'Hair_SimpleParted', long: 'Hair_Long', buns: 'Hair_Buns', bald: '' }[
             this.appearance.hair
           ];
-    if (name) this.attachHair(name);
+    // Under a hood only a beard shows.
+    if (name && !this.hooded) this.attachHair(name);
     if (this.appearance.beard) this.attachHair('Hair_Beard');
-    this.wearHat();
     this.applyFirstPerson();
-    this.model.rotation.y = Math.PI;
-    this.model.position.y = 0.01;
-    this.root.add(this.model);
-    if (this.assets.animationSource)
-      this.animator = new RigAnimator(this.model, this.assets, this.appearance.body);
-    this.pose(0, 0);
   }
   private attachHair(name: string) {
     const source = this.assets.hairstyles.get(name);
@@ -222,6 +311,7 @@ export class Avatar {
     anchor.applyMatrix4(this.bindHead);
     anchor.add(hair);
     this.attachments.add(anchor);
+    this.hair.push(anchor);
     hair.traverse((object) => {
       if (!(object instanceof THREE.Mesh)) return;
       const material = (object.material as THREE.MeshStandardMaterial).clone();
@@ -229,15 +319,25 @@ export class Avatar {
       material.color.set(HAIR_COLORS[this.appearance.hairColor]);
       material.roughness = 0.8;
       object.material = material;
-      object.castShadow = true;
+      object.castShadow = this.bodyMesh?.castShadow ?? true;
       this.ownedMaterials.push(material);
     });
   }
+  /** Change looks in place: only a different body needs the rig rebuilt. */
   setAppearance(appearance: Appearance) {
     const next = normalizeAppearance(appearance);
-    if (JSON.stringify(next) === JSON.stringify(this.appearance)) return;
+    const previous = this.appearance;
+    if (JSON.stringify(next) === JSON.stringify(previous)) return;
     this.appearance = next;
-    this.build();
+    if (next.body !== previous.body) return this.build();
+    this.paint();
+    if (next.outfit !== previous.outfit && !this.dress) this.wear();
+    if (
+      next.hair !== previous.hair ||
+      next.hairColor !== previous.hairColor ||
+      next.beard !== previous.beard
+    )
+      this.dressHair();
   }
   private rotate(name: string, x: number, z = 0) {
     const joint = this.joints.get(name);
@@ -287,27 +387,104 @@ export class Avatar {
     this.rotate('spine_02', speed > 8 ? 0.08 : Math.sin(phase * 0.25) * 0.012);
   }
   /**
-   * Turn a joint on top of the animation, about one of the avatar's own axes: side to side
-   * (x, tips it forward or back), up (y, swings it left or right) or front to back (z, raises
-   * it out to the side; positive toward the avatar's right).
+   * Turn a joint on top of this frame's animation (call after `pose`), about one of the
+   * avatar's own axes: side to side (x, tips it forward or back), up (y, swings it left or
+   * right) or front to back (z, raises it out to the side; positive toward the avatar's
+   * right). Scripted people (Dr. Krosto) build their gestures from these.
    */
-  private turn(name: string, angle: number, axis: 'x' | 'y' | 'z' = 'x') {
+  turn(name: string, angle: number, axis: 'x' | 'y' | 'z' = 'x') {
     const bone = this.joints.get(name)?.bone;
     if (!bone || !angle) return;
+    this.root.getWorldQuaternion(this.aimWorld);
+    this.aimAxis
+      .set(+(axis === 'x'), +(axis === 'y'), +(axis === 'z'))
+      .applyQuaternion(this.aimWorld);
+    this.delta.setFromAxisAngle(this.aimAxis, angle);
+    this.rotateWorld(bone, this.delta);
+  }
+  /** Rotate a joint by a world-space rotation, remembering what the animation had set. */
+  private rotateWorld(bone: THREE.Bone, delta: THREE.Quaternion) {
     if (!this.turned.has(bone)) {
       let saved = this.untouched.get(bone);
       if (!saved) this.untouched.set(bone, (saved = new THREE.Quaternion()));
       saved.copy(bone.quaternion);
       this.turned.add(bone);
     }
-    this.root.getWorldQuaternion(this.aimWorld);
-    this.aimAxis
-      .set(+(axis === 'x'), +(axis === 'y'), +(axis === 'z'))
-      .applyQuaternion(this.aimWorld);
     bone.parent!.getWorldQuaternion(this.aimParent);
-    this.delta.setFromAxisAngle(this.aimAxis, angle);
-    this.rotation.copy(this.aimParent).invert().multiply(this.delta).multiply(this.aimParent);
+    this.rotation.copy(this.aimParent).invert().multiply(delta).multiply(this.aimParent);
     bone.quaternion.premultiply(this.rotation);
+  }
+  private readonly ik = [0, 1, 2, 3, 4, 5].map(() => new THREE.Vector3());
+  private readonly basis = new THREE.Matrix4();
+  private readonly handWorld = new THREE.Quaternion();
+  /**
+   * Turn a hand so its fingers point along `fingers` and its palm faces `palm` (world
+   * directions), blended over this frame's pose by `weight`. Call after `reach`.
+   */
+  aimHand(side: 'l' | 'r', fingers: THREE.Vector3, palm: THREE.Vector3, weight = 1) {
+    const hand = this.joints.get(`hand_${side}`)?.bone;
+    if (!hand || weight <= 0) return;
+    // In this rig a hand's fingers run along its +y and its palm faces -z.
+    const y = this.ik[0].copy(fingers).normalize();
+    const z = this.ik[1].copy(palm).negate();
+    z.addScaledVector(y, -z.dot(y)).normalize();
+    const x = this.ik[2].crossVectors(y, z);
+    this.basis.makeBasis(x, y, z);
+    this.ikTurn.setFromRotationMatrix(this.basis);
+    hand.updateWorldMatrix(true, false);
+    hand.getWorldQuaternion(this.handWorld);
+    this.ikTurn.multiply(this.handWorld.invert());
+    this.ikTurn.slerp(this.identity, 1 - weight);
+    this.rotateWorld(hand, this.ikTurn);
+  }
+  private readonly ikTurn = new THREE.Quaternion();
+  private readonly identity = new THREE.Quaternion();
+  /**
+   * Bring a hand to a point in the world (two-joint IK over this frame's pose), with the
+   * elbow bending toward `pole` (a world direction). `weight` blends from the animation (0)
+   * to the reach (1). Call after `pose`; the hand keeps the animation's own turn.
+   */
+  reach(side: 'l' | 'r', target: THREE.Vector3, pole: THREE.Vector3, weight = 1) {
+    const upper = this.joints.get(`upperarm_${side}`)?.bone;
+    const lower = this.joints.get(`lowerarm_${side}`)?.bone;
+    const hand = this.joints.get(`hand_${side}`)?.bone;
+    if (!upper || !lower || !hand || weight <= 0) return;
+    const [a, b, c, direction, elbow, bend] = this.ik;
+    hand.updateWorldMatrix(true, false);
+    upper.getWorldPosition(a);
+    lower.getWorldPosition(b);
+    hand.getWorldPosition(c);
+    const upperLength = a.distanceTo(b),
+      lowerLength = b.distanceTo(c);
+    direction.subVectors(target, a);
+    const distance = THREE.MathUtils.clamp(
+      direction.length(),
+      Math.abs(upperLength - lowerLength) + 1e-3,
+      upperLength + lowerLength - 1e-3,
+    );
+    direction.normalize();
+    // The elbow: in the plane of shoulder, target and pole, at the law-of-cosines angle.
+    bend.copy(pole).addScaledVector(direction, -pole.dot(direction));
+    if (bend.lengthSq() < 1e-8) bend.set(0, -1, 0);
+    bend.normalize();
+    const cos =
+      (upperLength * upperLength + distance * distance - lowerLength * lowerLength) /
+      (2 * upperLength * distance);
+    const angle = Math.acos(THREE.MathUtils.clamp(cos, -1, 1));
+    elbow
+      .copy(a)
+      .addScaledVector(direction, Math.cos(angle) * upperLength)
+      .addScaledVector(bend, Math.sin(angle) * upperLength);
+    // Swing the upper arm onto the elbow, then the forearm onto the target.
+    this.ikTurn.setFromUnitVectors(b.sub(a).normalize(), elbow.sub(a).normalize());
+    this.ikTurn.slerp(this.identity, 1 - weight);
+    this.rotateWorld(upper, this.ikTurn);
+    hand.updateWorldMatrix(true, false);
+    lower.getWorldPosition(b);
+    hand.getWorldPosition(c);
+    this.ikTurn.setFromUnitVectors(c.sub(b).normalize(), elbow.copy(target).sub(b).normalize());
+    this.ikTurn.slerp(this.identity, 1 - weight);
+    this.rotateWorld(lower, this.ikTurn);
   }
   /** Sit still in a vehicle seat. */
   seat(pose: SeatPose, dt: number) {
@@ -358,6 +535,47 @@ export class Avatar {
       this.turn(`thigh_${side}`, sign * 0.3, 'y');
       this.turn(`calf_${side}`, 0.25);
     }
+  }
+  /** A point given in a joint's own frame, in world space, as posed this frame. */
+  jointPoint(name: string, local: THREE.Vector3, target: THREE.Vector3) {
+    const bone = this.joints.get(name)?.bone;
+    if (!bone) return null;
+    bone.updateWorldMatrix(true, false);
+    return target.copy(local).applyMatrix4(bone.matrixWorld);
+  }
+  /** The world rotation of a joint, as posed this frame. */
+  jointRotation(name: string, target: THREE.Quaternion) {
+    const bone = this.joints.get(name)?.bone;
+    if (!bone) return null;
+    bone.updateWorldMatrix(true, false);
+    return bone.getWorldQuaternion(target);
+  }
+  /** Something modelled round the head in the bind pose (glasses), kept on the head. */
+  wearOnHead(object: THREE.Object3D) {
+    const anchor = new THREE.Group();
+    anchor.applyMatrix4(this.bindHead);
+    anchor.add(object);
+    this.attachments.add(anchor);
+    return anchor;
+  }
+  /** The eyes' box in the bind pose, for fitting glasses. */
+  eyeBox() {
+    let box: THREE.Box3 | null = null;
+    this.model.traverse((object) => {
+      if (object instanceof THREE.Mesh && /^Eyes/.test(object.name)) {
+        object.geometry.computeBoundingBox();
+        box = object.geometry.boundingBox!.clone();
+      }
+    });
+    return box as THREE.Box3 | null;
+  }
+  private plastic = false;
+  /** A shop mannequin: smooth pale plastic for skin, and no face or hair. */
+  mannequin() {
+    this.plastic = true;
+    this.setAppearance({ ...this.appearance, hair: 'bald', beard: false });
+    this.paint();
+    this.applyFirstPerson();
   }
   /** A joint's position in the avatar's own frame, as posed this frame. */
   jointPosition(name: string, target: THREE.Vector3) {

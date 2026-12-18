@@ -2,10 +2,7 @@ import type { Progression } from '../game/Progression.js';
 import type { Monsters } from '../entities/Monsters.js';
 import type { Position2D } from '../core/types.js';
 import type { Combat } from '../game/Combat.js';
-import { RACE } from '../core/config.js';
-import { distance2D } from '../core/math.js';
 import type { Vehicle } from '../entities/Vehicle.js';
-import type { Race } from '../game/Race.js';
 import type { Character } from '../entities/Character.js';
 import type { Offer } from '../game/Dialogue.js';
 import type { Prompt } from '../game/Heists.js';
@@ -20,7 +17,6 @@ export function element<T extends HTMLElement = HTMLElement>(id: string): T {
 interface Handlers {
   play: () => void;
   resume: () => void;
-  reset: () => void;
   exit: () => void;
   /** A pause-menu page opened (the settings page needs the settings form moved into it). */
   page: (page: string) => void;
@@ -57,7 +53,6 @@ export class HUD {
         element<HTMLButtonElement>(id).blur();
       });
     click('play-button', handlers.play);
-    click('reset-button', handlers.reset);
     click('exit-confirm', handlers.exit);
     for (const tab of document.querySelectorAll<HTMLButtonElement>('.pause-tab'))
       tab.addEventListener('click', () => {
@@ -263,7 +258,6 @@ export class HUD {
     district: string,
     /** Getting into a nearby car: which key, and what it does. */
     nearby: { key: string; text: string } | null,
-    race: Race,
   ) {
     element('drive-info').classList.toggle('hidden', !vehicle);
     if (vehicle) {
@@ -282,16 +276,5 @@ export class HUD {
     const interaction = element('interaction');
     interaction.classList.toggle('hidden', !!vehicle || !nearby || character.vitals.dead);
     if (nearby && !vehicle && !character.vitals.dead) this.hint(nearby.key, nearby.text);
-    element('race-checkpoint-row').classList.toggle('hidden', !race.active);
-    element('race-time-row').classList.toggle('hidden', !race.active);
-    element('checkpoint-label').classList.toggle('hidden', !race.active);
-    if (race.active) {
-      element('mission-checkpoint').textContent =
-        `${race.checkpoint + 1} / ${RACE.checkpoints.length}`;
-      element('mission-time').textContent = clock(race.remaining);
-      element('race-time-row').classList.toggle('urgent', race.remaining < 25);
-      element('checkpoint-distance').textContent =
-        `${Math.round(distance2D(vehicle?.position ?? character.position, race.target))} m`;
-    }
   }
 }

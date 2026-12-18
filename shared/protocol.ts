@@ -3,7 +3,7 @@
  * free of imports, so Node and Vite load it unchanged. Everything that arrives from the
  * network is validated with the parsers at the bottom before use.
  */
-export const PROTOCOL_VERSION = 5;
+export const PROTOCOL_VERSION = 6;
 
 /** Money rules both sides keep. */
 export const ECONOMY = Object.freeze({
@@ -14,10 +14,11 @@ export const ECONOMY = Object.freeze({
 });
 /**
  * Gun shop prices by weapon slot (0: not for sale), and the most rounds, loaded and
- * spare, a player can carry for each. Slot 9 is the bare fists.
+ * spare, a player can carry for each. Slot 9 is the bare fists. A gun is sold empty: its
+ * ammunition is priced by the magazine in src/game/Weapons.ts.
  */
 export const WEAPON_PRICES: readonly number[] = Object.freeze([
-  100, 350, 2200, 1500, 1200, 3500, 6000, 0, 0, 0,
+  100, 400, 2200, 1500, 1200, 3500, 6000, 0, 0, 0,
 ]);
 export const MAX_ROUNDS: readonly number[] = Object.freeze([0, 132, 390, 70, 440, 45, 9, 0, 0, 0]);
 
@@ -46,15 +47,28 @@ export const LIMITS = Object.freeze({
   /** Police in one snapshot: cruisers and officers. */
   copCars: 6,
   copOfficers: 12,
-  /** Cars a player can keep in their garage at home. */
-  garage: 3,
   /** Hits on creatures a player can land in a second. */
   creatureHits: 25,
 });
 
-/** The times of day, in the order a night's sleep moves through them. */
-export const TIMES_OF_DAY = ['sunset', 'night', 'day'] as const;
-export type TimeOfDay = (typeof TIMES_OF_DAY)[number];
+/** Where every player starts, online and solo: by the car on Ocean Drive. */
+export const SPAWN = Object.freeze({ x: -555, z: 215, angle: 0 });
+
+/**
+ * The world clock. A day of 24 game hours passes in 48 real minutes (a game minute every
+ * two real seconds). The sun is up 65% of it, from `sunrise` to `sunset` (dawn and dusk
+ * included), and it is night for the other 35%.
+ */
+export const DAY = Object.freeze({
+  seconds: 48 * 60,
+  sunrise: 5.2,
+  sunset: 20.8,
+});
+/** The game hour (0 up to 24) on a clock that read `start` hours when `seconds` was 0. */
+export function hourAt(start: number, seconds: number) {
+  const hour = (start + (seconds / DAY.seconds) * 24) % 24;
+  return hour < 0 ? hour + 24 : hour;
+}
 
 /** Passenger seats besides the driver's. */
 export const passengerSeats = (kind: string) => (kind === 'motorcycle' ? 1 : 3);
@@ -65,7 +79,11 @@ export interface Appearance {
   hair: string;
   hairColor: string;
   beard: boolean;
+  /** An outfit id from shared/outfits.ts. */
+  outfit: string;
 }
+/** What a profile saved before outfits existed wears (shared/outfits.ts DEFAULT_OUTFIT). */
+export const LEGACY_OUTFIT = 'tunic';
 
 /** What a player's client reports about itself, about 12 times a second. */
 export interface PlayerState {
@@ -134,19 +152,7 @@ export interface CarInfo extends CarPose {
    * every player's city): other players remove their own copy so it is not seen twice.
    */
   source?: number;
-  /** A garage car: the player it belongs to. Only they and their crew can drive it. */
-  keeper?: string;
-  /** Its bay in the keeper's garage. */
-  bay?: number;
 }
-
-/** A car kept in a garage, saved with the account. */
-export interface GarageCar {
-  kind: string;
-  color: number;
-}
-/** A garage's bays, each holding a car or empty. */
-export type Garage = (GarageCar | null)[];
 
 /** Things that happen to the shared street crowd. */
 export type PedEvent =
@@ -154,34 +160,29 @@ export type PedEvent =
   | { kind: 'scare'; x: number; z: number; radius: number; time: number }
   | { kind: 'talk'; i: number; time: number };
 
-/** Saved progress. The server stores it only when the player saves at home. */
+/** Saved progress: the game saves it to the account by itself as it changes. */
 export interface Progress {
   cash: number;
   xp: number;
   missions: string[];
   bestTime: number | null;
   distance: number;
-  /** The car parked in the player's driveway. */
+  /** Unused since homes were taken out; kept so older saves still read. */
   car: { kind: string; color: number };
   stats: { coop: number; races: number; kills: number };
   /** Weapons bought at the gun shops (slots), and the rounds carried for each slot. */
   weapons: number[];
   ammo: number[];
+  /** Outfits bought at the clothes shop (ids); the starter outfits are everyone's. */
+  outfits: string[];
 }
 
 export interface PlayerInfo {
   id: string;
   name: string;
   appearance: Appearance;
-  home: number;
   passive: boolean;
   voice: boolean;
-}
-
-export interface HomeInfo {
-  plot: number;
-  owner: string | null;
-  name: string | null;
 }
 
 export interface ChatLine {
@@ -293,18 +294,16 @@ export type ServerMessage =
       progress: Progress;
       savedAt: number | null;
       players: PlayerInfo[];
-      homes: HomeInfo[];
       chat: ChatLine[];
       missions: CrewMission[];
       ice: { urls: string | string[]; username?: string; credential?: string }[];
-      /** Seconds since this world began: pedestrians and trucks run on it. */
+      /** Seconds since this world began: pedestrians, trucks and the time of day run on it. */
       clock: number;
+      /** The game hour when `clock` was 0 (see `hourAt`). */
+      day: number;
       cars: CarInfo[];
       /** Pedestrians who are hurt or down right now. */
       peds: { i: number; health: number }[];
-      garage: Garage;
-      /** The world's time of day: everyone's, so it moves on only when everyone sleeps. */
-      time: TimeOfDay;
     }
   | { type: 'join'; player: PlayerInfo }
   | { type: 'leave'; id: string }
@@ -313,7 +312,6 @@ export type ServerMessage =
   | { type: 'shot'; id: string; from: number[]; to: number[] }
   | { type: 'hit'; id: string; damage: number }
   | { type: 'emote'; id: string; emote: string }
-  | { type: 'homes'; homes: HomeInfo[] }
   | { type: 'chat'; line: ChatLine }
   | { type: 'voice-peers'; peers: string[] }
   | { type: 'rtc'; from: string; data: RtcSignal }
@@ -325,8 +323,6 @@ export type ServerMessage =
   /** A crew reward kept back until this player loses the police (0 when it is settled). */
   | { type: 'held'; cash: number; reason: string }
   | { type: 'saved'; at: number }
-  | { type: 'save-denied'; reason: string }
-  | { type: 'evict'; x: number; z: number }
   | { type: 'notice'; text: string }
   /** The world clock again, every few seconds, so a late welcome cannot leave it behind. */
   | { type: 'clock'; clock: number }
@@ -342,11 +338,6 @@ export type ServerMessage =
   | { type: 'creature-down'; i: number; by: string }
   /** A creature struck this player. */
   | { type: 'bitten'; i: number; damage: number }
-  | { type: 'garage'; garage: Garage }
-  /** The time of day changed; `slept` when it was everyone sleeping that moved it on. */
-  | { type: 'time'; time: TimeOfDay; slept: boolean }
-  /** Who is in bed now (player ids); the time moves on when that is everyone. */
-  | { type: 'sleepers'; asleep: string[] }
   | { type: 'error'; reason: string };
 
 export type RtcSignal =
@@ -361,7 +352,8 @@ export type ClientMessage =
   | { type: 'chat'; text: string; channel: 'all' | 'crew' | 'whisper'; to?: string }
   | { type: 'voice'; enabled: boolean }
   | { type: 'rtc'; to: string; data: RtcSignal }
-  | { type: 'save'; progress: Progress; appearance: Appearance }
+  /** Autosave: the progress so far, and the outfit worn (the rest of the look is fixed). */
+  | { type: 'save'; progress: Progress; outfit: string }
   | { type: 'invite'; to: string }
   | { type: 'crew-accept'; from: string }
   | { type: 'crew-leave' }
@@ -375,13 +367,6 @@ export type ClientMessage =
   | { type: 'ped'; event: PedEvent }
   /** This player hurt creature `i`. */
   | { type: 'creature-hit'; i: number; damage: number }
-  /** Keep the car parked in this player's garage. */
-  | { type: 'garage-store'; id: string }
-  /** Bring a garage car back to its bay, or let it go for good. */
-  | { type: 'garage-recall'; slot: number }
-  | { type: 'garage-scrap'; slot: number }
-  /** Into bed (at home or the safehouse), or up again. */
-  | { type: 'sleep'; on: boolean }
   | { type: 'pay'; to: string; amount: number }
   | { type: 'passive'; on: boolean }
   | { type: 'event'; text: string };
@@ -394,15 +379,10 @@ export const finite = (v: unknown): v is number => typeof v === 'number' && Numb
 const str = (v: unknown, max: number): v is string => typeof v === 'string' && v.length <= max;
 const vec3 = (v: unknown) => Array.isArray(v) && v.length === 3 && v.every(finite);
 const within = (v: number, limit: number) => Math.max(-limit, Math.min(limit, v));
-/**
- * Car ids: the claiming player's id and a counter, `m.` and a counter for missions, or the
- * keeper's id, `g` and the bay for garage cars (only the server makes those).
- */
-export const CAR_ID = /^[\w-]{1,24}\.g?\d{1,6}$/;
+/** Car ids: the claiming player's id and a counter, or `m.` and a counter for missions. */
+export const CAR_ID = /^[\w-]{1,24}\.\d{1,6}$/;
 const carId = (v: unknown): v is string => typeof v === 'string' && CAR_ID.test(v);
 const KIND = /^[a-z0-9]{1,24}$/;
-const slot = (v: unknown): v is number =>
-  finite(v) && Number.isInteger(v) && v >= 0 && v < LIMITS.garage;
 
 /** Printable text only: control characters and angle brackets are removed. */
 export function cleanText(text: unknown, max: number = LIMITS.chat): string {
@@ -418,19 +398,21 @@ const APPEARANCE_VALUES = {
   body: ['male', 'female'],
   complexion: ['light', 'dark'],
   hair: ['parted', 'buzz', 'long', 'buns', 'bald'],
-  hairColor: ['brown', 'black', 'blonde', 'auburn'],
+  hairColor: ['brown', 'black', 'blonde', 'auburn', 'silver'],
 };
 export function parseAppearance(v: unknown): Appearance | null {
   if (!isObj(v)) return null;
   for (const [key, allowed] of Object.entries(APPEARANCE_VALUES))
     if (!allowed.includes(v[key] as string)) return null;
   if (typeof v.beard !== 'boolean') return null;
+  if (v.outfit !== undefined && !(str(v.outfit, 24) && /^[a-z0-9-]+$/.test(v.outfit))) return null;
   return {
     body: v.body as string,
     complexion: v.complexion as string,
     hair: v.hair as string,
     hairColor: v.hairColor as string,
     beard: v.beard,
+    outfit: (v.outfit as string | undefined) ?? LEGACY_OUTFIT,
   };
 }
 
@@ -526,8 +508,6 @@ export function parseCar(v: unknown): CarInfo | null {
     ...(finite(v.source) && Number.isInteger(v.source) && v.source >= 0 && v.source < 200
       ? { source: v.source }
       : {}),
-    ...(str(v.keeper, 64) ? { keeper: v.keeper } : {}),
-    ...(slot(v.bay) ? { bay: v.bay } : {}),
   };
 }
 
@@ -577,6 +557,11 @@ export function parseProgress(v: unknown): Progress | null {
     },
     stats: { coop: count(stats.coop), races: count(stats.races), kills: count(stats.kills) },
     ...parseLoadout(v.weapons, v.ammo),
+    outfits: Array.isArray(v.outfits)
+      ? [...new Set(v.outfits)]
+          .filter((id): id is string => str(id, 24) && /^[a-z0-9-]+$/.test(id))
+          .slice(0, 40)
+      : [],
   };
 }
 
@@ -648,8 +633,9 @@ export function parseClientMessage(raw: unknown): ClientMessage | null {
     }
     case 'save': {
       const progress = parseProgress(m.progress);
-      const appearance = parseAppearance(m.appearance);
-      return progress && appearance ? { type: 'save', progress, appearance } : null;
+      return progress && str(m.outfit, 24) && /^[a-z0-9-]+$/.test(m.outfit)
+        ? { type: 'save', progress, outfit: m.outfit }
+        : null;
     }
     case 'invite':
       return str(m.to, 64) ? { type: 'invite', to: m.to } : null;
@@ -685,19 +671,12 @@ export function parseClientMessage(raw: unknown): ClientMessage | null {
       return finite(m.i) && Number.isInteger(m.i) && m.i >= 0 && m.i < 64 && finite(m.damage)
         ? { type: 'creature-hit', i: m.i, damage: Math.max(0, Math.min(500, m.damage)) }
         : null;
-    case 'garage-store':
-      return carId(m.id) ? { type: 'garage-store', id: m.id } : null;
-    case 'garage-recall':
-    case 'garage-scrap':
-      return slot(m.slot) ? { type: m.type, slot: m.slot } : null;
     case 'pay':
       return str(m.to, 64) && finite(m.amount) && m.amount >= 1
         ? { type: 'pay', to: m.to, amount: Math.min(LIMITS.maxPayment, Math.floor(m.amount)) }
         : null;
     case 'passive':
       return typeof m.on === 'boolean' ? { type: 'passive', on: m.on } : null;
-    case 'sleep':
-      return typeof m.on === 'boolean' ? { type: 'sleep', on: m.on } : null;
     case 'event': {
       const text = cleanText(m.text, 140);
       return text ? { type: 'event', text } : null;

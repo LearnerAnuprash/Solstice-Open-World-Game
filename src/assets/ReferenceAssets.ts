@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import type { Appearance } from '../core/Appearance.js';
 import { VEHICLE_KINDS, VEHICLE_TYPES, type VehicleKind } from '../entities/VehicleTypes.js';
+import { Clothes } from '../entities/Clothes.js';
 
 export const VILLAGE_MODELS = [
   'Wall_Plaster_Straight',
@@ -21,6 +22,28 @@ export const VILLAGE_MODELS = [
   'Prop_Wagon',
   'Prop_WoodenFence_Single',
 ];
+/** Dr. Krosto's laboratory: furniture and kit from the Sci-Fi Essentials Kit. */
+export const LAB_MODELS = [
+  'Prop_Desk_L',
+  'Prop_Desk_Medium',
+  'Prop_Desk_Small',
+  'Prop_Shelves_WideTall',
+  'Prop_Shelves_ThinTall',
+  'Prop_Shelves_WideShort',
+  'Prop_Locker',
+  'Prop_Chair',
+  'Prop_Barrel1',
+  'Prop_Barrel2_Closed',
+  'Prop_Crate',
+  'Prop_Crate_Tarp',
+  'Prop_Chest',
+  'Prop_HealthPack',
+  'Prop_HealthPack_Tube',
+  'Prop_Syringe',
+  'Prop_Mug',
+  'Prop_KeyCard',
+  'Prop_SatelliteDish',
+] as const;
 export const GUN_MODELS = [
   'Pistol_1',
   'AssaultRifle_1',
@@ -96,6 +119,8 @@ export class ReferenceAssets {
   readonly village = new Map<string, THREE.Group>();
   readonly monsters = new Map<string, THREE.Group>();
   readonly weapons = new Map<string, THREE.Group>();
+  readonly lab = new Map<string, THREE.Group>();
+  readonly clothes = new Clothes();
   animations: THREE.AnimationClip[] = [];
   animationSource: THREE.Group | null = null;
   readonly retargeted = new Map<string, THREE.AnimationClip[]>();
@@ -120,7 +145,7 @@ export class ReferenceAssets {
   }
   private async loadAll(onProgress: (message: string, fraction?: number) => void) {
     let completed = 0;
-    const total = 36 + VEHICLE_KINDS.length;
+    const total = 39 + LAB_MODELS.length + VEHICLE_KINDS.length;
     const progress = () =>
       onProgress(
         `Loading people, cars and the world · ${++completed} / ${total}`,
@@ -165,17 +190,24 @@ export class ReferenceAssets {
           if (object instanceof THREE.SkinnedMesh) object.frustumCulled = false;
         }
       });
-      if (folder === 'village')
+      if (folder === 'village' || folder === 'scifi')
         result.scene.traverse((object) => {
           if (!(object instanceof THREE.Mesh)) return;
           const material = object.material as THREE.MeshStandardMaterial;
-          for (const key of ['map', 'normalMap'] as const) {
+          for (const key of [
+            'map',
+            'normalMap',
+            'roughnessMap',
+            'metalnessMap',
+            'aoMap',
+          ] as const) {
             const texture = material[key];
             if (!texture) continue;
             const index = result.parser.associations.get(texture)?.textures;
             const definition = index === undefined ? undefined : result.parser.json.textures[index];
-            const uri = definition ? result.parser.json.images[definition.source].uri : undefined;
-            if (!uri) continue;
+            const image = definition ? result.parser.json.images[definition.source].uri : undefined;
+            if (!image) continue;
+            const uri = `${folder}/${image}`;
             const cached = villageTextures.get(uri);
             if (cached) {
               material[key] = cached;
@@ -187,6 +219,7 @@ export class ReferenceAssets {
             material.color.getHex(),
             material.map?.uuid,
             material.normalMap?.uuid,
+            material.roughnessMap?.uuid,
             material.side,
             material.roughness,
           ].join(':');
@@ -210,6 +243,8 @@ export class ReferenceAssets {
       ...VILLAGE_MODELS.map((name) => extension('village', name, this.village, 'gltf')),
       ...['Imp', 'Puglin'].map((name) => extension('monsters', name, this.monsters)),
       ...GUN_MODELS.map((name) => extension('weapons', name, this.weapons)),
+      ...LAB_MODELS.map((name) => extension('scifi', name, this.lab, 'gltf')),
+      this.clothes.load(loader, base, progress),
       model('Superhero_Male_FullBody.gltf').then((scene) => {
         this.characters.set('male', scene);
       }),
