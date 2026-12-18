@@ -1,6 +1,7 @@
 // End-to-end checks of the server: run with `npm run test:server`.
 import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { createHmac } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer as createTcpServer, type AddressInfo } from 'node:net';
@@ -9,7 +10,7 @@ import { join } from 'node:path';
 import { startServer } from '../index.ts';
 import { CREATURE_DENS, CREATURE_FIELDS, TRAFFIC_FIELDS } from '../../shared/npcs.ts';
 import { DAY, SPAWN, hourAt, type ServerMessage } from '../../shared/protocol.ts';
-import { CodeThrottle } from '../auth.ts';
+import { CodeThrottle, hashPassword } from '../auth.ts';
 import { allowedProvider, emailKey, maskEmail } from '../../shared/email.ts';
 import { SmtpMailer, codeEmail, type MailMessage, type Mailer } from '../mail.ts';
 
@@ -1162,6 +1163,94 @@ describe('the admin side', () => {
     for (let i = 0; i < 12 && status !== 429; i++)
       status = (await post('/api/admin/login', { password: `guess-${i}` })).status;
     assert.equal(status, 429);
+  });
+});
+
+describe('replacing a lost admin password', () => {
+  let live: ReturnType<typeof startServer>;
+  let dir = '';
+  let saved = { base: '', origin: '' };
+  /** admin-password.ts as `npm run deploy:admin` runs it, beside a running server. */
+  function reset(hash?: string) {
+    return new Promise<{ code: number; out: string; err: string }>((done) =>
+      execFile(
+        process.execPath,
+        [join(import.meta.dirname, '..', 'admin-password.ts')],
+        {
+          env: {
+            PATH: process.env.PATH,
+            DATABASE: join(dir, 'solstice.db'),
+            ...(hash === undefined ? {} : { ADMIN_HASH: hash }),
+          },
+        },
+        (error, out, err) => done({ code: error ? Number(error.code ?? 1) : 0, out, err }),
+      ),
+    );
+  }
+  const signIn = (password: string) => post('/api/admin/login', { password });
+  let current = '';
+
+  before(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'solstice-admin-'));
+    live = startServer({
+      port: 0,
+      host: '127.0.0.1',
+      database: join(dir, 'solstice.db'),
+      googleClientId: null,
+      origins: [],
+      secureCookies: false,
+      trustProxy: false,
+      ice: [],
+      staticDir: null,
+      registrations: 100,
+      mailer: mail,
+      emailDomains: ['example.com'],
+      adminPassword: ADMIN_PASSWORD,
+    });
+    await new Promise<void>((done) => live.server.once('listening', () => done()));
+    saved = { base, origin };
+    base = origin = `http://127.0.0.1:${(live.server.address() as AddressInfo).port}`;
+  });
+  after(async () => {
+    ({ base, origin } = saved);
+    await live.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  test('a hash made elsewhere replaces it, and every admin is signed out', async () => {
+    const before = await signIn(ADMIN_PASSWORD);
+    assert.equal(before.status, 200);
+    const chosen = 'made-on-my-own-machine';
+    const result = await reset(await hashPassword(chosen));
+    assert.equal(result.code, 0, result.err);
+    // Its output, which Systems Manager keeps, has no password: only that it changed.
+    assert.doesNotMatch(result.out, new RegExp(chosen));
+    assert.match(result.out, /admin password is set/);
+    const me = await fetch(`${base}/api/admin/me`, { headers: { Cookie: before.cookie } });
+    assert.equal(me.status, 401);
+    assert.equal((await signIn(ADMIN_PASSWORD)).status, 401);
+    const after = await signIn(chosen);
+    assert.equal(after.status, 200);
+    // Still a first password: the dashboard asks for one of your own.
+    const seeded = await fetch(`${base}/api/admin/me`, { headers: { Cookie: after.cookie } });
+    assert.equal(((await seeded.json()) as { seeded: boolean }).seeded, true);
+  });
+
+  test('without a hash it makes one and prints it, for a local server', async () => {
+    const result = await reset();
+    assert.equal(result.code, 0, result.err);
+    const password = /New admin password: (\S+)/.exec(result.out)?.[1] ?? '';
+    assert.match(password, /^[\w]{5}(-[\w]{5}){3}$/);
+    assert.equal((await signIn(password)).status, 200);
+    current = password;
+  });
+
+  test('anything but a password hash is refused, and the password stays', async () => {
+    const result = await reset('correct-horse-battery');
+    assert.equal(result.code, 1);
+    assert.match(result.err, /not a password hash/);
+    assert.equal((await reset("scrypt$1$1$1$a$b'; rm -rf /")).code, 1);
+    assert.equal((await signIn(current)).status, 200);
   });
 });
 
