@@ -86,6 +86,18 @@ export const api = {
       return null;
     }
   },
+  /**
+   * Counts this browser as a visitor the first time it opens the game, and returns how many
+   * have; null when no game server answers.
+   */
+  async visit(): Promise<number | null> {
+    try {
+      const { visitors } = await request<{ visitors: number }>('/api/visit', {}, 5000);
+      return Number.isSafeInteger(visitors) && visitors >= 0 ? visitors : null;
+    } catch {
+      return null;
+    }
+  },
   async me(): Promise<Account | null> {
     try {
       return await request<Account>('/api/me');

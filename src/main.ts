@@ -6,6 +6,7 @@ import { element } from './ui/HUD.js';
 import { api } from './net/Api.js';
 import { signIn } from './ui/Login.js';
 import { Menu } from './ui/Menu.js';
+import { showVisitors } from './ui/Visitors.js';
 
 declare global {
   interface Window {
@@ -36,6 +37,8 @@ async function bootstrap() {
     // With a game server behind this page, sign in first; without one, play solo.
     // Someone who left a solo game returns to the menu without signing in.
     const config = await api.config();
+    // Only a game server counts visitors (anything else would answer 404).
+    if (config) void showVisitors();
     const session = config ? await signIn(config, solo) : null;
     const menu = new Menu({
       username: session?.account.username ?? null,
