@@ -2688,8 +2688,11 @@ body > .settings {
   outline: 2px solid var(--ink);
   outline-offset: -6px;
 }
-.gate-online {
+.gate-status {
+  position: relative;
   justify-self: end;
+}
+.gate-online {
   display: flex;
   align-items: center;
   gap: 9px;
@@ -2706,6 +2709,50 @@ body > .settings {
   background: #2f6b12;
   box-shadow: 0 0 0 0 #2f6b1266;
   animation: gate-live 2s ease-out infinite;
+}
+/* How many people have opened the game (src/ui/Visitors.ts). It arrives after the page
+   draws, so it hangs below the header instead of moving everything when it does. */
+.gate-visitors {
+  position: absolute;
+  top: calc(100% + 12px);
+  right: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
+  padding: 6px 13px 6px 10px;
+  border: 1px solid #ffffff80;
+  border-radius: 999px;
+  background: #ffffff40;
+  box-shadow: 0 4px 14px #2f4a1814;
+  backdrop-filter: blur(8px);
+  color: #2a3b0e;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 1.6px;
+  white-space: nowrap;
+  animation: visitors-in 0.6s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+.gate-visitors svg {
+  width: 17px;
+  height: 17px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.gate-visitors b {
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+  font-variant-numeric: tabular-nums;
+}
+@keyframes visitors-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
 }
 
 .gate-panel {
@@ -3276,6 +3323,22 @@ body > .settings {
   }
   .gate-tabs {
     justify-self: end;
+  }
+  /* The count takes the empty corner of the menu, and a line of its own under the tabs. */
+  .gate-top > span:empty {
+    display: none;
+  }
+  .gate-tabs + .gate-status {
+    grid-column: 1 / -1;
+  }
+  .gate-tabs + .gate-status .gate-visitors {
+    margin-top: 12px;
+  }
+  .gate-status {
+    align-self: center;
+  }
+  .gate-visitors {
+    position: static;
   }
   .gate-tabs button {
     padding: 20px 18px 12px;

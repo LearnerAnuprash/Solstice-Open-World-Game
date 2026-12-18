@@ -36,6 +36,11 @@
           d="M10 5.8A10 10 0 0 1 12 5.5c6 0 9.5 6.5 9.5 6.5a17 17 0 0 1-2.6 3.4M6.6 7.1C4 8.9 2.5 12 2.5 12S6 18.5 12 18.5c1.8 0 3.3-.6 4.6-1.4M9.9 9.9a3 3 0 0 0 4.2 4.2M3.5 3.5l17 17"
         />
       </symbol>
+      <symbol id="i-visitors" viewBox="0 0 24 24">
+        <circle cx="9" cy="8" r="3.4" />
+        <path d="M2.8 19.5c1-3.2 3.3-5 6.2-5s5.2 1.8 6.2 5" />
+        <path d="M15.6 4.9a3.4 3.4 0 0 1 0 6.2M17.8 14.9c1.7.8 2.8 2.3 3.4 4.6" />
+      </symbol>
       <symbol id="i-arrow-left" viewBox="0 0 24 24"><path d="M19 12H5m6-6-6 6 6 6" /></symbol>
       <symbol id="i-arrow-right" viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6" /></symbol>
       <symbol id="i-star" viewBox="0 0 24 24">
@@ -86,8 +91,17 @@
             <button id="tab-login" type="button" aria-current="page">SIGN IN</button
             ><button id="tab-register" type="button">JOIN</button>
           </nav>
-          <div class="gate-online">
-            <span class="gate-dot"></span><span id="auth-online">BAY CITY</span>
+          <div class="gate-status">
+            <div class="gate-online">
+              <span class="gate-dot"></span><span id="auth-online">BAY CITY</span>
+            </div>
+            <p
+              id="auth-visitors"
+              class="gate-visitors hidden"
+              title="Everyone who has opened Solstice, counted once"
+            >
+              <svg aria-hidden="true"><use href="#i-visitors" /></svg><b>0</b> <span>VISITORS</span>
+            </p>
           </div>
         </header>
         <section class="gate-panel" aria-live="polite">
@@ -299,8 +313,17 @@
             <span class="gate-word">SOLSTICE<small>OPEN WORLD</small></span>
           </div>
           <span></span>
-          <div class="gate-online">
-            <span class="gate-dot"></span><span id="menu-who">SOLO</span>
+          <div class="gate-status">
+            <div class="gate-online">
+              <span class="gate-dot"></span><span id="menu-who">SOLO</span>
+            </div>
+            <p
+              id="menu-visitors"
+              class="gate-visitors hidden"
+              title="Everyone who has opened Solstice, counted once"
+            >
+              <svg aria-hidden="true"><use href="#i-visitors" /></svg><b>0</b> <span>VISITORS</span>
+            </p>
           </div>
         </header>
         <section class="gate-panel menu-panel" id="menu-home" aria-live="polite">
@@ -414,6 +437,7 @@
 
           <h3>COOKIES</h3>
           <p>One cookie keeps you signed in</p>
+          <p>One notes that this browser was counted as a visitor, and nothing more</p>
           <p>Nothing else</p>
 
           <h3>ON THIS DEVICE</h3>
@@ -423,6 +447,7 @@
           <h3>HOW LONG WE KEEP IT</h3>
           <p>Sign-in codes expire within minutes</p>
           <p>Sessions end when you sign out, or after 30 days</p>
+          <p>The visitor cookie ends 400 days after your last visit</p>
           <p>Your account stays until you ask us to delete it</p>
 
           <h3>YOUR CHOICES</h3>

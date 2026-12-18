@@ -142,6 +142,11 @@ export class Store {
         expires_at INTEGER NOT NULL,
         created_at INTEGER NOT NULL
       );
+      -- Browsers that opened the game for the first time, per UTC day (see visitors.ts).
+      CREATE TABLE IF NOT EXISTS visitor_days (
+        day TEXT PRIMARY KEY,
+        visitors INTEGER NOT NULL
+      );
     `);
   }
   /**
@@ -303,6 +308,22 @@ export class Store {
   }
   deleteSession(tokenHash: string) {
     this.db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
+  }
+  /** A browser opened the game for the first time. */
+  countVisitor(now = Date.now()) {
+    this.db
+      .prepare(
+        `INSERT INTO visitor_days (day, visitors) VALUES (?, 1)
+          ON CONFLICT(day) DO UPDATE SET visitors = visitors + 1`,
+      )
+      .run(new Date(now).toISOString().slice(0, 10));
+  }
+  /** Every browser that has opened the game, each once. */
+  visitors() {
+    const row = this.db.prepare('SELECT SUM(visitors) AS n FROM visitor_days').get() as {
+      n: number | null;
+    };
+    return row.n ?? 0;
   }
   purgeSessions() {
     this.db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(Date.now());

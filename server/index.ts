@@ -29,6 +29,7 @@ import { parseAppearance } from '../shared/protocol.ts';
 import { DEFAULT_OUTFIT, canWear } from '../shared/outfits.ts';
 import { cookies, json, readObject } from './http.ts';
 import { Admin } from './admin.ts';
+import { VISITOR_COOKIE, VISITOR_COOKIE_AGE, automated } from './visitors.ts';
 
 export interface ServerOptions {
   port: number;
@@ -89,6 +90,11 @@ const BROWSER_SESSION = 24 * 3600 * 1000;
 const CODE_TTL = 10 * 60_000;
 const TICKET_TTL = 30 * 60_000;
 const CODE_ATTEMPTS = 5;
+/**
+ * New visitors counted per address per hour. A school or one carrier's NAT shares an
+ * address; past this, someone opening the game from there is counted on a later visit.
+ */
+const NEW_VISITORS = 60;
 const MAIL_PROVIDERS = 'Gmail, Outlook, Yahoo, iCloud or Proton';
 const BLOCKED = 'This account has been blocked from Bay City.';
 const MIME: Record<string, string> = {
@@ -153,6 +159,7 @@ export function startServer(options: ServerOptions) {
   const registerLimit = new RateLimiter(options.registrations ?? 20, 60 * 60_000);
   const verifyLimit = new RateLimiter(60, 15 * 60_000);
   const lookupLimit = new RateLimiter(120, 60_000);
+  const visitLimit = new RateLimiter(NEW_VISITORS, 60 * 60_000);
   const throttle = new CodeThrottle();
   const mailer = options.mailer ?? new LogMailer();
   const extraDomains = new Set((options.emailDomains ?? []).map((d) => d.toLowerCase()));
@@ -340,6 +347,21 @@ export function startServer(options: ServerOptions) {
     if (!body) return json(response, 400, { error: 'Malformed request.' });
     const ip = clientIp(request);
     switch (path) {
+      case '/api/visit': {
+        // The page opened: count this browser if it is new, and say how many have come.
+        let counted = cookies(request).get(VISITOR_COOKIE) === '1';
+        if (!counted && !automated(request.headers['user-agent']) && visitLimit.take(ip)) {
+          store.countVisitor();
+          counted = true;
+        }
+        if (counted)
+          response.setHeader(
+            'Set-Cookie',
+            `${VISITOR_COOKIE}=1; HttpOnly; SameSite=Lax; Path=/api/visit; Max-Age=${VISITOR_COOKIE_AGE}` +
+              (secure(request) ? '; Secure' : ''),
+          );
+        return json(response, 200, { visitors: store.visitors() });
+      }
       case '/api/auth/register': {
         if (!registerLimit.take(ip))
           return json(response, 429, { error: 'Too many sign-ups from here. Try again later.' });

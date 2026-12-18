@@ -447,6 +447,73 @@ describe('accounts', () => {
   });
 });
 
+describe('visitors', () => {
+  const CHROME =
+    'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36';
+  const visit = (userAgent = CHROME, cookie = '') =>
+    post('/api/visit', {}, cookie, { 'User-Agent': userAgent });
+
+  test('each browser counts once, remembered by a cookie that holds nothing else', async () => {
+    const before = (await visit(CHROME, 'solstice_visited=1')).body.visitors as number;
+    const first = await visit();
+    assert.equal(first.status, 200);
+    assert.equal(first.body.visitors, before + 1);
+    assert.equal(first.cookie, 'solstice_visited=1');
+    assert.match(first.setCookie, /HttpOnly/);
+    assert.match(first.setCookie, /Path=\/api\/visit/);
+    const again = await visit(CHROME, first.cookie);
+    assert.equal(again.body.visitors, before + 1);
+    // Coming back renews the cookie, so a regular is never counted twice.
+    assert.match(again.setCookie, /Max-Age=34560000/);
+    const someoneElse = await visit();
+    assert.equal(someoneElse.body.visitors, before + 2);
+    assert.equal(instance.store.visitors(), before + 2);
+  });
+  test('crawlers, test browsers and scripts are not counted', async () => {
+    const before = instance.store.visitors();
+    for (const agent of [
+      'Mozilla/5.0 (Linux; Android 6.0.1; Nexus 5X Build/MMB29P) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)',
+      'Mozilla/5.0 (compatible; bingbot/2.0; +http://www.bing.com/bingbot.htm)',
+      'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/140.0.0.0 Safari/537.36',
+      'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36 Chrome-Lighthouse',
+      'curl/8.5.0',
+      'python-requests/2.32.3',
+      '',
+    ]) {
+      const seen = await visit(agent);
+      assert.equal(seen.status, 200, agent);
+      assert.equal(seen.setCookie, '', agent);
+    }
+    assert.equal(instance.store.visitors(), before);
+    // A phone whose name ends in "bot" is still a person's browser.
+    const phone = await visit(
+      'Mozilla/5.0 (Linux; Android 12; CUBOT KINGKONG 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36',
+    );
+    assert.equal(phone.body.visitors, before + 1);
+  });
+  test('other sites cannot add to the count, and one address only so fast', async () => {
+    const before = instance.store.visitors();
+    const foreign = await post('/api/visit', {}, '', {
+      'User-Agent': CHROME,
+      Origin: 'https://evil.example',
+    });
+    assert.equal(foreign.status, 403);
+    assert.equal(instance.store.visitors(), before);
+    // Earlier tests already counted a few from this address; 60 an hour is the most.
+    let refused = null;
+    for (let i = 0; i < 61 && !refused; i++) {
+      const seen = await visit();
+      if (!seen.setCookie) refused = seen;
+    }
+    assert.ok(refused, 'never limited');
+    assert.equal(refused.status, 200);
+    assert.equal(refused.body.visitors, instance.store.visitors());
+    assert.ok(instance.store.visitors() - before < 60);
+    // Someone already counted still sees the count.
+    assert.equal((await visit(CHROME, 'solstice_visited=1')).body.visitors, refused.body.visitors);
+  });
+});
+
 describe('email delivery', () => {
   test('speaks SMTP: AUTH, the envelope and a two-part message', async () => {
     const received: { lines: string[]; data: string } = { lines: [], data: '' };
