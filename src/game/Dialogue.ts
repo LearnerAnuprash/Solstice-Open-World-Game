@@ -147,6 +147,32 @@ export const LINES = {
     'Looking for protection? Step up to the counter.',
     "Everything on the wall is for sale. Don't touch what you can't afford.",
   ],
+  tailor: [
+    'Welcome in! Everything in the window comes in your size.',
+    'Try anything on at the counter. The mirror never lies.',
+    'New stock this week. That ranger kit is flying off the rails.',
+  ],
+  krostoGreeting: [
+    "Ah! A visitor. Mind the beakers, they're mostly harmless.",
+    "Don't touch the green one. Or the blue one. Actually, touch nothing.",
+    'Welcome to Krosto Labs! You smell like adventure. And exhaust.',
+    'Yes, yes, come in. Science waits for no one. Except pizza.',
+  ],
+  krostoWorking: [
+    'A drop more... no, less... perfect. Probably.',
+    'If this turns purple, we are in business.',
+    'Fascinating. It fizzes when it is nervous.',
+    'Note to self: batch forty-eight, less basil.',
+  ],
+  krostoEating: [
+    'Mmf. Brain food. Extra cheese, extra brain.',
+    'The secret ingredient is always pepperoni.',
+    'Never trust a scientist who does not eat pizza.',
+  ],
+  krostoScared: [
+    'Whoa, whoa! Put that away, I am a man of science!',
+    'Not the lab! Not the pizza!',
+  ],
   police: [
     'Police! Freeze!',
     'Get down on the ground, now!',

@@ -125,10 +125,10 @@ export class Pedestrians {
     }
     this.update(0, { x: -555, z: 215 }, 0, 0);
   }
-  useReference(assets: ReferenceAssets) {
+  useReference(assets: ReferenceAssets, capacity?: number) {
     for (const mesh of [this.body, this.head, this.hair, this.legs, this.arms])
       mesh.visible = false;
-    this.reference = new ReferenceCrowd(this.scene, assets);
+    this.reference = new ReferenceCrowd(this.scene, assets, capacity);
   }
   hit(index: number, damage: number, dx = 0, dz = 0, remote = false) {
     const walker = this.walkers[index];

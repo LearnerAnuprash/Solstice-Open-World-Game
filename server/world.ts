@@ -1,31 +1,21 @@
-// The shared world: who is online, where they are, their homes, chat, voice neighbors,
+// The shared world: who is online, where they are, the time of day, chat, voice neighbors,
 // crews and co-op jobs. Players are split into worlds of up to 16.
 import { randomBytes } from 'node:crypto';
 import type { Socket } from './websocket.ts';
 import type { Store, ProfileRow } from './db.ts';
 import { CoopMission, MISSIONS, missionCards, type Member } from './coop.ts';
 import { CreatureSim, TrafficSim, type Siege, type Walker } from './npcs.ts';
-import {
-  GARAGE,
-  HOME_PLOTS,
-  SUBURB,
-  bayAt,
-  garageBay,
-  garageKeypad,
-  homeAt,
-  homeDoor,
-  homeSpawn,
-  inGarage,
-  insideHome,
-} from '../shared/homes.ts';
+import { SUBURB } from '../shared/homes.ts';
 import { NPC_RANGE, TRAFFIC_CARS } from '../shared/npcs.ts';
+import { DEFAULT_OUTFIT, canWear, outfitPrice } from '../shared/outfits.ts';
 import {
   ECONOMY,
   LIMITS,
   PROTOCOL_VERSION,
+  SPAWN,
   WEAPON_PRICES,
+  hourAt,
   parseLoadout,
-  TIMES_OF_DAY,
   parseClientMessage,
   passengerSeats,
   type Appearance,
@@ -34,14 +24,11 @@ import {
   type ChatLine,
   type ClientMessage,
   type CrewInfo,
-  type Garage,
-  type HomeInfo,
   type PedEvent,
   type PlayerInfo,
   type PlayerState,
   type Progress,
   type ServerMessage,
-  type TimeOfDay,
 } from '../shared/protocol.ts';
 
 export interface IceServer {
@@ -55,7 +42,6 @@ export type IceProvider = (userId: number) => IceServer[];
 export class Player {
   readonly id = randomBytes(9).toString('base64url');
   state: PlayerState;
-  home = -1;
   voice = false;
   passive = false;
   crew: Crew | null = null;
@@ -65,10 +51,6 @@ export class Player {
   readonly eventTimes: number[] = [];
   readonly pedTimes: number[] = [];
   readonly hitTimes: number[] = [];
-  /** Cars kept at home, bay by bay; saved to the account as soon as it changes. */
-  garage: Garage = Array.from({ length: LIMITS.garage }, () => null);
-  /** Where this player lay down to sleep, while they are in bed. */
-  bed: { x: number; z: number } | null = null;
   /** Server-granted money and xp since the last save, so saves can be checked. */
   granted = { cash: 0, xp: 0 };
   paid = 0;
@@ -82,6 +64,8 @@ export class Player {
   lastSaveCheck = Date.now();
   messages = 0;
   messageWindow = Date.now();
+  /** When this visit to the world began, for play time. */
+  joinedAt = Date.now();
   readonly userId: number;
   name: string;
   appearance: Appearance;
@@ -120,7 +104,6 @@ export class Player {
       id: this.id,
       name: this.name,
       appearance: this.appearance,
-      home: this.home,
       passive: this.passive,
       voice: this.voice,
     };
@@ -151,9 +134,6 @@ interface Car extends CarInfo {
   owner: string | null;
   touched: number;
 }
-/** Garage cars belong to their keeper: they are never evicted or handed on. */
-const kept = (car: Car) => car.keeper !== undefined;
-const garageId = (player: Player, slot: number) => `${player.id}.g${slot}`;
 const publicCar = ({ owner: _owner, touched: _touched, ...car }: Car): CarInfo => car;
 
 class Crew {
@@ -185,7 +165,6 @@ const inSafeZone = (state: PlayerState) =>
 export class World {
   readonly players = new Map<string, Player>();
   readonly chat: ChatLine[] = [];
-  readonly homes = new Map<number, Player>();
   readonly name: string;
   readonly cars = new Map<string, Car>();
   /** Hurt pedestrians by index: health and when it last changed. */
@@ -203,9 +182,16 @@ export class World {
     this.store = store;
     this.ice = ice;
   }
-  /** Seconds since the world began; clients run pedestrians and trucks on it. */
+  /** Seconds since the world began; clients run pedestrians, trucks and the day on it. */
   clock(now = Date.now()) {
     return (now - this.born) / 1000;
+  }
+  /**
+   * The game hour when this world began. Every world keeps the same time, counted from
+   * 1 January 1970 (midnight then), so a restarted server carries on the same day.
+   */
+  get day() {
+    return hourAt(0, this.born / 1000);
   }
   sendClock() {
     this.broadcast({ type: 'clock', clock: this.clock() });
@@ -226,29 +212,9 @@ export class World {
     if (this.chat.length > 40) this.chat.shift();
     this.broadcast({ type: 'chat', line });
   }
-  homeList(): HomeInfo[] {
-    return HOME_PLOTS.map((plot) => {
-      const owner = this.homes.get(plot.id);
-      return { plot: plot.id, owner: owner?.id ?? null, name: owner?.name ?? null };
-    });
-  }
-  join(player: Player, preferredHome: number | null) {
-    // Keep the player's own house when it is free here; otherwise the first empty plot.
-    const free = (id: number) => id >= 0 && id < HOME_PLOTS.length && !this.homes.has(id);
-    player.home =
-      preferredHome !== null && free(preferredHome)
-        ? preferredHome
-        : HOME_PLOTS.find((plot) => !this.homes.has(plot.id))!.id;
-    this.homes.set(player.home, player);
-    if (preferredHome !== player.home) this.store.setHome(player.userId, player.home);
-    const spawn = homeSpawn(HOME_PLOTS[player.home]);
-    player.state = {
-      ...player.state,
-      x: spawn.x,
-      z: spawn.z,
-      y: SUBURB.elevation,
-      angle: spawn.angle,
-    };
+  join(player: Player) {
+    // Everyone starts on Ocean Drive, on foot beside the car there.
+    player.state = { ...player.state, x: SPAWN.x - 3, z: SPAWN.z, y: 0, angle: SPAWN.angle };
     this.players.set(player.id, player);
     player.send({
       type: 'welcome',
@@ -259,35 +225,23 @@ export class World {
       progress: player.progress,
       savedAt: player.savedAt,
       players: [...this.players.values()].filter((p) => p !== player).map((p) => p.info()),
-      homes: this.homeList(),
       chat: this.chat,
       missions: missionCards(),
       ice: this.ice(player.userId),
       clock: this.clock(),
+      day: this.day,
       cars: [...this.cars.values()].map(publicCar),
       peds: [...this.peds].map(([i, ped]) => ({ i, health: ped.health })),
-      garage: player.garage,
-      time: this.time,
     });
     this.broadcast({ type: 'join', player: player.info() }, player);
-    // Whoever is in bed now waits for the newcomer too.
-    const asleep = this.sleepers();
-    if (asleep.length) player.send({ type: 'sleepers', asleep });
-    this.broadcast({ type: 'homes', homes: this.homeList() });
-    player.garage.forEach((_, slot) => this.parkGarageCar(player, slot));
     this.system(`${player.name} arrived in Bay City.`);
   }
   leave(player: Player) {
     if (!this.players.delete(player.id)) return;
-    // The last one awake leaving lets the rest sleep through.
-    if (player.bed || this.sleepers().length) this.rest();
-    if (this.homes.get(player.home) === player) this.homes.delete(player.home);
     this.leaveSeat(player);
-    // Their garage cars go home with them (whoever is inside gets out)…
-    for (const car of [...this.cars.values()]) if (car.keeper === player.id) this.dropCar(car.id);
-    // …and the cars they drove go too, unless someone else is in one: then it's theirs now.
+    // The cars they drove go too, unless someone else is in one: then it's theirs now.
     for (const car of [...this.cars.values()]) {
-      if (car.owner !== player.id || car.mission || kept(car)) continue;
+      if (car.owner !== player.id || car.mission) continue;
       const heir = car.driver ?? car.passengers[0] ?? null;
       if (heir) car.owner = heir;
       else this.dropCar(car.id);
@@ -298,7 +252,6 @@ export class World {
       other.voicePeers.delete(player.id);
     }
     this.broadcast({ type: 'leave', id: player.id });
-    this.broadcast({ type: 'homes', homes: this.homeList() });
     this.system(`${player.name} left.`);
   }
   /** Handle one raw message; false means the client misbehaved badly enough to drop. */
@@ -326,17 +279,6 @@ export class World {
         const { type: _type, ...state } = m;
         player.state = state;
         this.settleHeld(player);
-        // Up and about again: dead, driving, riding or walked away from the bed.
-        const bed = player.bed;
-        if (
-          bed &&
-          (state.dead ||
-            state.vehicle ||
-            state.ride ||
-            Math.hypot(state.x - bed.x, state.z - bed.z) > 4)
-        )
-          this.sleep(player, false);
-        this.guardHomes(player);
         this.followSeat(player, now);
         this.sendState(player);
         return;
@@ -351,14 +293,6 @@ export class World {
         return this.pedEvent(player, m.event, now);
       case 'creature-hit':
         return this.hitCreature(player, m.i, m.damage, now);
-      case 'garage-store':
-        return this.storeCar(player, m.id);
-      case 'garage-recall':
-        return this.recallCar(player, m.slot);
-      case 'garage-scrap':
-        return this.scrapCar(player, m.slot);
-      case 'sleep':
-        return this.sleep(player, m.on);
       case 'shot':
         for (const other of this.players.values())
           if (other !== player && distance(other.state, player.state) < 450)
@@ -391,7 +325,7 @@ export class World {
         return;
       }
       case 'save':
-        return this.save(player, m.progress, m.appearance);
+        return this.save(player, m.progress, m.outfit);
       case 'invite': {
         const target = this.players.get(m.to);
         if (!target || target === player) return;
@@ -465,7 +399,7 @@ export class World {
         if (m.amount > available)
           return player.send({
             type: 'notice',
-            text: 'Save at home first: you can only send saved money.',
+            text: 'You can only send saved money: it saves in a moment, so try again soon.',
           });
         player.paid += m.amount;
         target.granted.cash += m.amount;
@@ -511,14 +445,11 @@ export class World {
     target.send({ type: 'chat', line });
     if (target !== player) player.send({ type: 'chat', line });
   }
-  /** Saving only works standing inside your own house. */
-  private save(player: Player, claimed: Progress, appearance: Appearance) {
-    const plot = HOME_PLOTS[player.home];
-    if (!plot || !insideHome(plot, player.state.x, player.state.z, 0.3) || player.state.dead)
-      return player.send({
-        type: 'save-denied',
-        reason: 'You can only save inside your own house.',
-      });
+  /**
+   * The game saves by itself as progress changes. The look is fixed once chosen: a save
+   * only changes the outfit, and only to one this player has.
+   */
+  private save(player: Player, claimed: Progress, outfit: string) {
     // Money and xp the client could have earned on its own since the last save: one bank
     // job and steady work, but a tampered client cannot invent a fortune.
     const now = Date.now();
@@ -526,20 +457,31 @@ export class World {
     const base = player.progress.cash + player.granted.cash - player.paid;
     const allowance = Math.min(EARN_BURST, player.allowance + minutes * EARN_PER_MINUTE);
     const xpCap = player.progress.xp + player.granted.xp + 100 + minutes * 400;
-    // Weapons bought since the last save were paid for out of that money.
+    // Weapons and outfits bought since the last save were paid for out of that money.
     const before = new Set(player.progress.weapons ?? []);
+    const wardrobe = new Set(player.progress.outfits ?? []);
     let weapons = claimed.weapons;
-    let bought = weapons
-      .filter((slot) => !before.has(slot))
-      .reduce((sum, slot) => sum + WEAPON_PRICES[slot], 0);
+    let outfits = claimed.outfits.filter((id) => outfitPrice(id) > 0);
+    let bought =
+      weapons
+        .filter((slot) => !before.has(slot))
+        .reduce((sum, slot) => sum + WEAPON_PRICES[slot], 0) +
+      outfits.filter((id) => !wardrobe.has(id)).reduce((sum, id) => sum + outfitPrice(id), 0);
     if (bought > base + allowance) {
       weapons = weapons.filter((slot) => before.has(slot));
+      outfits = outfits.filter((id) => wardrobe.has(id));
       bought = 0;
     }
+    // Only an outfit everyone has, or one paid for, can be worn.
+    const appearance: Appearance = {
+      ...player.appearance,
+      outfit: canWear(outfit, outfits) ? outfit : DEFAULT_OUTFIT,
+    };
     const cash = Math.min(claimed.cash, Math.max(0, Math.floor(base + allowance - bought)));
     const progress: Progress = {
       ...claimed,
       ...parseLoadout(weapons, claimed.ammo),
+      outfits,
       // Co-op and race counts are the server's own; the client cannot raise them.
       stats: {
         ...claimed.stats,
@@ -549,6 +491,7 @@ export class World {
       cash,
       xp: Math.min(claimed.xp, Math.floor(xpCap)),
     };
+    const wearing = player.appearance.outfit;
     player.savedAt = this.store.saveProgress(player.userId, progress, appearance);
     player.progress = progress;
     player.appearance = appearance;
@@ -557,7 +500,8 @@ export class World {
     player.allowance = Math.max(0, allowance - Math.max(0, cash + bought - base));
     player.lastSaveCheck = now;
     player.send({ type: 'saved', at: player.savedAt });
-    this.broadcast({ type: 'player', player: player.info() }, player);
+    if (appearance.outfit !== wearing)
+      this.broadcast({ type: 'player', player: player.info() }, player);
   }
   /**
    * Pay a crew reward: at once if nobody is after this player, or kept back until they
@@ -587,13 +531,6 @@ export class World {
       type: 'notice',
       text: `You went down with the police on you. The $${amount} from ${held.reason} is gone.`,
     });
-  }
-  /** Nobody stands inside a house that is not theirs. */
-  private guardHomes(player: Player) {
-    const plot = homeAt(player.state.x, player.state.z, -0.4);
-    if (!plot || plot.id === player.home) return;
-    const door = homeDoor(plot);
-    player.send({ type: 'evict', x: door.x, z: door.z + plot.facing * 2.5 });
   }
   private sendCrew(crew: Crew) {
     for (const member of crew.members) member.send({ type: 'crew', crew: crew.info() });
@@ -670,10 +607,8 @@ export class World {
     this.broadcast({ type: 'car', car: publicCar(car) });
     // Too many cars: forget the oldest empty ones.
     const owned = (owner: string | null) =>
-      [...this.cars.values()].filter(
-        (c) => !c.mission && !kept(c) && c.owner === owner && c.id !== car.id,
-      );
-    const empty = (c: Car) => !c.driver && !c.passengers.length && !c.mission && !kept(c);
+      [...this.cars.values()].filter((c) => !c.mission && c.owner === owner && c.id !== car.id);
+    const empty = (c: Car) => !c.driver && !c.passengers.length && !c.mission;
     const evict = (list: Car[], keep: number) => {
       const spare = list.filter(empty).sort((a, b) => a.touched - b.touched);
       while (list.length > keep && spare.length) {
@@ -682,8 +617,8 @@ export class World {
         this.dropCar(old.id);
       }
     };
-    if (car.owner && !kept(car)) evict(owned(car.owner), LIMITS.carsPerPlayer - 1);
-    const street = [...this.cars.values()].filter((c) => !kept(c));
+    if (car.owner) evict(owned(car.owner), LIMITS.carsPerPlayer - 1);
+    const street = [...this.cars.values()];
     if (street.length > LIMITS.worldCars) evict(street, LIMITS.worldCars);
   }
   private dropCar(id: string) {
@@ -712,7 +647,6 @@ export class World {
     now: number,
   ) {
     if (!info.id.startsWith(`${player.id}.`) || this.cars.has(info.id)) return;
-    if (info.id.startsWith(`${player.id}.g`)) return; // Garage ids are the server's.
     if (!this.carNear(player, info, LIMITS.carReach + 3)) return;
     this.leaveSeat(player);
     const car: Car = {
@@ -723,8 +657,6 @@ export class World {
       touched: now,
     };
     delete car.mission;
-    delete car.keeper;
-    delete car.bay;
     // Taken from traffic: it leaves the loop, if it really was that car.
     if (car.source !== undefined && car.source >= 1 && car.source <= TRAFFIC_CARS) {
       const street = this.traffic.get(car.source);
@@ -755,13 +687,6 @@ export class World {
     };
     if (!this.carNear(player, car, LIMITS.carReach)) return refuse('Get closer to the car.');
     if (seat === 'driver' && car.driver) return refuse('Someone is already driving it.');
-    if (seat === 'driver' && car.keeper && car.keeper !== player.id) {
-      const keeper = this.players.get(car.keeper);
-      if (!keeper?.crew || keeper.crew !== player.crew)
-        return refuse(
-          `That's ${keeper?.name ?? 'someone'}'s car: only their crew can drive it. Press Q to ride along.`,
-        );
-    }
     if (seat === 'passenger' && car.passengers.length >= passengerSeats(car.kind))
       return refuse('No free seat in that car.');
     this.leaveSeat(player);
@@ -817,126 +742,8 @@ export class World {
     }
   }
 
-  // ----- garages -------------------------------------------------------------------------
-
-  /** Put a kept car in its bay (or back in it), for everyone to see. */
-  private parkGarageCar(player: Player, slot: number) {
-    const kept = player.garage[slot];
-    const plot = HOME_PLOTS[player.home];
-    if (!kept || !plot) return;
-    const bay = garageBay(plot, slot);
-    this.putCar({
-      id: garageId(player, slot),
-      kind: kept.kind,
-      color: kept.color,
-      x: bay.x,
-      y: SUBURB.elevation,
-      z: bay.z,
-      angle: bay.angle,
-      driver: null,
-      passengers: [],
-      keeper: player.id,
-      bay: slot,
-      owner: null,
-      touched: Date.now(),
-    });
-  }
-  private saveGarage(player: Player) {
-    this.store.saveGarage(player.userId, player.garage);
-    player.send({ type: 'garage', garage: player.garage });
-  }
-  /** Keep a car parked inside this player's garage: it is theirs from now on. */
-  private storeCar(player: Player, id: string) {
-    const plot = HOME_PLOTS[player.home];
-    const car = this.cars.get(id);
-    if (!plot || !car) return;
-    const say = (text: string) => player.send({ type: 'notice', text });
-    if (car.keeper)
-      return say(car.keeper === player.id ? 'That one is already yours.' : 'That is not your car.');
-    if (car.mission) return say('Mission cars cannot be kept.');
-    if (car.passengers.length || (car.driver && car.driver !== player.id))
-      return say('Everyone has to get out first.');
-    if (car.driver !== player.id && car.owner !== player.id)
-      return say('Drive it into your garage yourself to keep it.');
-    if (!inGarage(plot, car.x, car.z, 1.5)) return say('Park it inside your garage first.');
-    const free = player.garage
-      .map((kept, slot) => (kept ? -1 : slot))
-      .filter((slot) => slot >= 0)
-      .sort(
-        (a, b) => Math.abs(garageBay(plot, a).x - car.x) - Math.abs(garageBay(plot, b).x - car.x),
-      );
-    if (!free.length)
-      return say(
-        `Your garage is full (${GARAGE.bays} cars). Scrap one at the keypad to make room.`,
-      );
-    const slot = free[0];
-    player.garage[slot] = { kind: car.kind, color: car.color };
-    this.dropCar(car.id);
-    this.parkGarageCar(player, slot);
-    this.saveGarage(player);
-    say(`Kept in bay ${slot + 1}. It's yours: it waits here whenever you're online.`);
-  }
-  private nearKeypad(player: Player) {
-    const plot = HOME_PLOTS[player.home];
-    if (!plot) return false;
-    const pad = garageKeypad(plot);
-    return Math.hypot(player.state.x - pad.x, player.state.z - pad.z) < 10;
-  }
-  /** Bring a kept car home from wherever it was left. */
-  private recallCar(player: Player, slot: number) {
-    const plot = HOME_PLOTS[player.home];
-    const say = (text: string) => player.send({ type: 'notice', text });
-    if (!plot || !player.garage[slot]) return;
-    if (!this.nearKeypad(player)) return say('Use the keypad at your garage.');
-    const car = this.cars.get(garageId(player, slot));
-    if (!car) return this.parkGarageCar(player, slot);
-    if (car.driver || car.passengers.length) return say('Someone is in that car right now.');
-    if (bayAt(plot, car.x, car.z) === slot) return say('It is already in its bay.');
-    const bay = garageBay(plot, slot);
-    Object.assign(car, { x: bay.x, y: SUBURB.elevation, z: bay.z, angle: bay.angle });
-    this.broadcast({ type: 'car', car: publicCar(car) });
-    say('Your car is back in its bay.');
-  }
-  /** Let a kept car go for good, freeing its bay. */
-  private scrapCar(player: Player, slot: number) {
-    const say = (text: string) => player.send({ type: 'notice', text });
-    if (!player.garage[slot]) return;
-    if (!this.nearKeypad(player)) return say('Use the keypad at your garage.');
-    const car = this.cars.get(garageId(player, slot));
-    if (car && (car.driver || car.passengers.length))
-      return say('Someone is in that car right now.');
-    this.dropCar(garageId(player, slot));
-    player.garage[slot] = null;
-    this.saveGarage(player);
-    say(`Bay ${slot + 1} is free.`);
-  }
-
   // ----- traffic and creatures -----------------------------------------------------------
 
-  /** The time of day everyone here shares: it moves on only when everyone sleeps. */
-  time: TimeOfDay = 'sunset';
-  private sleepers() {
-    return [...this.players.values()].filter((p) => p.bed).map((p) => p.id);
-  }
-  /** Into bed, or out of it. Nobody sleeps dead, at the wheel or in a passenger seat. */
-  private sleep(player: Player, on: boolean) {
-    const state = player.state;
-    const lying = on && !state.dead && !state.vehicle && !state.ride;
-    if (lying === !!player.bed) return;
-    player.bed = lying ? { x: state.x, z: state.z } : null;
-    this.rest();
-  }
-  /** When the whole world is asleep the time moves on for everyone; until then, who is in bed. */
-  private rest() {
-    const everyone = [...this.players.values()];
-    if (everyone.length && everyone.every((p) => p.bed)) {
-      this.time = TIMES_OF_DAY[(TIMES_OF_DAY.indexOf(this.time) + 1) % TIMES_OF_DAY.length];
-      for (const p of everyone) p.bed = null;
-      this.broadcast({ type: 'time', time: this.time, slept: true });
-      return;
-    }
-    this.broadcast({ type: 'sleepers', asleep: this.sleepers() });
-  }
   /** The village under siege by a crew right now, if any. */
   private siege(): Siege | null {
     for (const player of this.players.values()) {
@@ -1074,6 +881,10 @@ export class World {
 export class Hub {
   readonly worlds: World[] = [];
   private readonly online = new Map<number, Player>();
+  /** The most players in at once since the server started, and when. */
+  readonly peak = { players: 0, at: Date.now() };
+  readonly startedAt = Date.now();
+  private stopped = false;
   private readonly timer: NodeJS.Timeout;
   private readonly store: Store;
   private readonly ice: IceProvider;
@@ -1110,9 +921,37 @@ export class Hub {
   }
   stop() {
     clearInterval(this.timer);
+    // Play time so far is kept before the sockets close (the store closes right after).
+    const now = Date.now();
+    for (const player of this.online.values()) {
+      this.store.played(player.userId, (now - player.joinedAt) / 1000, now);
+      player.joinedAt = now;
+    }
+    this.stopped = true;
     for (const player of this.online.values()) player.socket.close(1001);
   }
-  connect(socket: Socket, userId: number, profile: ProfileRow) {
+  /** Who is in the world right now: account, world and when they came in. */
+  presence() {
+    const out = new Map<number, { world: string; since: number }>();
+    for (const [userId, player] of this.online) {
+      const world = this.worlds.find((w) => w.players.get(player.id) === player);
+      out.set(userId, { world: world?.name ?? '', since: player.joinedAt });
+    }
+    return out;
+  }
+  /** Each world and how many are in it. */
+  worldList() {
+    return this.worlds.map((world) => ({ name: world.name, players: world.players.size }));
+  }
+  /** A blocked account leaves the world at once; its client stops trying to come back. */
+  kick(userId: number) {
+    const player = this.online.get(userId);
+    if (!player) return false;
+    player.send({ type: 'notice', text: 'This account has been blocked from Bay City.' });
+    player.socket.close(4003);
+    return true;
+  }
+  connect(socket: Socket, userId: number, profile: ProfileRow, country: string | null = null) {
     // One session per account: a new login replaces the old connection.
     this.online.get(userId)?.socket.close(4000);
     const player = new Player(
@@ -1123,13 +962,6 @@ export class Hub {
       profile.saved_at,
       socket,
     );
-    // The first visit since garages arrived: the old driveway car moves into bay 1.
-    if (profile.garage) player.garage = profile.garage.slice(0, LIMITS.garage);
-    else {
-      player.garage[0] = { ...profile.progress.car };
-      this.store.saveGarage(userId, player.garage);
-    }
-    while (player.garage.length < LIMITS.garage) player.garage.push(null);
     let world = this.worlds.find((w) => !w.full);
     if (!world) {
       world = new World(`Bay City ${this.worlds.length + 1}`, this.store, this.ice);
@@ -1137,20 +969,20 @@ export class Hub {
     }
     const home = world;
     this.online.set(userId, player);
-    home.join(player, profile.home_plot);
+    if (this.online.size > this.peak.players)
+      Object.assign(this.peak, { players: this.online.size, at: Date.now() });
+    this.store.arrived(userId, country);
+    home.join(player);
     socket.onMessage = (text) => {
       if (!home.receive(player, text)) socket.close(1003);
     };
     socket.onClose = () => {
       home.leave(player);
+      if (!this.stopped) this.store.played(userId, (Date.now() - player.joinedAt) / 1000);
       if (this.online.get(userId) === player) this.online.delete(userId);
       const index = this.worlds.indexOf(home);
       if (!home.players.size && index > 0) this.worlds.splice(index, 1);
     };
     return player;
-  }
-  /** The account is online: profile edits go through the live player. */
-  isOnline(userId: number) {
-    return this.online.has(userId);
   }
 }

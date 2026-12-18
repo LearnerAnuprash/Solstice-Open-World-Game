@@ -111,10 +111,10 @@ test('real character rigs animate independently and every hair/body combination 
   two.dispose();
 });
 
-test('the imported Audi replaces the body and four wheels without changing driving physics', () => {
+test('the imported supercar replaces the body and four wheels without changing driving physics', () => {
   const car = new Vehicle(new THREE.Scene(), 0, 0x7ac9bb, { x: 0, z: 0 });
   car.useModel(assets.car!);
-  expect(car.name).toBe('AUDI R8');
+  expect(car.name).toBe('VARENNE AXIS');
   expect(car.referenceModel).toBe(true);
   expect(car.wheels).toHaveLength(4);
   expect(car.wheels.every((wheel) => wheel.name.startsWith('WHEEL_'))).toBe(true);
@@ -150,9 +150,16 @@ test('appearance survives storage reload and malformed fields fall back independ
         hair: 'buns',
         hairColor: 'auburn',
         beard: false,
+        outfit: 'scout',
       },
     });
     expect(new SaveStore().data.appearance).toEqual(save.data.appearance);
+    // An outfit that was never bought is taken off on load; a bought one stays on.
+    save.write({ appearance: { ...save.data.appearance, outfit: 'warden' } });
+    expect(new SaveStore().data.appearance.outfit).toBe(DEFAULT_APPEARANCE.outfit);
+    save.write({ outfits: ['warden', 'not-an-outfit'] });
+    expect(new SaveStore().data.outfits).toEqual(['warden']);
+    expect(new SaveStore().data.appearance.outfit).toBe('warden');
     expect(
       normalizeAppearance({
         body: 'female',
@@ -160,6 +167,7 @@ test('appearance survives storage reload and malformed fields fall back independ
         hairColor: '__proto__',
         complexion: 5,
         beard: 'true',
+        outfit: '../../etc',
       }),
     ).toEqual({ ...DEFAULT_APPEARANCE, body: 'female' });
     values.set('solstice.save.v1', JSON.stringify({ quality: 'low' }));

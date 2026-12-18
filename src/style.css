@@ -215,8 +215,204 @@ kbd {
 .settings-mount {
   margin-top: 6px;
 }
+.menu-pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: clamp(8px, 1.4vh, 12px);
+}
+.menu-item.compact {
+  padding: clamp(10px, 1.6vh, 14px) 16px clamp(10px, 1.6vh, 14px) 20px;
+}
+.menu-item.compact .menu-label {
+  font-size: clamp(16px, min(1.5vw, 2.6vh), 19px);
+}
+.menu-item.compact .menu-detail {
+  font-size: 13px;
+}
+.menu-item.compact::after {
+  width: 8px;
+  height: 8px;
+  border-width: 2.5px;
+}
 
-/* ----- Privacy policy, rolled like film credits ---------------------------------- */
+/* ----- A note from the developer: star the repo, back it on Patreon ------------- */
+.support {
+  margin-top: clamp(12px, 2.2vh, 20px);
+  padding: clamp(12px, 1.8vh, 16px) 18px clamp(14px, 2vh, 18px);
+  border-radius: 16px;
+  background: linear-gradient(135deg, #ffffff40, #ffffff1a);
+  box-shadow: inset 0 0 0 1.5px #ffffff70;
+}
+.support-eyebrow {
+  margin: 0 0 6px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 2.4px;
+  color: var(--ink-soft);
+}
+.support-text {
+  margin: 0 0 12px;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.5;
+  color: var(--ink);
+}
+.support-text b {
+  font-weight: 700;
+  color: #b84700;
+}
+.support-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.star-button,
+.patreon-button {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  height: 40px;
+  border-radius: 999px;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: 0.6px;
+  text-decoration: none;
+  white-space: nowrap;
+  transition:
+    transform 0.16s,
+    box-shadow 0.16s,
+    background 0.16s;
+}
+.star-button:hover,
+.patreon-button:hover {
+  transform: translateY(-2px);
+}
+.star-button svg,
+.patreon-button svg {
+  flex: none;
+  fill: currentColor;
+}
+.star-button {
+  overflow: hidden;
+  padding: 0 5px 0 14px;
+  background: var(--night);
+  color: #f4fbe6;
+  box-shadow:
+    0 12px 24px -14px #141c05cc,
+    inset 0 1px 0 #ffffff24;
+}
+.star-button::before {
+  /* A glint that sweeps across now and then. */
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 60%;
+  background: linear-gradient(100deg, transparent 20%, #ffffff38 50%, transparent 80%);
+  transform: translateX(-120%);
+  animation: star-glint 5.5s ease-in-out 1.2s infinite;
+  pointer-events: none;
+}
+.star-github {
+  width: 18px;
+  height: 18px;
+}
+.star-chip {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  margin-left: 3px;
+  border-radius: 50%;
+  background: #ffffff1a;
+  color: #ffd35c;
+  transition: background 0.2s;
+}
+.star-chip svg {
+  width: 18px;
+  height: 18px;
+  filter: drop-shadow(0 0 4px #ffd35c80);
+  animation: star-twinkle 2.8s ease-in-out infinite;
+  transition: transform 0.35s cubic-bezier(0.3, 1.6, 0.5, 1);
+}
+.star-button:hover .star-chip {
+  background: #ffd35c2e;
+}
+.star-button:hover .star-chip svg {
+  animation: none;
+  transform: rotate(72deg) scale(1.3);
+}
+.patreon-button {
+  padding: 0 18px 0 14px;
+  background: var(--orange);
+  color: #fff;
+  box-shadow:
+    0 12px 24px -14px #b84700cc,
+    inset 0 -2px 0 #0000001f;
+}
+.patreon-button:hover {
+  background: #d65000;
+}
+.patreon-button svg {
+  width: 18px;
+  height: 18px;
+}
+.patreon-button:hover svg {
+  animation: heart-beat 0.9s ease-in-out infinite;
+}
+.support-actions.on-dark {
+  justify-content: center;
+  margin: 30px 0 26px;
+}
+.on-dark .star-button {
+  background: #ffffff14;
+  box-shadow: inset 0 0 0 1px #ffffff30;
+}
+@keyframes star-glint {
+  0%,
+  55% {
+    transform: translateX(-120%);
+  }
+  80%,
+  100% {
+    transform: translateX(260%);
+  }
+}
+@keyframes star-twinkle {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(0.82) rotate(-12deg);
+    opacity: 0.8;
+  }
+}
+@keyframes heart-beat {
+  0%,
+  40%,
+  100% {
+    transform: scale(1);
+  }
+  20% {
+    transform: scale(1.22);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .star-button::before,
+  .star-chip svg,
+  .patreon-button:hover svg {
+    animation: none;
+  }
+}
+@media (max-width: 400px) {
+  .menu-pair {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ----- Credits and privacy policy, rolled like film credits ---------------------- */
 .credits {
   position: fixed;
   inset: 0;
@@ -327,6 +523,62 @@ kbd {
   font-size: clamp(17px, 2vw, 21px);
   font-weight: 400;
   line-height: 1.45;
+}
+.credits-roll .credits-pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  column-gap: 28px;
+  margin-bottom: 8px;
+}
+.credits-pair span:first-child {
+  text-align: right;
+  opacity: 0.72;
+}
+.credits-pair span:last-child {
+  text-align: left;
+}
+.credits-pair small {
+  margin-left: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 1px;
+  color: var(--lime);
+  opacity: 0.8;
+}
+.credits-roll .credits-fine {
+  max-width: 520px;
+  margin: 26px auto 0;
+  font-size: 14px;
+  line-height: 1.6;
+  opacity: 0.6;
+}
+.credits-roll a {
+  color: var(--lime);
+  text-underline-offset: 3px;
+}
+#game-credits .credits-end {
+  /* Close enough that the note from the developer stays in view at the end. */
+  margin-top: 70px;
+}
+.credits-roll .support-actions a {
+  color: #f4fbe6;
+}
+.credits-roll .patreon-button {
+  color: #fff;
+}
+@media (max-width: 560px) {
+  .credits-hint {
+    /* It would sit on the back button; the roll moves on its own anyway. */
+    display: none;
+  }
+  .credits-roll .credits-pair {
+    grid-template-columns: 1fr;
+    margin-bottom: 14px;
+  }
+  .credits-pair span:first-child,
+  .credits-pair span:last-child {
+    text-align: center;
+  }
 }
 .credits-roll .credits-end {
   margin-top: 140px;
@@ -667,7 +919,7 @@ body > .settings {
   color: var(--danger);
 }
 
-/* ----- Sheets: pause menu, gun shop, players, crew missions, garage --------------- */
+/* ----- Sheets: pause menu, gun shop, players, crew missions ----------------------- */
 .sheet-overlay {
   position: fixed;
   inset: 0;
@@ -833,13 +1085,6 @@ body > .settings {
   flex-wrap: wrap;
   gap: 6px;
 }
-.row-list .swatch {
-  display: inline-block;
-  width: 14px;
-  height: 14px;
-  border-radius: 4px;
-  box-shadow: inset 0 0 0 1px #0003;
-}
 .crew-line {
   display: flex;
   flex-wrap: wrap;
@@ -977,6 +1222,59 @@ body > .settings {
   color: var(--ink-faint);
   box-shadow: none;
   cursor: not-allowed;
+}
+/* A gun shop offer: what it is, the price, and what buying together saves. */
+.shop-offer {
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  height: auto;
+  min-height: 46px;
+  min-width: 104px;
+  padding: 5px 12px;
+  line-height: 1.15;
+}
+.shop-offer small {
+  font-size: 10px;
+  letter-spacing: 1.2px;
+  opacity: 0.85;
+}
+.shop-offer b {
+  font-size: 14.5px;
+  letter-spacing: 0.4px;
+}
+.shop-offer em {
+  font-size: 9.5px;
+  font-style: normal;
+  letter-spacing: 0.9px;
+}
+.shop-ammo.shop-offer em {
+  color: var(--good);
+}
+.shop-offer:disabled em {
+  color: inherit;
+}
+.shop-info .shop-rounds {
+  display: block;
+  margin-top: 3px;
+}
+
+/* Clothes shop and wardrobe */
+.shop-list li.rack-item {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  cursor: pointer;
+}
+.shop-list li.rack-item.trying {
+  border-left-color: var(--orange);
+}
+.rack-swatch {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: var(--swatch);
+  box-shadow:
+    0 0 0 2px #ffffffd9,
+    0 1px 4px #0005;
 }
 
 /* Pause menu */
@@ -1466,7 +1764,8 @@ body > .settings {
   height: 100%;
 }
 .radar-district,
-.radar-compass {
+.radar-compass,
+.radar-clock {
   position: absolute;
   padding: 3px 8px;
   background: #141c05b8;
@@ -1489,6 +1788,21 @@ body > .settings {
   right: 0;
   border-radius: 0 0 0 8px;
   font-variant-numeric: tabular-nums;
+}
+/* The world clock, with the sun or the moon. */
+.radar-clock {
+  top: 0;
+  left: 0;
+  border-radius: 0 0 8px 0;
+  font-variant-numeric: tabular-nums;
+}
+.radar-clock::before {
+  content: '☀ ';
+  color: #ffd27a;
+}
+.radar-clock.night::before {
+  content: '☾ ';
+  color: #b9d3ff;
 }
 .radar-bars {
   display: grid;
@@ -1779,25 +2093,6 @@ body > .settings {
   font-weight: 600;
   letter-spacing: 1.2px;
   opacity: 0.8;
-}
-.checkpoint-label {
-  position: absolute;
-  top: 74px;
-  left: 50%;
-  display: grid;
-  justify-items: center;
-  transform: translateX(-50%);
-}
-.checkpoint-label strong {
-  font-size: 24px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-}
-.checkpoint-label small {
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 2px;
-  color: var(--lime);
 }
 .banner {
   position: absolute;

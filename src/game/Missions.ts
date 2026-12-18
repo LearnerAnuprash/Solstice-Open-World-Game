@@ -64,19 +64,22 @@ const near = (world: MissionWorld, target: Target) => {
   return Math.hypot(p.x - target.x, p.z - target.z) < target.radius;
 };
 
+/** Old job ids, as saves may still hold them, and the ids those jobs have now. */
+const RENAMED_JOBS: Record<string, string> = { 'hot-wheels': 'repo-job' };
+
 /** Steal a particular car and drop it at the salvage yard. */
-class HotWheels extends Mission {
+class RepoJob extends Mission {
   private car: Vehicle | null = null;
   private stage: 'steal' | 'deliver' | 'leave' = 'steal';
   private yard: Target = { x: 490, z: -70, radius: 14 };
   constructor() {
-    super('hot-wheels', 'Hot Wheels', 800, 60);
+    super('repo-job', 'Repo Job', 800, 60);
   }
   start(world: MissionWorld) {
     this.car = new Vehicle(world.scene, 777, 0xd4202a, { x: -425, z: 60 }, 0, 'ferrari');
     this.car.parked = true;
     world.addVehicle(this.car);
-    this.objective = 'Steal the red Ferrari on Harbor Street';
+    this.objective = 'Steal the red Corsetti on Harbor Street';
     this.stage = 'steal';
   }
   update(_dt: number, world: MissionWorld): MissionState {
@@ -90,11 +93,11 @@ class HotWheels extends Mission {
       }
     } else if (this.stage === 'deliver') {
       this.target = this.yard;
-      if (world.vehicle !== car) this.objective = 'Get back in the Ferrari';
+      if (world.vehicle !== car) this.objective = 'Get back in the Corsetti';
       else
         this.objective = world.wanted.level
           ? 'Lose the police, then drop it at Eastside Salvage'
-          : 'Deliver the Ferrari to Eastside Salvage';
+          : 'Deliver the Corsetti to Eastside Salvage';
       if (
         world.vehicle === car &&
         near(world, this.yard) &&
@@ -302,7 +305,7 @@ export class MissionBoard {
     const school = world.city.landmarks.find((l) => l.kind === 'school' && l.x < 600);
     this.contacts = [
       {
-        id: 'hot-wheels',
+        id: 'repo-job',
         name: 'MARCO',
         x: -542,
         z: 243,
@@ -313,17 +316,18 @@ export class MissionBoard {
           hair: 'parted',
           hairColor: 'black',
           beard: true,
+          outfit: 'scout',
         },
         pitch: [
           "Psst. Hey. You drive? 'Course you drive.",
-          "There's a red Ferrari parked on Harbor Street. Guy who owns it owes me money.",
+          "There's a red Corsetti parked on Harbor Street. Guy who owns it owes me money.",
           'Take it to Eastside Salvage. Eight hundred, cash. Interested?',
         ],
-        title: 'Hot Wheels',
-        description: 'Steal a red Ferrari and deliver it to Eastside Salvage.',
+        title: 'Repo Job',
+        description: 'Steal a red Corsetti and deliver it to Eastside Salvage.',
         accept: "Knew it. Don't scratch the paint.",
         decline: 'Your loss, friend.',
-        make: () => new HotWheels(),
+        make: () => new RepoJob(),
         agent: null,
         cooldown: 0,
         done: false,
@@ -340,6 +344,7 @@ export class MissionBoard {
           hair: 'buns',
           hairColor: 'black',
           beard: false,
+          outfit: 'denim',
         },
         pitch: [
           'Oh thank god, you look like you can move.',
@@ -379,6 +384,7 @@ export class MissionBoard {
           hair: 'long',
           hairColor: 'auburn',
           beard: false,
+          outfit: 'woodland',
         },
         pitch: [
           "Something up in Pine Hollow keeps killing the farmers' livestock.",
@@ -407,6 +413,7 @@ export class MissionBoard {
           hair: 'buzz',
           hairColor: 'black',
           beard: true,
+          outfit: 'nightstalker',
         },
         pitch: [
           "I've been watching Solstice Bank for three weeks. One guard. Old vault.",
@@ -434,6 +441,7 @@ export class MissionBoard {
           hair: 'long',
           hairColor: 'brown',
           beard: false,
+          outfit: 'tunic',
         },
         pitch: [
           'Excuse me. You look like someone who can handle themselves.',
@@ -450,8 +458,10 @@ export class MissionBoard {
         done: false,
       },
     ];
+    // Saves from before a job was renamed still list it under its old id.
+    const done = new Set(completed.map((id) => RENAMED_JOBS[id] ?? id));
     for (const contact of this.contacts) {
-      contact.done = completed.includes(contact.id) && contact.id !== 'courier-dee';
+      contact.done = done.has(contact.id) && contact.id !== 'courier-dee';
       contact.agent = world.agents.spawn({
         role: 'contact',
         x: contact.x,

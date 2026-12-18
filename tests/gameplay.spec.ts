@@ -32,7 +32,7 @@ async function loadGame(page: Page, extra: Record<string, unknown> = {}) {
 const ammo = (rounds: Record<number, number>) =>
   Array.from({ length: 10 }, (_, slot) => rounds[slot] ?? 0);
 
-test('drive, walk, re-enter, race, map and pause work without runtime errors or remote assets', async ({
+test('drive, walk, re-enter, map, clock and pause work without runtime errors or remote assets', async ({
   page,
 }) => {
   const errors: string[] = [],
@@ -41,8 +41,9 @@ test('drive, walk, re-enter, race, map and pause work without runtime errors or 
   page.on('console', (message) => {
     if (message.type() === 'error') errors.push(message.text());
   });
+  const origin = new URL(test.info().project.use.baseURL!).origin;
   page.on('request', (request) => {
-    if (/^https?:/.test(request.url()) && !request.url().startsWith('http://127.0.0.1:5173'))
+    if (/^https?:/.test(request.url()) && new URL(request.url()).origin !== origin)
       remoteRequests.push(request.url());
   });
   await loadGame(page);
@@ -69,11 +70,17 @@ test('drive, walk, re-enter, race, map and pause work without runtime errors or 
   await page.keyboard.down('w');
   await expect.poll(async () => (await state(page)).position.z).toBeLessThan(onFoot.position.z - 1);
   await page.keyboard.up('w');
+  // R reloads now: on foot with bare hands it does nothing, and nobody is moved.
+  const beforeR = (await state(page)).position;
   await page.keyboard.press('r');
+  await page.keyboard.press('m');
+  expect((await state(page)).position).toEqual(beforeR);
   await page.keyboard.press('e');
   await expect.poll(async () => (await state(page)).mode).toBe('driving');
-  await page.keyboard.press('m');
-  await expect.poll(async () => (await state(page)).race.active).toBe(true);
+  // The clock runs while playing, and its time shows on the radar.
+  const hour = (await state(page)).hour;
+  await expect.poll(async () => (await state(page)).hour).toBeGreaterThan(hour);
+  await expect(page.locator('#clock')).toHaveText(/^\d\d:\d\d$/);
   await page.keyboard.press('Escape');
   await expect(page.locator('#pause')).toBeVisible();
   const paused = await state(page);
@@ -81,7 +88,8 @@ test('drive, walk, re-enter, race, map and pause work without runtime errors or 
   await page.waitForTimeout(450);
   await page.keyboard.up('w');
   expect((await state(page)).position).toEqual(paused.position);
-  expect((await state(page)).race.remaining).toBe(paused.race.remaining);
+  // Solo, the clock stops with the game.
+  expect((await state(page)).hour).toBe(paused.hour);
   await page.locator('#resume-button').click();
   // The map shows only while Tab is held, and the world keeps going behind it.
   const before = (await state(page)).elapsed;
@@ -92,8 +100,6 @@ test('drive, walk, re-enter, race, map and pause work without runtime errors or 
   await page.keyboard.up('Tab');
   await expect(page.locator('#map-overlay')).toBeHidden();
   expect((await state(page)).mapOpen).toBe(false);
-  await page.keyboard.press('m');
-  await expect.poll(async () => (await state(page)).race.active).toBe(false);
   expect(errors).toEqual([]);
   expect(remoteRequests).toEqual([]);
 });
@@ -139,7 +145,9 @@ test('settings survive reload and invalid stored settings fall back safely', asy
   await expect(page.locator('#sensitivity-value')).toHaveText('30%');
   await page.reload();
   await menuReady(page);
+  // Picking a time of day moved the solo clock there, and it was kept.
   expect((await state(page)).atmosphere).toBe('night');
+  expect((await state(page)).hour).toBeLessThan(1);
   expect((await state(page)).quality).toBe('low');
   await page.locator('#menu-settings').click();
   await expect(page.locator('#sensitivity')).toHaveValue('0.3');
@@ -151,8 +159,39 @@ test('settings survive reload and invalid stored settings fall back safely', asy
   );
   await page.reload();
   await menuReady(page);
-  expect((await state(page)).atmosphere).toBe('sunset');
+  // A new solo game starts at nine in the morning.
+  expect((await state(page)).hour).toBe(9);
+  expect((await state(page)).atmosphere).toBe('day');
   await expect(page.locator('#error')).toBeHidden();
+});
+
+test('the menu rolls the credits and links to the repository and Patreon', async ({ page }) => {
+  await seed(page);
+  await page.goto('/');
+  await menuReady(page);
+  const repo = 'https://github.com/LearnerAnuprash/Solstice-Open-World-Game';
+  const patreon = 'https://www.patreon.com/c/anuprash';
+  await expect(page.locator('#menu .star-button')).toHaveAttribute('href', repo);
+  await expect(page.locator('#menu .patreon-button')).toHaveAttribute('href', patreon);
+  await expect(page.locator('#menu .support')).toContainText('Every dollar counts');
+  // The keyboard opens the credits, and Escape comes back to the same entry.
+  await page.locator('#menu-credits').focus();
+  await page.keyboard.press('Enter');
+  const credits = page.locator('#game-credits');
+  await expect(credits).toBeVisible();
+  // CC BY needs each author named, with the license.
+  for (const author of ['vicent091036', 'PuKkBuMXDD', 'David Sirera', 'Grzybek', 'jeremy'])
+    await expect(credits).toContainText(author);
+  await expect(credits.locator('a[href*="creativecommons.org/licenses/by/3.0"]')).toHaveCount(1);
+  await expect(credits.locator('.star-button')).toHaveAttribute('href', repo);
+  await expect(credits.locator('.patreon-button')).toHaveAttribute('href', patreon);
+  await page.keyboard.press('Escape');
+  await expect(credits).toBeHidden();
+  await expect(page.locator('#menu-credits')).toBeFocused();
+  await page.locator('#menu-privacy').click();
+  await expect(page.locator('#privacy')).toBeVisible();
+  await page.locator('#privacy-back').click();
+  await expect(page.locator('#privacy')).toBeHidden();
 });
 
 test('a new player has only fists, and nothing is free', async ({ page }) => {
@@ -165,6 +204,41 @@ test('a new player has only fists, and nothing is free', async ({ page }) => {
   await page.keyboard.press('2');
   await page.mouse.wheel(0, 150);
   expect((await state(page)).weapon).toBe('FISTS');
+});
+
+test('the gun shop sells guns empty, ammunition by the magazine, and a cheaper kit', async ({
+  page,
+}) => {
+  await loadGame(page);
+  const counter = (await state(page)).venues.find((v) => v.kind === 'gunshop')!.counter;
+  await page.keyboard.press('e');
+  await expect.poll(async () => (await state(page)).mode).toBe('walking');
+  await page.evaluate(({ x, z }) => window.solstice!.teleport(x, z, undefined, Math.PI), counter);
+  await expect.poll(async () => (await state(page)).prompt).toContain('weapons and ammunition');
+  await page.keyboard.press('e');
+  await expect(page.locator('#gun-shop')).toBeVisible();
+  // The pistol: $400 alone, or $450 with two magazines (24 rounds, $100 bought apart).
+  const gun = page.locator('#shop-list button[data-action="gun"][data-slot="1"]');
+  const kit = page.locator('#shop-list button[data-action="kit"][data-slot="1"]');
+  await expect(gun).toContainText('$400');
+  await expect(kit).toContainText('GUN + 24 RDS');
+  await expect(kit).toContainText('$450');
+  await expect(kit).toContainText('SAVE $50');
+  await kit.click();
+  await expect.poll(async () => (await state(page)).cash).toBe(50);
+  let now = await state(page);
+  expect(now.weapon).toBe('PISTOL');
+  expect([now.ammo, now.reserve]).toEqual([12, 12]);
+  // Owned: one magazine is $55, more than is left.
+  const one = page.locator('#shop-list button[data-action="ammo"][data-slot="1"][data-pack="1"]');
+  const two = page.locator('#shop-list button[data-action="ammo"][data-slot="1"][data-pack="2"]');
+  await expect(one).toContainText('$55');
+  await expect(two).toContainText('$100');
+  await expect(one).toBeDisabled();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#gun-shop')).toBeHidden();
+  now = await state(page);
+  expect(now.ownedWeapons).toEqual([1]);
 });
 
 test('weapon equipment, firing, reloading, stamina and corner meters work through controls', async ({
@@ -194,7 +268,7 @@ test('weapon equipment, firing, reloading, stamina and corner meters work throug
   await page.keyboard.down('f');
   await expect.poll(async () => (await state(page)).ammo).toBeLessThan(36);
   await page.keyboard.up('f');
-  await page.keyboard.press('t');
+  await page.keyboard.press('r');
   await expect.poll(async () => (await state(page)).reloading).toBeGreaterThan(0);
   await expect.poll(async () => (await state(page)).ammo).toBe(40);
   await page.keyboard.down('w');
@@ -229,17 +303,19 @@ test('appearance is selected before play, applied on foot and restored after rel
   await choose('complexion', 'dark');
   await choose('hair', 'buns');
   await choose('hairColor', 'auburn');
+  await choose('outfit', 'denim');
   const chosen = {
     body: 'female',
     complexion: 'dark',
     hair: 'buns',
     hairColor: 'auburn',
     beard: false,
+    outfit: 'denim',
   };
   await expect.poll(async () => (await state(page)).appearance).toEqual(chosen);
   await page.locator('#play-button').click();
   await expect(page.locator('#welcome')).toBeHidden();
-  await expect(page.locator('#vehicle-name')).toHaveText('AUDI R8');
+  await expect(page.locator('#vehicle-name')).toHaveText('VARENNE AXIS');
   await page.keyboard.press('e');
   await expect.poll(async () => (await state(page)).mode).toBe('walking');
   expect((await state(page)).appearance).toEqual(chosen);
@@ -296,4 +372,77 @@ test('scope and left fire work together, wheel changes weapons, and vitals stay 
   await page.waitForTimeout(250);
   await page.keyboard.up('w');
   expect(await page.locator('#health-meter').boundingBox()).toEqual(before);
+});
+
+test('three outfits to start; the clothes shop sells the rest and puts on the ones you have', async ({
+  page,
+}) => {
+  // Two loads of the world, one to buy and one to see it kept.
+  test.setTimeout(300_000);
+  await loadGame(page, { cash: 2000 });
+  // Only the starters are offered in the creator, and nothing is owned yet.
+  const start = await state(page);
+  expect(start.ownedOutfits).toEqual([]);
+  expect(start.mannequins).toBeGreaterThanOrEqual(7);
+  const shop = start.venues.find((v) => v.kind === 'clothes')!;
+  expect(shop).toBeTruthy();
+  await page.keyboard.press('e');
+  await expect.poll(async () => (await state(page)).mode).toBe('walking');
+  await page.evaluate(
+    ({ x, z }) => window.solstice!.teleport(x, z, undefined, Math.PI),
+    shop.counter,
+  );
+  await expect.poll(async () => (await state(page)).prompt).toContain('outfits');
+  await page.keyboard.press('e');
+  await expect(page.locator('#clothes-rack')).toBeVisible();
+  expect((await state(page)).rack).toBe(true);
+  // Every outfit is on the rails: the three starters to wear, the rest at their prices.
+  await expect(page.locator('#rack-list li')).toHaveCount(10);
+  await expect(page.locator('#rack-list li[data-id="tunic"] button')).toHaveText('WEARING');
+  // Trying on changes nothing that is kept; closing puts your own clothes back.
+  await page.locator('#rack-list li[data-id="warden"] .shop-info').click();
+  await expect(page.locator('#rack-list li[data-id="warden"]')).toHaveClass(/trying/);
+  expect((await state(page)).outfit).toBe('tunic');
+  // Too dear: the Nightstalker costs more than there is.
+  await expect(page.locator('#rack-list li[data-id="nightstalker"] button')).toBeDisabled();
+  await page.locator('#rack-list li[data-id="olive"] button').click();
+  await expect.poll(async () => (await state(page)).cash).toBe(1700);
+  const bought = await state(page);
+  expect(bought.ownedOutfits).toEqual(['olive']);
+  expect(bought.outfit).toBe('olive');
+  // With no wardrobe at home, the shop is where clothes you have are put on again.
+  await page.locator('#rack-list li[data-id="tunic"] button').click();
+  await expect.poll(async () => (await state(page)).outfit).toBe('tunic');
+  await page.locator('#rack-list li[data-id="olive"] button').click();
+  await expect.poll(async () => (await state(page)).outfit).toBe('olive');
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#clothes-rack')).toBeHidden();
+  // Kept across a reload, offline.
+  await page.reload();
+  await menuReady(page);
+  await page.locator('#menu-play').click();
+  await page.locator('#play-button').click();
+  await expect.poll(async () => (await state(page)).started).toBe(true);
+  const again = await state(page);
+  expect(again.ownedOutfits).toEqual(['olive']);
+  expect(again.outfit).toBe('olive');
+  expect(again.cash).toBe(1700);
+});
+
+test('Dr. Krosto is at work in his lab and talks to visitors', async ({ page }) => {
+  await loadGame(page);
+  const lab = (await state(page)).venues.find((v) => v.kind === 'lab')!;
+  expect(lab).toBeTruthy();
+  await page.keyboard.press('e');
+  await expect.poll(async () => (await state(page)).mode).toBe('walking');
+  await page.evaluate(({ x, z }) => window.solstice!.teleport(x, z - 3, undefined, 0), lab.door);
+  await expect.poll(async () => (await state(page)).krosto?.visible).toBe(true);
+  const krosto = (await state(page)).krosto!;
+  expect(['mix', 'hood', 'eat', 'board']).toContain(krosto.activity);
+  // Walk up to him: E has a word with him.
+  await page.evaluate(
+    ({ x, z }) => window.solstice!.teleport(x, z + 1.6, undefined, 0),
+    (await state(page)).krosto!,
+  );
+  await expect.poll(async () => (await state(page)).prompt).toBe('Talk to Dr. Krosto');
 });

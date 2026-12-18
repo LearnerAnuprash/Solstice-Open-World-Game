@@ -73,6 +73,10 @@ export interface RigState {
   clip?: string;
   /** Hold the clip on its first frame, as a still pose (seated in a vehicle). */
   still?: boolean;
+  /** Play the clip once and hold its last frame (sitting down, standing up). */
+  once?: boolean;
+  /** The walk to use at walking speeds, for someone with their own gait. */
+  walk?: string;
 }
 
 export class RigAnimator {
@@ -137,13 +141,13 @@ export class RigAnimator {
           : state.speed > 3
             ? 'Jog_Fwd_Loop'
             : state.speed > 0.15
-              ? 'Walk_Loop'
+              ? (state.walk ?? 'Walk_Loop')
               : (state.clip ?? 'Idle_Loop');
     this.current = name;
     this.base = this.transition(
       this.base,
       this.action(name, engaged && !state.dead ? 'lower' : 'full'),
-      !!state.dead,
+      !!state.dead || (!!state.once && name === state.clip),
     );
     if (state.still) this.base!.timeScale = 0;
     else if (!state.dead && state.speed > 0.15 && !state.airborne)

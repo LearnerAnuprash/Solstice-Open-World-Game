@@ -1,8 +1,10 @@
 import type { Atmosphere, Quality, SaveData } from '../core/types.js';
+import { daylight } from '../core/Daylight.js';
 import { element } from './HUD.js';
 
 export interface SettingsHooks {
   quality(quality: Quality): void;
+  /** A time of day was picked: solo, the clock jumps to it. */
   atmosphere(atmosphere: Atmosphere): void;
   sound(on: boolean): void;
   voices(mode: SaveData['voice']): void;
@@ -26,7 +28,7 @@ export class Settings {
     quality.value = data.quality;
     quality.addEventListener('change', () => hooks.quality(quality.value as Quality));
     const time = element<HTMLSelectElement>('time-setting');
-    time.value = data.atmosphere;
+    time.value = daylight(data.hour).phase;
     time.addEventListener('change', () => hooks.atmosphere(time.value as Atmosphere));
     const sound = element<HTMLInputElement>('sound');
     sound.checked = data.sound;

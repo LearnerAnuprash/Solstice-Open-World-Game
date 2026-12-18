@@ -286,6 +286,10 @@ async function release() {
     `tar -xzf /tmp/solstice-${id}.tgz -C ${dir} && rm /tmp/solstice-${id}.tgz`,
     `chown -R root:root ${dir} && chmod -R go-w ${dir}`,
     `bash ${dir}/deploy/aws/bootstrap.sh ${dir} ${out.PublicIp} ${out.Url} ${out.DataVolumeId} '${google}'`,
+    // The first start of the admin side prints its password once (unless ADMIN_PASSWORD
+    // set it); show that line here. Later releases print nothing.
+    'sleep 2',
+    "journalctl -u solstice --since '-10min' --no-pager | grep -E 'Admin password|ADMIN_PASSWORD' | tail -2 || true",
   ];
   console.log('Installing on the server…');
   await waitForAgent(out.InstanceId);

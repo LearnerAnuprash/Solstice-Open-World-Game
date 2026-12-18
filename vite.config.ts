@@ -8,8 +8,13 @@ export default defineConfig({
     host: '127.0.0.1',
     port: 5173,
     strictPort: true,
+    // The admin pages (/admin/login, /admin) are the game server's too.
     proxy: api
-      ? { '/api': { target: api }, '/ws': { target: api.replace(/^http/, 'ws'), ws: true } }
+      ? {
+          '/api': { target: api },
+          '/admin': { target: api },
+          '/ws': { target: api.replace(/^http/, 'ws'), ws: true },
+        }
       : undefined,
   },
   build: {

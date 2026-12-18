@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { Avatar } from './Avatar.js';
-import { OUTFITS, type Outfit } from './Outfit.js';
+import { UNIFORMS, type OutfitStyle } from '../../shared/outfits.js';
 import { weaponModel, releaseWeapon } from './WeaponModel.js';
 import { WEAPONS } from '../game/Weapons.js';
 import { crowdAppearance, type Appearance } from '../core/Appearance.js';
@@ -43,7 +43,8 @@ export interface Agent {
   weapon: THREE.Group | null;
   attack: number;
   appearance: Appearance;
-  outfit: Outfit;
+  /** A uniform, or null to wear the appearance's own outfit. */
+  outfit: OutfitStyle | null;
   /** Remove automatically once dead and out of sight, or once `despawn` is set and far away. */
   temporary: boolean;
   despawn: boolean;
@@ -64,16 +65,16 @@ export interface SpawnOptions {
   health?: number;
   temporary?: boolean;
   appearance?: Appearance;
-  outfit?: Outfit;
+  outfit?: OutfitStyle;
 }
 
-const ROLE_OUTFIT: Record<AgentRole, Outfit | null> = {
-  police: OUTFITS.police,
-  guard: OUTFITS.guard,
-  teller: OUTFITS.teller,
-  banker: { ...OUTFITS.teller, jacket: 0x3a3f4a, shirt: 0xdfe7ef },
-  clerk: OUTFITS.clerk,
-  gang: OUTFITS.gang,
+const ROLE_OUTFIT: Record<AgentRole, OutfitStyle | null> = {
+  police: UNIFORMS.police,
+  guard: UNIFORMS.guard,
+  teller: UNIFORMS.teller,
+  banker: { ...UNIFORMS.teller, peasant: 3 },
+  clerk: UNIFORMS.clerk,
+  gang: UNIFORMS.gang,
   contact: null,
 };
 const FIGHTERS = new Set<AgentRole>(['police', 'guard', 'gang']);
@@ -128,7 +129,7 @@ export class Agents {
       weapon: null,
       attack: 0,
       appearance: options.appearance ?? crowdAppearance(id * 7 + 3),
-      outfit: options.outfit ?? ROLE_OUTFIT[options.role] ?? OUTFITS.player,
+      outfit: options.outfit ?? ROLE_OUTFIT[options.role],
       temporary: options.temporary ?? false,
       despawn: false,
       deadTime: 0,
