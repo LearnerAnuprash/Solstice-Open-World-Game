@@ -1,20 +1,37 @@
 import * as THREE from 'three';
 import type { City } from './City.js';
-import { WORLD, VILLAGES, terrainHeight, biomeAt, BIOME_COLORS } from './Terrain.js';
+import {
+  WORLD,
+  CORE,
+  VILLAGES,
+  PASSES,
+  SNOW_LINE,
+  terrainHeight,
+  roadSamples,
+  biomeAt,
+  BIOME_COLORS,
+  type Biome,
+} from './Terrain.js';
 import { SUBURB } from '../../shared/homes.js';
 import { buildSuburb } from './Suburb.js';
 import { PRISM } from './Architecture.js';
 import { seededRandom } from '../core/math.js';
 import { buildGunStall } from './Venues.js';
+import type { Species } from './Vegetation.js';
 
-type Biome = ReturnType<typeof biomeAt>;
+const SNOW = new THREE.Color(0xeef2f6);
+
 const LAYER: Record<Biome, number> = {
   city: 0,
   countryside: 0,
   forest: 1,
   desert: 2,
   highlands: 3,
+  mountains: 3,
 };
+/** Inside the region as it was first laid out (see CORE). */
+const inCore = (x: number, z: number) =>
+  x >= CORE.minX && x <= CORE.maxX && z >= CORE.minZ && z <= CORE.maxZ;
 
 /** Rough rocks: noise-displaced icosahedra, textured with a photographed rock face. */
 function rockGeometry(seed: number) {
@@ -59,7 +76,7 @@ export function createRegion(city: City) {
     depth = WORLD.maxZ - WORLD.minZ;
   const geometry = new THREE.PlaneGeometry(width, depth, width / WORLD.step, depth / WORLD.step);
   geometry.rotateX(-Math.PI / 2);
-  geometry.translate((WORLD.maxX + WORLD.minX) / 2, 0, 0);
+  geometry.translate((WORLD.maxX + WORLD.minX) / 2, 0, (WORLD.maxZ + WORLD.minZ) / 2);
   const positions = geometry.attributes.position,
     colors: number[] = [],
     splat: number[] = [];
@@ -77,7 +94,6 @@ export function createRegion(city: City) {
       for (const dz of [-24, 0, 24]) weights[LAYER[biomeAt({ x: x + dx, z: z + dz })]] += 1;
     splat.push(...weights.map((w) => w / 9));
   }
-  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
   geometry.computeVertexNormals();
   // Steep ground shows rock whatever the biome.
   const normals = geometry.attributes.normal;
@@ -87,6 +103,22 @@ export function createRegion(city: City) {
     splat[i * 4 + 3] = Math.min(1, splat[i * 4 + 3] + steep);
   }
   geometry.setAttribute('splat', new THREE.Float32BufferAttribute(splat, 4));
+  // Snow lies on the high, gentler ground; cliffs stay bare rock.
+  const snow = new Float32Array(positions.count);
+  for (let i = 0; i < positions.count; i++) {
+    const y = positions.getY(i);
+    snow[i] =
+      THREE.MathUtils.smoothstep(y, SNOW_LINE - 30, SNOW_LINE + 50) *
+      THREE.MathUtils.smoothstep(normals.getY(i), 0.6, 0.86);
+    if (snow[i] > 0) {
+      color.fromArray(colors, i * 3).lerp(SNOW, snow[i]);
+      colors[i * 3] = color.r;
+      colors[i * 3 + 1] = color.g;
+      colors[i * 3 + 2] = color.b;
+    }
+  }
+  geometry.setAttribute('snow', new THREE.Float32BufferAttribute(snow, 1));
+  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
   const terrainMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1 });
   city.terrainMaterial = terrainMaterial;
   const mesh = new THREE.Mesh(geometry, terrainMaterial);
@@ -150,58 +182,13 @@ export function createRegion(city: City) {
       [680, 1250],
     ],
   ];
-  for (const route of routes) {
-    const curve = new THREE.CatmullRomCurve3(
-      route.map(([x, z]) => new THREE.Vector3(x, 0, z)),
-      false,
-      'centripetal',
-    );
-    const samples = curve.getSpacedPoints(Math.ceil(curve.getLength() / 5));
-    city.countryRoads.push(samples.map((p) => ({ x: p.x, z: p.z })));
-    const vertices: number[] = [],
-      uvs: number[] = [],
-      indices: number[] = [];
-    let travelled = 0;
-    samples.forEach((p, i) => {
-      const prev = samples[Math.max(0, i - 1)],
-        next = samples[Math.min(samples.length - 1, i + 1)];
-      const angle = Math.atan2(next.x - prev.x, next.z - prev.z);
-      if (i) travelled += p.distanceTo(samples[i - 1]);
-      for (const side of [-1, 1]) {
-        const x = p.x + Math.cos(angle) * 6 * side,
-          z = p.z - Math.sin(angle) * 6 * side;
-        vertices.push(x, terrainHeight(x, z) + 0.06, z);
-        uvs.push(side, travelled / 6);
-      }
-      if (i < samples.length - 1) {
-        const n = i * 2;
-        indices.push(n, n + 1, n + 2, n + 1, n + 3, n + 2);
-      }
-      if (i % 4 === 0) {
-        city.box(
-          p.x,
-          terrainHeight(p.x, p.z) + 0.1,
-          p.z,
-          0.16,
-          0.04,
-          3,
-          city.materials.yellow,
-          angle,
-        );
-      }
-    });
-    const road = new THREE.BufferGeometry();
-    road.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
-    road.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-    road.setIndex(indices);
-    road.computeVertexNormals();
-    const roadMesh = new THREE.Mesh(road, city.materials.countryRoad);
-    roadMesh.receiveShadow = true;
-    city.scene.add(roadMesh);
-  }
+  for (const route of routes) addRoad(city, roadSamples(route));
+  // The mountain roads are laid after the old scenery (see below), but known from the
+  // start so nothing is put down where they will run.
+  const passes = PASSES.map((line) => roadSamples(line));
+  const onPass = nearPoints(() => passes);
   buildSuburb(city);
-  const nearRoad = (x: number, z: number, clearance: number) =>
-    city.countryRoads.some((road) => road.some((p) => Math.hypot(p.x - x, p.z - z) < clearance));
+  const nearRoad = nearPoints(() => city.countryRoads);
   for (const village of VILLAGES) {
     for (let i = 0; i < 12; i++) {
       const angle = (i * Math.PI * 2) / 12;
@@ -257,69 +244,301 @@ export function createRegion(city: City) {
   city.landmark(970, -850, 'hospital');
   city.landmark(1700, 1055, 'school');
   city.venues.push(villageGunsmith(city, 1066, -888));
-  countryside(city, nearRoad);
+  countryside(city, nearRoad, onPass);
+  // The original region is generated exactly as it always was: the same random numbers
+  // in the same order, so its villages, forest and rocks stay where players know them
+  // (and where the server's copy of the village walls expects them). Only what would sit
+  // on a mountain road is left out, after its random numbers are drawn.
+  const plant = (species: Species, x: number, z: number, scale: number) => {
+    if (!onPass(x, z, 14)) city.plant(species, x, z, scale);
+  };
   // Dense woodland: Pine Hollow is a real forest, not a scattering of trees.
+  const coreWidth = CORE.maxX - CORE.minX,
+    coreDepth = CORE.maxZ - CORE.minZ;
   for (let i = 0; i < 9000; i++) {
-    const x = WORLD.minX + 30 + city.random() * (width - 60),
-      z = WORLD.minZ + 30 + city.random() * (depth - 60);
+    const x = CORE.minX + 30 + city.random() * (coreWidth - 60),
+      z = CORE.minZ + 30 + city.random() * (coreDepth - 60);
     if (biomeAt({ x, z }) !== 'forest' || nearRoad(x, z, 14)) continue;
     if (VILLAGES.some((v) => Math.hypot(x - v.x, z - v.z) < 145)) continue;
     const roll = city.random();
-    if (roll < 0.7) city.plant('conifer', x, z, 0.75 + city.random() * 0.6);
-    else if (roll < 0.85) city.plant('broadleaf', x, z, 0.8 + city.random() * 0.4);
-    else city.plant('shrub', x, z, 0.8 + city.random() * 0.7);
+    if (roll < 0.7) plant('conifer', x, z, 0.75 + city.random() * 0.6);
+    else if (roll < 0.85) plant('broadleaf', x, z, 0.8 + city.random() * 0.4);
+    else plant('shrub', x, z, 0.8 + city.random() * 0.7);
   }
   const rocks = [0, 1, 2].map((seed) => rockGeometry(seed + 11));
   for (let i = 0; i < 1500; i++) {
-    const x = WORLD.minX + 30 + city.random() * (width - 60),
-      z = WORLD.minZ + 30 + city.random() * (depth - 60);
+    const x = CORE.minX + 30 + city.random() * (coreWidth - 60),
+      z = CORE.minZ + 30 + city.random() * (coreDepth - 60);
     const biome = biomeAt({ x, z });
     if (biome === 'city' || VILLAGES.some((v) => Math.hypot(x - v.x, z - v.z) < 145)) continue;
     if (nearRoad(x, z, 18) || city.reserved.some((r) => Math.hypot(r.x - x, r.z - z) < r.radius))
       continue;
     const roll = city.random();
     if (biome === 'forest') {
-      if (roll < 0.82) city.plant('conifer', x, z, 0.8 + city.random() * 0.55);
-      else city.plant('broadleaf', x, z, 0.8 + city.random() * 0.4);
-      if (city.random() > 0.5) city.plant('shrub', x + 3, z + 2, 0.8 + city.random() * 0.6);
+      if (roll < 0.82) plant('conifer', x, z, 0.8 + city.random() * 0.55);
+      else plant('broadleaf', x, z, 0.8 + city.random() * 0.4);
+      if (city.random() > 0.5) plant('shrub', x + 3, z + 2, 0.8 + city.random() * 0.6);
     } else if (biome === 'countryside') {
-      if (roll < 0.55) city.plant('broadleaf', x, z, 0.75 + city.random() * 0.5);
-      else if (roll < 0.85) city.plant('shrub', x, z, 1 + city.random() * 0.8);
-      else city.plant('conifer', x, z, 0.6 + city.random() * 0.3);
+      if (roll < 0.55) plant('broadleaf', x, z, 0.75 + city.random() * 0.5);
+      else if (roll < 0.85) plant('shrub', x, z, 1 + city.random() * 0.8);
+      else plant('conifer', x, z, 0.6 + city.random() * 0.3);
     } else if (biome === 'desert' && roll < 0.55) {
-      if (roll < 0.3) city.plant('cactus', x, z, 0.8 + city.random() * 0.5);
-      else city.plant('shrub', x, z, 0.6 + city.random() * 0.4);
+      if (roll < 0.3) plant('cactus', x, z, 0.8 + city.random() * 0.5);
+      else plant('shrub', x, z, 0.6 + city.random() * 0.4);
     } else if (biome === 'highlands' && roll < 0.35) {
-      city.plant('conifer', x, z, 0.6 + city.random() * 0.4);
+      plant('conifer', x, z, 0.6 + city.random() * 0.4);
     } else {
       const size = 1.2 + city.random() * 3.6;
-      const y = terrainHeight(x, z);
-      city.batch.add(
-        rocks[i % 3],
-        city.materials.rock,
-        x,
-        y + size * 0.15,
-        z,
-        size,
-        size * 0.8,
-        size * 1.1,
-        city.random() * 6,
-      );
-      city.colliders.push({
-        minX: x - size * 0.75,
-        maxX: x + size * 0.75,
-        minZ: z - size * 0.75,
-        maxZ: z + size * 0.75,
-      });
+      const turn = city.random() * 6;
+      if (!onPass(x, z, 18)) boulder(city, rocks[i % 3], x, z, size, turn);
     }
   }
+  for (const road of passes) addRoad(city, road);
+  wilds(city, rocks, nearRoad);
+}
+
+/**
+ * Whether a place is within a distance of any of the roads' center points: a grid of the
+ * points, rebuilt whenever more road has been laid since.
+ */
+function nearPoints(roads: () => { x: number; z: number }[][]) {
+  const CELL = 64;
+  const key = (cx: number, cz: number) => (cx + 1024) * 2048 + (cz + 1024);
+  const grid = new Map<number, { x: number; z: number }[]>();
+  let indexed = -1;
+  return (x: number, z: number, clearance: number) => {
+    const list = roads();
+    let size = 0;
+    for (const road of list) size += road.length;
+    if (size !== indexed) {
+      grid.clear();
+      for (const road of list)
+        for (const p of road) {
+          const k = key(Math.floor(p.x / CELL), Math.floor(p.z / CELL));
+          let cell = grid.get(k);
+          if (!cell) grid.set(k, (cell = []));
+          cell.push(p);
+        }
+      indexed = size;
+    }
+    const reach = Math.ceil(clearance / CELL),
+      cx = Math.floor(x / CELL),
+      cz = Math.floor(z / CELL);
+    for (let i = cx - reach; i <= cx + reach; i++)
+      for (let j = cz - reach; j <= cz + reach; j++) {
+        const cell = grid.get(key(i, j));
+        if (cell) for (const p of cell) if (Math.hypot(p.x - x, p.z - z) < clearance) return true;
+      }
+    return false;
+  };
+}
+
+/** Lay a country road on the terrain: a 12 m ribbon with a dashed center line. */
+function addRoad(city: City, samples: { x: number; z: number }[]) {
+  city.countryRoads.push(samples);
+  const vertices: number[] = [],
+    uvs: number[] = [],
+    indices: number[] = [];
+  let travelled = 0;
+  samples.forEach((p, i) => {
+    const prev = samples[Math.max(0, i - 1)],
+      next = samples[Math.min(samples.length - 1, i + 1)];
+    const angle = Math.atan2(next.x - prev.x, next.z - prev.z);
+    if (i) travelled += Math.hypot(p.x - samples[i - 1].x, p.z - samples[i - 1].z);
+    for (const side of [-1, 1]) {
+      const x = p.x + Math.cos(angle) * 6 * side,
+        z = p.z - Math.sin(angle) * 6 * side;
+      vertices.push(x, terrainHeight(x, z) + 0.06, z);
+      uvs.push(side, travelled / 6);
+    }
+    if (i < samples.length - 1) {
+      const n = i * 2;
+      indices.push(n, n + 1, n + 2, n + 1, n + 3, n + 2);
+    }
+    if (i % 4 === 0) {
+      city.box(
+        p.x,
+        terrainHeight(p.x, p.z) + 0.1,
+        p.z,
+        0.16,
+        0.04,
+        3,
+        city.materials.yellow,
+        angle,
+      );
+    }
+  });
+  const road = new THREE.BufferGeometry();
+  road.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
+  road.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  road.setIndex(indices);
+  road.computeVertexNormals();
+  const roadMesh = new THREE.Mesh(road, city.materials.countryRoad);
+  roadMesh.receiveShadow = true;
+  city.scene.add(roadMesh);
+}
+
+/** A rock on the ground, half sunk, that walkers and cars go round. */
+function boulder(
+  city: City,
+  geometry: THREE.BufferGeometry,
+  x: number,
+  z: number,
+  size: number,
+  turn: number,
+  batch = city.batch,
+) {
+  const y = terrainHeight(x, z);
+  batch.add(
+    geometry,
+    city.materials.rock,
+    x,
+    y + size * 0.15,
+    z,
+    size,
+    size * 0.8,
+    size * 1.1,
+    turn,
+  );
+  city.colliders.push({
+    minX: x - size * 0.75,
+    maxX: x + size * 0.75,
+    minZ: z - size * 0.75,
+    maxZ: z + size * 0.75,
+  });
+}
+
+/**
+ * The land beyond the first region, with its own random numbers: pine forest up the
+ * valleys of the Kestrel Peaks and the Ironspine Range below the tree line, scree and
+ * boulders above it, cactus and scrub among the Red Mesa buttes, and the Kestrel Lookout
+ * at the top of the pass.
+ */
+function wilds(
+  city: City,
+  rocks: THREE.BufferGeometry[],
+  nearRoad: (x: number, z: number, clearance: number) => boolean,
+) {
+  const rng = seededRandom(7331);
+  const slope = (x: number, z: number) =>
+    Math.hypot(
+      terrainHeight(x + 4, z) - terrainHeight(x - 4, z),
+      terrainHeight(x, z + 4) - terrainHeight(x, z - 4),
+    ) / 8;
+  for (let i = 0; i < 16000; i++) {
+    const x = WORLD.minX + 40 + rng() * (WORLD.maxX - WORLD.minX - 80),
+      z = WORLD.minZ + 40 + rng() * (WORLD.maxZ - WORLD.minZ - 80);
+    const roll = rng(),
+      scale = rng();
+    if (inCore(x, z) || nearRoad(x, z, 16)) continue;
+    const biome = biomeAt({ x, z }),
+      y = terrainHeight(x, z),
+      steep = slope(x, z);
+    if (biome === 'mountains') {
+      // Pines thin out toward the tree line and give up on cliffs.
+      const treeLine = 1 - THREE.MathUtils.smoothstep(y, 170, SNOW_LINE - 20);
+      if (steep < 0.75 && roll < 0.62 * treeLine)
+        city.plant('conifer', x, z, 0.7 + scale * 0.65, 1);
+      else if (roll > 0.9)
+        boulder(city, rocks[i % 3], x, z, 1.5 + scale * 4.5, roll * 40, city.distant);
+    } else if (biome === 'desert') {
+      if (roll < 0.05) city.plant('cactus', x, z, 0.8 + scale * 0.6, 1);
+      else if (roll < 0.11) city.plant('shrub', x, z, 0.6 + scale * 0.5, 1);
+      else if (roll < 0.14)
+        boulder(city, rocks[i % 3], x, z, 1.2 + scale * 3, roll * 40, city.distant);
+    } else if (biome === 'countryside') {
+      if (roll < 0.06) city.plant('broadleaf', x, z, 0.75 + scale * 0.5, 1);
+      else if (roll < 0.12) city.plant('shrub', x, z, 0.9 + scale * 0.7, 1);
+    } else if (roll < 0.25) city.plant('conifer', x, z, 0.7 + scale * 0.5, 1);
+  }
+  lookout(city);
+}
+
+/**
+ * The Kestrel Lookout, at the top of the pass road: a stone hut with a tin roof, a
+ * railed viewing deck over the drop, and a radio mast with a lamp at the top.
+ */
+function lookout(city: City) {
+  const m = city.materials;
+  const end = PASSES[0][PASSES[0].length - 1];
+  const x = end[0] + 26,
+    z = end[1] - 4;
+  const y = terrainHeight(x, z);
+  // A level stone platform the hut and deck stand on, its front at the road.
+  city.box(x, y - 1.2, z, 22, 3, 16, m.stone);
+  city.surfaces.add({ minX: x - 11, maxX: x + 11, minZ: z - 8, maxZ: z + 8, y: y + 0.3 });
+  city.colliders.push({
+    minX: x - 11,
+    maxX: x + 11,
+    minZ: z - 8,
+    maxZ: z + 8,
+    minY: -1000,
+    maxY: y + 0.3,
+  });
+  city.box(x - 4, y + 2, z - 3, 8, 3.4, 6, city.facades.stucco);
+  city.colliders.push({ minX: x - 8, maxX: x, minZ: z - 6, maxZ: z, minY: y, maxY: y + 3.7 });
+  city.solids.push({ minX: x - 8, maxX: x, minY: y, maxY: y + 3.7, minZ: z - 6, maxZ: z });
+  const roof = PRISM.clone().rotateY(Math.PI / 2);
+  city.batch.add(roof, m.corrugated, x - 4, y + 4.25, z - 3, 9, 1.3, 7);
+  roof.dispose();
+  city.box(x - 4, y + 1.3, z + 0.05, 1.1, 2.2, 0.12, m.wood);
+  city.addSign('KESTREL LOOKOUT', '#ffe1a8', x - 4, y + 3.15, z + 0.08, 6.5, 0.7, 0);
+  // The deck's railing, open on the road side.
+  for (const [rx, rz, w, d] of [
+    [x + 6, z - 7.9, 10, 0.08],
+    [x + 10.9, z, 0.08, 16],
+    [x + 6, z + 7.9, 10, 0.08],
+  ]) {
+    city.box(rx, y + 1.3, rz, w, 0.06, d, m.metal);
+    city.box(rx, y + 0.8, rz, w, 0.04, d, m.metal);
+    city.colliders.push({
+      minX: rx - w / 2 - 0.05,
+      maxX: rx + w / 2 + 0.05,
+      minZ: rz - d / 2 - 0.05,
+      maxZ: rz + d / 2 + 0.05,
+      minY: y,
+      maxY: y + 1.35,
+    });
+  }
+  for (let k = 0; k <= 8; k++) {
+    city.box(x + 1 + k * 1.24, y + 0.95, z - 7.9, 0.06, 1.3, 0.06, m.metal);
+    city.box(x + 1 + k * 1.24, y + 0.95, z + 7.9, 0.06, 1.3, 0.06, m.metal);
+  }
+  for (let k = 0; k <= 12; k++)
+    city.box(x + 10.9, y + 0.95, z - 7.9 + k * 1.32, 0.06, 1.3, 0.06, m.metal);
+  city.bench(x + 6, z + 4);
+  city.bench(x + 6, z - 4);
+  // The radio mast: a lattice of four legs braced every few meters, a lamp at the top.
+  const mx = x - 6,
+    mz = z + 5,
+    height = 34;
+  for (const [dx, dz] of [
+    [-0.8, -0.8],
+    [0.8, -0.8],
+    [-0.8, 0.8],
+    [0.8, 0.8],
+  ])
+    city.box(mx + dx * 0.6, y + height / 2, mz + dz * 0.6, 0.12, height, 0.12, m.metal);
+  for (let h = 2; h < height; h += 2.5) {
+    city.box(mx, y + h, mz - 0.48, 1, 0.06, 0.06, m.metal);
+    city.box(mx, y + h, mz + 0.48, 1, 0.06, 0.06, m.metal);
+    city.box(mx - 0.48, y + h, mz, 0.06, 0.06, 1, m.metal);
+    city.box(mx + 0.48, y + h, mz, 0.06, 0.06, 1, m.metal);
+  }
+  city.box(mx, y + height + 0.3, mz, 0.4, 0.6, 0.4, m.pink);
+  city.colliders.push({ minX: mx - 0.6, maxX: mx + 0.6, minZ: mz - 0.6, maxZ: mz + 0.6 });
+  city.buildings.push({ x: mx, z: mz, width: 1.2, depth: 1.2, height, kind: 'house' });
 }
 
 /**
  * Working countryside: farmsteads with barns, silos, crop fields and hay; power lines
  * along the eastern highway; wind turbines on the northern ridge; roadside billboards.
  */
-function countryside(city: City, nearRoad: (x: number, z: number, clearance: number) => boolean) {
+function countryside(
+  city: City,
+  nearRoad: (x: number, z: number, clearance: number) => boolean,
+  onPass: (x: number, z: number, clearance: number) => boolean,
+) {
   const m = city.materials;
   const barnRed = new THREE.MeshStandardMaterial({ color: 0xa8483a, roughness: 0.9 });
   barnRed.userData.uv = { u: 2, v: 2 };
@@ -439,7 +658,7 @@ function countryside(city: City, nearRoad: (x: number, z: number, clearance: num
     const a = Math.atan2(q.x - p.x, q.z - p.z);
     const x = p.x + Math.cos(a) * 11,
       z = p.z - Math.sin(a) * 11;
-    if (nearRoad(x, z, 8.5)) {
+    if (nearRoad(x, z, 8.5) || onPass(x, z, 8.5)) {
       previous = null;
       continue;
     }

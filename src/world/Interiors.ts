@@ -16,6 +16,11 @@ export interface Rect {
 }
 
 const BOX = new THREE.BoxGeometry(1, 1, 1);
+/**
+ * A sill under a doorway no taller than this is a threshold: it is stepped over, not
+ * walked into. Taller sills (shop windows) still block.
+ */
+export const THRESHOLD = 0.35;
 
 /**
  * Builds walk-in architecture: walls with door and window openings, floor slabs with
@@ -61,7 +66,11 @@ export class InteriorBuilder {
     openings: Opening[] = [],
     thickness = 0.3,
   ) {
-    for (const [a, b, ya, yb] of this.pieces(x0, x1, y0, y1, openings)) {
+    for (const [a, b, ya, yb, sill] of this.pieces(x0, x1, y0, y1, openings)) {
+      if (sill) {
+        this.threshold(a, b, ya, yb, z - thickness / 2 - 0.05, z + thickness / 2 + 0.05, outer);
+        continue;
+      }
       if (outer) {
         this.block(a, b, ya, yb, ...this.span(z, thickness, outside, 'outer'), outer);
         this.block(a, b, ya, yb, ...this.span(z, thickness, outside, 'inner'), inner, false);
@@ -81,7 +90,11 @@ export class InteriorBuilder {
     openings: Opening[] = [],
     thickness = 0.3,
   ) {
-    for (const [a, b, ya, yb] of this.pieces(z0, z1, y0, y1, openings)) {
+    for (const [a, b, ya, yb, sill] of this.pieces(z0, z1, y0, y1, openings)) {
+      if (sill) {
+        this.threshold(x - thickness / 2 - 0.05, x + thickness / 2 + 0.05, ya, yb, a, b, outer);
+        continue;
+      }
       if (outer) {
         const [o0, o1] = this.span(x, thickness, outside, 'outer');
         const [i0, i1] = this.span(x, thickness, outside, 'inner');
@@ -90,17 +103,45 @@ export class InteriorBuilder {
       } else this.block(x - thickness / 2, x + thickness / 2, ya, yb, a, b, inner);
     }
   }
-  /** Split a wall into the pieces around its openings. */
+  /**
+   * A doorstep: drawn and stood on, but never in the way. It sticks out a little either
+   * side of the wall so the step up happens on it, not against the wall's edge.
+   */
+  private threshold(
+    minX: number,
+    maxX: number,
+    minY: number,
+    maxY: number,
+    minZ: number,
+    maxZ: number,
+    material: THREE.Material | null,
+  ) {
+    const m = this.city.materials;
+    this.block(minX, maxX, minY, maxY, minZ, maxZ, material ?? m.stone, false);
+    this.city.surfaces.add({ minX, maxX, minZ, maxZ, y: maxY });
+    this.city.solids.push({ minX, maxX, minY, maxY, minZ, maxZ });
+  }
+  /**
+   * Split a wall into the pieces around its openings. The last value marks a low sill
+   * under a doorway (see THRESHOLD), which is a step rather than a wall.
+   */
   private pieces(a: number, b: number, y0: number, y1: number, openings: Opening[]) {
-    const result: [number, number, number, number][] = [];
+    const result: [number, number, number, number, boolean][] = [];
     let cursor = a;
     for (const opening of [...openings].sort((p, q) => p.from - q.from)) {
-      if (opening.from > cursor) result.push([cursor, opening.from, y0, y1]);
-      if (opening.bottom > y0) result.push([opening.from, opening.to, y0, opening.bottom]);
-      if (opening.top < y1) result.push([opening.from, opening.to, opening.top, y1]);
+      if (opening.from > cursor) result.push([cursor, opening.from, y0, y1, false]);
+      if (opening.bottom > y0)
+        result.push([
+          opening.from,
+          opening.to,
+          y0,
+          opening.bottom,
+          opening.bottom - y0 <= THRESHOLD,
+        ]);
+      if (opening.top < y1) result.push([opening.from, opening.to, opening.top, y1, false]);
       cursor = Math.max(cursor, opening.to);
     }
-    if (cursor < b) result.push([cursor, b, y0, y1]);
+    if (cursor < b) result.push([cursor, b, y0, y1, false]);
     return result;
   }
   /** Outer skin carries most of the thickness; the plaster skin is a thin inner layer. */

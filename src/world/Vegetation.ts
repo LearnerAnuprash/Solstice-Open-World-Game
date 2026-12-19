@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { shadowOnly, type ShadowCaster } from './StaticBatch.js';
+import { shadowOnly, type ShadowCaster, type DetailChunk } from './StaticBatch.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { seededRandom } from '../core/math.js';
 
@@ -11,6 +11,8 @@ import { seededRandom } from '../core/math.js';
  */
 export type Species = 'broadleaf' | 'conifer' | 'palm' | 'shrub' | 'cactus';
 const VARIANTS = 3;
+/** Side of the cells the far ranges' trees are drawn in. */
+const FAR = 800;
 
 /** A piece of wood someone could hold on to: a tapered cylinder, in the tree's own frame. */
 export interface Limb {
@@ -35,6 +37,8 @@ interface Placement {
   scale: number;
   angle: number;
   variant: number;
+  /** Trees in the same region share one instanced mesh, so a region out of view is skipped. */
+  region: number;
 }
 /** A limb placed in the world, with what a climber needs to follow it. */
 export interface TreeLimb extends Limb {
@@ -360,6 +364,19 @@ const REVEAL = /* glsl */ `#include <clipping_planes_fragment>
     if (clear > fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))))
       discard;
   }`;
+/**
+ * Mipmaps average leaves with the gaps between them, so far off a crown's alpha sinks under
+ * the alpha test and only its trunk is left standing: give alpha back as the texture shrinks.
+ */
+const KEEP_COVERAGE = /* glsl */ `#include <map_fragment>
+  #ifdef USE_MAP
+  {
+    vec2 texel = vMapUv * vec2(textureSize(map, 0));
+    vec2 dx = dFdx(texel), dy = dFdy(texel);
+    float lod = max(0.0, 0.5 * log2(max(dot(dx, dx), dot(dy, dy))));
+    diffuseColor.a *= 1.0 + lod * 0.25;
+  }
+  #endif`;
 /** Each species variant is built from its own fixed seed, so every game grows the same trees. */
 const seedOf = (species: Species, variant: number) => species.length * 977 + variant * 131;
 /** Trees a person could try to climb, filed in 12 m squares. */
@@ -377,6 +394,11 @@ export class Vegetation {
   readonly cactusSkin = new THREE.MeshStandardMaterial({ color: 0x5d7a49, roughness: 0.75 });
   readonly foliage = new Map<Species, THREE.MeshStandardMaterial>();
   readonly casters: ShadowCaster[] = [];
+  /**
+   * The far ranges' trees, in big cells the city shows only within sight: the haze hides
+   * them long before, and one mesh for all of them would always be in view.
+   */
+  readonly distant: DetailChunk[] = [];
   /**
    * Leaves step out of the view: those right at the camera always, and while someone climbs,
    * those on the line from the camera to them (`focus`, in view space; `tube` its radius).
@@ -402,12 +424,13 @@ export class Vegetation {
             'void main() {',
             'uniform vec3 revealFocus;\nuniform float revealTube;\nvoid main() {',
           )
-          .replace('#include <clipping_planes_fragment>', REVEAL);
+          .replace('#include <clipping_planes_fragment>', REVEAL)
+          .replace('#include <map_fragment>', KEEP_COVERAGE);
       };
       this.foliage.set(species, material);
     }
   }
-  add(species: Species, x: number, y: number, z: number, scale = 1) {
+  add(species: Species, x: number, y: number, z: number, scale = 1, region = 0) {
     this.climbIndex = null;
     if (!this.placements.has(species)) this.placements.set(species, []);
     this.placements.get(species)!.push({
@@ -417,6 +440,7 @@ export class Vegetation {
       scale,
       angle: this.random() * Math.PI * 2,
       variant: Math.floor(this.random() * VARIANTS),
+      region,
     });
   }
   get count() {
@@ -526,32 +550,52 @@ export class Vegetation {
     };
     for (const [species, list] of this.placements) {
       for (let variant = 0; variant < VARIANTS; variant++) {
-        const all = list.filter((p) => p.variant === variant);
-        if (!all.length) continue;
+        const ofVariant = list.filter((p) => p.variant === variant);
+        if (!ofVariant.length) continue;
         const template = BUILDERS[species](seedOf(species, variant));
         this.skeletons.set(`${species}:${variant}`, template.limbs);
         const woodMaterial =
           species === 'palm' ? this.palmBark : species === 'cactus' ? this.cactusSkin : this.bark;
         const parts: [THREE.BufferGeometry, THREE.Material][] = [[template.wood, woodMaterial]];
         if (template.leaves) parts.push([template.leaves, this.foliage.get(species)!]);
-        const cells = new Map<string, Placement[]>();
-        for (const p of all) {
-          const key = cell(p);
-          if (!cells.has(key)) cells.set(key, []);
-          cells.get(key)!.push(p);
-        }
-        for (const [geometry, material] of parts) {
-          const mesh = instanced(geometry, material, all);
-          mesh.castShadow = false;
-          mesh.receiveShadow = true;
-          mesh.name = `Vegetation • ${species}`;
-          scene.add(mesh);
-          for (const [key, instances] of cells) {
-            const caster = shadowOnly(instanced(geometry, material, instances));
-            caster.name = `Vegetation shadow • ${species}`;
-            scene.add(caster);
-            const [cx, cz] = key.split(',').map(Number);
-            this.casters.push({ mesh: caster, x: (cx + 0.5) * 200, z: (cz + 0.5) * 200 });
+        for (const region of new Set(ofVariant.map((p) => p.region))) {
+          const all = ofVariant.filter((p) => p.region === region);
+          const cells = new Map<string, Placement[]>();
+          for (const p of all) {
+            const key = cell(p);
+            if (!cells.has(key)) cells.set(key, []);
+            cells.get(key)!.push(p);
+          }
+          // The first region's trees are drawn as one mesh a part; the far ranges' by cell.
+          const groups = new Map<string, Placement[]>();
+          for (const p of all) {
+            const key = region ? `${Math.floor(p.x / FAR)},${Math.floor(p.z / FAR)}` : '';
+            if (!groups.has(key)) groups.set(key, []);
+            groups.get(key)!.push(p);
+          }
+          for (const [geometry, material] of parts) {
+            for (const [key, list] of groups) {
+              const mesh = instanced(geometry, material, list);
+              mesh.castShadow = false;
+              mesh.receiveShadow = true;
+              mesh.name = `Vegetation • ${species}`;
+              scene.add(mesh);
+              if (!region) continue;
+              const [cx, cz] = key.split(',').map(Number);
+              this.distant.push({
+                meshes: [mesh],
+                x: (cx + 0.5) * FAR,
+                z: (cz + 0.5) * FAR,
+                half: FAR / 2,
+              });
+            }
+            for (const [key, instances] of cells) {
+              const caster = shadowOnly(instanced(geometry, material, instances));
+              caster.name = `Vegetation shadow • ${species}`;
+              scene.add(caster);
+              const [cx, cz] = key.split(',').map(Number);
+              this.casters.push({ mesh: caster, x: (cx + 0.5) * 200, z: (cz + 0.5) * 200 });
+            }
           }
         }
       }

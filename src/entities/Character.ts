@@ -254,6 +254,7 @@ export class Character {
         pitch: input.pitch - this.recoil,
         reload: this.arsenal.reloading > 0,
       });
+    else if (pose.ladder) this.avatar?.ladder(pose.phase, dt);
     else this.avatar?.climb(pose.phase, dt);
   }
   equip(slot: number) {

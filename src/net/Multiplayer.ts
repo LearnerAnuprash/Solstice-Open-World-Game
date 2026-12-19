@@ -721,13 +721,14 @@ export class Multiplayer {
       }
       const armed = !!WEAPONS[b.weapon]?.magazine;
       if (climb) {
-        remote.climbPhase += (Math.abs(climb.rate) * dt * Math.PI * 2) / 0.9;
+        remote.climbPhase += (Math.abs(climb.rate) * dt * Math.PI * 2) / (climb.ladder ? 0.6 : 0.9);
         if (climb.perch)
           avatar.perch(dt, {
             armed: armed && b.aiming,
             aiming: b.aiming,
             sword: WEAPONS[b.weapon]?.kind === 'sword',
           });
+        else if (climb.ladder) avatar.ladder(remote.climbPhase, dt);
         else avatar.climb(remote.climbPhase, dt);
       } else if (!inside)
         avatar.pose(0, b.dead ? 0 : Math.abs(remote.speed), armed && b.aiming, 0, false, dt, {

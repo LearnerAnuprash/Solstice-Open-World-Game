@@ -520,6 +520,31 @@ export class Avatar {
     this.turn('neck_01', 0.3);
     this.turn('Head', 0.2);
   }
+  /**
+   * On a ladder: upright, hands on the rails and feet on the rungs. A hand reaches up a
+   * rung as the opposite foot steps, as `phase` goes round.
+   */
+  ladder(phase: number, dt: number) {
+    this.pose(0, 0, false, 0, false, dt, { clip: 'Idle_Loop', still: true });
+    if (!this.animator) return;
+    const reach = Math.sin(phase);
+    for (const [side, sign] of [
+      ['l', -1],
+      ['r', 1],
+    ] as const) {
+      const hand = 0.5 + 0.5 * reach * (side === 'l' ? 1 : -1);
+      const step = 1 - hand;
+      this.turn(`thigh_${side}`, sign * 0.08, 'z');
+      this.turn(`thigh_${side}`, 0.35 + 0.95 * step);
+      this.turn(`calf_${side}`, -0.45 - 1.05 * step);
+      this.turn(`foot_${side}`, 0.3);
+      this.turn(`upperarm_${side}`, -sign * 0.12, 'z');
+      this.turn(`upperarm_${side}`, 1.75 + 0.7 * hand);
+      this.turn(`lowerarm_${side}`, -0.95 + 0.6 * hand);
+    }
+    this.turn('spine_01', 0.05);
+    this.turn('neck_01', 0.18);
+  }
   /** Astride a branch: legs down either side of it; the arms free to hold a weapon. */
   perch(dt: number, extra: Partial<RigState>) {
     this.pose(0, 0, !!extra.armed, extra.attack ?? 0, false, dt, {
