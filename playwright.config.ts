@@ -15,7 +15,10 @@ export default defineConfig({
   use: {
     baseURL: 'http://127.0.0.1:5173',
     viewport: { width: 1000, height: 700 },
-    launchOptions: { executablePath, args: ['--no-sandbox', '--enable-unsafe-swiftshader'] },
+    launchOptions: {
+      ...(executablePath && { executablePath }),
+      args: ['--no-sandbox', '--enable-unsafe-swiftshader'],
+    },
     screenshot: 'only-on-failure',
   },
   webServer: {

@@ -70,7 +70,7 @@ export interface RigState {
   dead?: boolean;
   pitch?: number;
   /** Full-body loop to play while standing still, such as talking or cowering. */
-  clip?: string;
+  clip?: string | undefined;
   /** Hold the clip on its first frame, as a still pose (seated in a vehicle). */
   still?: boolean;
   /** Play the clip once and hold its last frame (sitting down, standing up). */

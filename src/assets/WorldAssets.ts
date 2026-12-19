@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import type { Position2D } from '../core/types.js';
 
 const base = `${import.meta.env?.BASE_URL ?? '/'}assets/cc0/`;
 
@@ -155,46 +156,99 @@ export interface PropPlacement {
   scale?: number;
 }
 
-/** Collects furniture placements while buildings are generated, then instances them. */
+/** Side of the square cells furniture is instanced by. */
+const FURNITURE_CELL = 280;
+/**
+ * Furniture is drawn (and casts shadows) only this near the player, from a cell's nearest
+ * edge: the photographed models are thousands of triangles apiece, small, and mostly indoors.
+ */
+const FURNITURE_RANGE = 220;
+
+/** One cell's furniture: all its instanced models, shown and hidden together. */
+interface FurnitureCell {
+  x: number;
+  z: number;
+  half: number;
+  root: THREE.Group;
+}
+
+/**
+ * Collects furniture placements while buildings are generated, then instances them by cell,
+ * so the camera and the sun's shadows skip every cell out of view or out of range.
+ */
 export class PropPlacer {
   readonly placements: PropPlacement[] = [];
+  private readonly cells: FurnitureCell[] = [];
+  /** Where the player was last seen, so cells built later start out right. */
+  private focus: Position2D | null = null;
   add(placement: PropPlacement) {
     this.placements.push(placement);
   }
   build(scene: THREE.Scene, assets: WorldAssets) {
-    const groups = new Map<PropName, PropPlacement[]>();
+    const cells = new Map<string, Map<PropName, PropPlacement[]>>();
     for (const placement of this.placements) {
-      if (!groups.has(placement.name)) groups.set(placement.name, []);
-      groups.get(placement.name)!.push(placement);
+      const key = `${Math.floor(placement.x / FURNITURE_CELL)},${Math.floor(placement.z / FURNITURE_CELL)}`;
+      let byName = cells.get(key);
+      if (!byName) cells.set(key, (byName = new Map()));
+      let list = byName.get(placement.name);
+      if (!list) byName.set(placement.name, (list = []));
+      list.push(placement);
     }
     const matrix = new THREE.Matrix4(),
       rotation = new THREE.Quaternion(),
-      up = new THREE.Vector3(0, 1, 0);
-    for (const [name, list] of groups) {
-      const template = assets.props.get(name);
-      if (!template) continue;
-      for (const part of template.parts) {
-        const mesh = new THREE.InstancedMesh(part.geometry, part.material, list.length);
-        list.forEach((placement, index) => {
-          const scale =
-            placement.scale ??
-            (placement.height
-              ? placement.height / template.size.y
-              : placement.width
-                ? placement.width / template.size.x
-                : 1);
-          matrix.compose(
-            new THREE.Vector3(placement.x, placement.y, placement.z),
-            rotation.setFromAxisAngle(up, placement.angle),
-            new THREE.Vector3(scale, scale, scale),
-          );
-          mesh.setMatrixAt(index, matrix);
-        });
-        mesh.castShadow = mesh.receiveShadow = true;
-        mesh.computeBoundingSphere();
-        mesh.name = `Prop • ${name}`;
-        scene.add(mesh);
+      up = new THREE.Vector3(0, 1, 0),
+      position = new THREE.Vector3(),
+      size = new THREE.Vector3();
+    for (const [key, byName] of cells) {
+      const [cx = 0, cz = 0] = key.split(',').map(Number);
+      const root = new THREE.Group();
+      root.name = `Furniture ${key}`;
+      for (const [name, list] of byName) {
+        const template = assets.props.get(name);
+        if (!template) continue;
+        for (const part of template.parts) {
+          const mesh = new THREE.InstancedMesh(part.geometry, part.material, list.length);
+          list.forEach((placement, index) => {
+            const scale =
+              placement.scale ??
+              (placement.height
+                ? placement.height / template.size.y
+                : placement.width
+                  ? placement.width / template.size.x
+                  : 1);
+            matrix.compose(
+              position.set(placement.x, placement.y, placement.z),
+              rotation.setFromAxisAngle(up, placement.angle),
+              size.setScalar(scale),
+            );
+            mesh.setMatrixAt(index, matrix);
+          });
+          mesh.castShadow = mesh.receiveShadow = true;
+          mesh.matrixAutoUpdate = false;
+          mesh.computeBoundingSphere();
+          mesh.name = `Prop • ${name}`;
+          root.add(mesh);
+        }
       }
+      if (!root.children.length) continue;
+      root.visible = false;
+      scene.add(root);
+      this.cells.push({
+        x: (cx + 0.5) * FURNITURE_CELL,
+        z: (cz + 0.5) * FURNITURE_CELL,
+        half: FURNITURE_CELL / 2,
+        root,
+      });
+    }
+    if (this.focus) this.show(this.focus);
+  }
+  /** Draw only the cells within range of `focus`. */
+  show(focus: Position2D) {
+    this.focus = { x: focus.x, z: focus.z };
+    for (const cell of this.cells) {
+      const dx = Math.max(0, Math.abs(focus.x - cell.x) - cell.half),
+        dz = Math.max(0, Math.abs(focus.z - cell.z) - cell.half);
+      cell.root.visible = Math.hypot(dx, dz) < FURNITURE_RANGE;
     }
   }
 }

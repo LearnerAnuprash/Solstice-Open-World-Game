@@ -1,7 +1,7 @@
 import * as THREE from 'three';
-import { shadowOnly, type ShadowCaster, type DetailChunk } from './StaticBatch.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { seededRandom } from '../core/math.js';
+import type { Position2D } from '../core/types.js';
 
 /**
  * Procedural trees built like game foliage: tapered bark limbs with photographed bark,
@@ -11,8 +11,17 @@ import { seededRandom } from '../core/math.js';
  */
 export type Species = 'broadleaf' | 'conifer' | 'palm' | 'shrub' | 'cactus';
 const VARIANTS = 3;
-/** Side of the cells the far ranges' trees are drawn in. */
-const FAR = 800;
+/** Side of the square cells trees are drawn by, so a cell out of view or out of sight is skipped. */
+const CELL = 800;
+/** Trees within this distance of the player are drawn in full and cast shadows. */
+const DETAIL_RANGE = 180;
+/** Beyond this distance from a cell's nearest edge the haze has hidden its trees. */
+const SIGHT = 1500;
+/**
+ * How finely a tree is built: `full` near the player; `plain`, with fewer sides and flat
+ * blades, for the many seen from afar, where it looks the same for a fraction of the cost.
+ */
+type Detail = 'full' | 'plain';
 
 /** A piece of wood someone could hold on to: a tapered cylinder, in the tree's own frame. */
 export interface Limb {
@@ -37,8 +46,25 @@ interface Placement {
   scale: number;
   angle: number;
   variant: number;
-  /** Trees in the same region share one instanced mesh, so a region out of view is skipped. */
-  region: number;
+}
+/** One species' trees in a cell, shared out between the full and the plain build. */
+interface TreeGroup {
+  placements: Placement[];
+  /** Each placement's transform, 16 numbers apiece, in `placements` order. */
+  matrices: Float32Array;
+  /** Wood and leaves of each variant in full: the trees within DETAIL_RANGE. */
+  full: { variant: number; mesh: THREE.InstancedMesh }[];
+  /** Wood and leaves in the plain build, every variant alike: all the other trees. */
+  plain: THREE.InstancedMesh[];
+}
+interface TreeCell {
+  x: number;
+  z: number;
+  half: number;
+  root: THREE.Group;
+  groups: TreeGroup[];
+  /** Whether some of the cell's trees are drawn in full just now. */
+  split: boolean;
 }
 /** A limb placed in the world, with what a climber needs to follow it. */
 export interface TreeLimb extends Limb {
@@ -113,8 +139,9 @@ function blade(
   droop: number,
   tilt: number,
   crown: THREE.Vector3,
+  segments = 4,
 ) {
-  const geometry = new THREE.PlaneGeometry(width, length, 1, 4);
+  const geometry = new THREE.PlaneGeometry(width, length, 1, segments);
   geometry.translate(0, length / 2, 0);
   const position = geometry.attributes.position;
   for (let i = 0; i < position.count; i++) {
@@ -127,7 +154,8 @@ function blade(
   return crownNormals(geometry, crown, 0.6, 0.5).toNonIndexed();
 }
 
-function broadleaf(seed: number): Template {
+function broadleaf(seed: number, detail: Detail): Template {
+  const plain = detail === 'plain';
   const rng = seededRandom(seed);
   const wood: THREE.BufferGeometry[] = [],
     leaves: THREE.BufferGeometry[] = [];
@@ -143,7 +171,7 @@ function broadleaf(seed: number): Template {
       trunk: true,
     },
   ];
-  wood.push(limb(new THREE.Vector3(0, -0.3, 0), trunkTop, 0.38, 0.27));
+  wood.push(limb(new THREE.Vector3(0, -0.3, 0), trunkTop, 0.38, 0.27, plain ? 4 : 7));
   const crown = new THREE.Vector3(trunkTop.x, height * 0.68, trunkTop.z);
   const branches = 5 + Math.floor(rng() * 2);
   for (let b = 0; b < branches; b++) {
@@ -154,7 +182,7 @@ function broadleaf(seed: number): Template {
       .clone()
       .add(new THREE.Vector3(Math.cos(a) * reach, lift, Math.sin(a) * reach));
     const base = trunkTop.clone().add(new THREE.Vector3(0, -0.4 + rng() * 0.6, 0));
-    wood.push(limb(base, end, 0.2, 0.07, 5));
+    wood.push(limb(base, end, 0.2, 0.07, plain ? 3 : 5));
     limbs.push({ from: base, to: end, r0: 0.2, r1: 0.07, parent: 0, trunk: false });
     for (let c = 0; c < 4; c++) {
       const center = end
@@ -189,12 +217,15 @@ function broadleaf(seed: number): Template {
   return { wood: mergeGeometries(wood)!, leaves: mergeGeometries(leaves)!, limbs };
 }
 
-function conifer(seed: number): Template {
+function conifer(seed: number, detail: Detail): Template {
+  const plain = detail === 'plain';
   const rng = seededRandom(seed);
   const wood: THREE.BufferGeometry[] = [],
     leaves: THREE.BufferGeometry[] = [];
   const height = 15 + rng() * 5;
-  wood.push(limb(new THREE.Vector3(0, -0.3, 0), new THREE.Vector3(0, height, 0), 0.42, 0.05, 7));
+  wood.push(
+    limb(new THREE.Vector3(0, -0.3, 0), new THREE.Vector3(0, height, 0), 0.42, 0.05, plain ? 4 : 7),
+  );
   // The whorls are needles on twigs: the trunk is what holds a climber.
   const limbs: Limb[] = [
     {
@@ -224,6 +255,7 @@ function conifer(seed: number): Template {
           radius * 0.4,
           0.22,
           crown,
+          plain ? 1 : 4,
         ),
       );
     }
@@ -240,7 +272,8 @@ function conifer(seed: number): Template {
   return { wood: mergeGeometries(wood)!, leaves: mergeGeometries(leaves)!, limbs };
 }
 
-function palm(seed: number): Template {
+function palm(seed: number, detail: Detail): Template {
+  const plain = detail === 'plain';
   const rng = seededRandom(seed);
   const wood: THREE.BufferGeometry[] = [],
     leaves: THREE.BufferGeometry[] = [];
@@ -254,7 +287,7 @@ function palm(seed: number): Template {
     const point = new THREE.Vector3(Math.sin(t * 1.4) * lean, t * height, 0);
     const r0 = 0.3 - t * 0.08,
       r1 = 0.3 - (t + 1 / segments) * 0.08;
-    wood.push(limb(previous, point, r0, r1, 8));
+    wood.push(limb(previous, point, r0, r1, plain ? 4 : 8));
     limbs.push({ from: previous, to: point, r0, r1, parent: s - 2, trunk: true });
     previous = point;
   }
@@ -263,7 +296,9 @@ function palm(seed: number): Template {
   const fronds = 11;
   for (let f = 0; f < fronds; f++) {
     const a = (f / fronds) * Math.PI * 2 + rng() * 0.3;
-    leaves.push(blade(top, a, 1.9, 4.6 + rng() * 1.4, 2.2, 0.5 + rng() * 0.35, crown));
+    leaves.push(
+      blade(top, a, 1.9, 4.6 + rng() * 1.4, 2.2, 0.5 + rng() * 0.35, crown, plain ? 1 : 4),
+    );
   }
   return { wood: mergeGeometries(wood)!, leaves: mergeGeometries(leaves)!, limbs };
 }
@@ -289,17 +324,18 @@ function shrub(seed: number): Template {
 }
 
 /** A saguaro: ribbed column with arms. */
-function cactus(seed: number): Template {
+function cactus(seed: number, detail: Detail): Template {
+  const plain = detail === 'plain';
   const rng = seededRandom(seed);
   const parts: THREE.BufferGeometry[] = [];
   const height = 4 + rng() * 3;
   const column = (from: THREE.Vector3, to: THREE.Vector3, r: number) => {
-    const g = limb(from, to, r, r * 0.92, 12);
+    const g = limb(from, to, r, r * 0.92, plain ? 6 : 12);
     parts.push(g);
     const cap = new THREE.SphereGeometry(
       r * 0.92,
-      12,
-      6,
+      plain ? 6 : 12,
+      plain ? 3 : 6,
       0,
       Math.PI * 2,
       0,
@@ -325,13 +361,14 @@ function cactus(seed: number): Template {
     const angle = rng() * Math.PI * 2,
       y = height * (0.35 + rng() * 0.3);
     const out = new THREE.Vector3(Math.cos(angle) * 0.9, y + 0.25, Math.sin(angle) * 0.9);
-    parts.push(limb(new THREE.Vector3(0, y, 0), out, 0.22, 0.22, 10));
+    parts.push(limb(new THREE.Vector3(0, y, 0), out, 0.22, 0.22, plain ? 5 : 10));
     column(out, out.clone().add(new THREE.Vector3(0, 1.2 + rng() * 1.4, 0)), 0.22);
   }
   return { wood: mergeGeometries(parts)!, leaves: null, limbs };
 }
 
-const BUILDERS: Record<Species, (seed: number) => Template> = {
+/** Shrubs are a few leaf cards already: the same build serves both details. */
+const BUILDERS: Record<Species, (seed: number, detail: Detail) => Template> = {
   broadleaf,
   conifer,
   palm,
@@ -393,12 +430,8 @@ export class Vegetation {
   readonly palmBark = new THREE.MeshStandardMaterial({ color: 0x8a7a62, roughness: 0.95 });
   readonly cactusSkin = new THREE.MeshStandardMaterial({ color: 0x5d7a49, roughness: 0.75 });
   readonly foliage = new Map<Species, THREE.MeshStandardMaterial>();
-  readonly casters: ShadowCaster[] = [];
-  /**
-   * The far ranges' trees, in big cells the city shows only within sight: the haze hides
-   * them long before, and one mesh for all of them would always be in view.
-   */
-  readonly distant: DetailChunk[] = [];
+  /** Every planted tree, by cell; filled by `build`. */
+  private readonly cells: TreeCell[] = [];
   /**
    * Leaves step out of the view: those right at the camera always, and while someone climbs,
    * those on the line from the camera to them (`focus`, in view space; `tube` its radius).
@@ -430,17 +463,17 @@ export class Vegetation {
       this.foliage.set(species, material);
     }
   }
-  add(species: Species, x: number, y: number, z: number, scale = 1, region = 0) {
+  add(species: Species, x: number, y: number, z: number, scale = 1) {
     this.climbIndex = null;
-    if (!this.placements.has(species)) this.placements.set(species, []);
-    this.placements.get(species)!.push({
+    let list = this.placements.get(species);
+    if (!list) this.placements.set(species, (list = []));
+    list.push({
       x,
       y,
       z,
       scale,
       angle: this.random() * Math.PI * 2,
       variant: Math.floor(this.random() * VARIANTS),
-      region,
     });
   }
   get count() {
@@ -460,7 +493,7 @@ export class Vegetation {
     const key = `${species}:${variant}`;
     let limbs = this.skeletons.get(key);
     if (!limbs) {
-      limbs = BUILDERS[species](seedOf(species, variant)).limbs;
+      limbs = BUILDERS[species](seedOf(species, variant), 'full').limbs;
       this.skeletons.set(key, limbs);
     }
     return limbs;
@@ -472,8 +505,9 @@ export class Vegetation {
       for (const species of CLIMBABLE)
         for (const p of this.placements.get(species) ?? []) {
           const key = `${Math.floor(p.x / CLIMB_CELL)},${Math.floor(p.z / CLIMB_CELL)}`;
-          if (!this.climbIndex.has(key)) this.climbIndex.set(key, []);
-          this.climbIndex.get(key)!.push([species, p]);
+          let entries = this.climbIndex.get(key);
+          if (!entries) this.climbIndex.set(key, (entries = []));
+          entries.push([species, p]);
         }
     }
     const cx = Math.floor(x / CLIMB_CELL),
@@ -524,81 +558,195 @@ export class Vegetation {
     });
     return { species, x: p.x, y: p.y, z: p.z, scale: p.scale, limbs };
   }
+  /** The material each part of a template is drawn with. */
+  private parts(species: Species, template: Template): [THREE.BufferGeometry, THREE.Material][] {
+    const wood =
+      species === 'palm' ? this.palmBark : species === 'cactus' ? this.cactusSkin : this.bark;
+    const parts: [THREE.BufferGeometry, THREE.Material][] = [[template.wood, wood]];
+    const leaves = this.foliage.get(species);
+    if (template.leaves && leaves) parts.push([template.leaves, leaves]);
+    return parts;
+  }
+  /**
+   * Plant every tree in the scene, by cell: each cell holds every variant of a species in
+   * full (filled by `show` with the trees near the player) and one plain build of the
+   * species for the rest. A cell's draws are a few per species, whatever its size.
+   */
   build(scene: THREE.Scene) {
+    const full = new Map<string, Template>();
+    const plain = new Map<Species, Template>();
+    const fullOf = (species: Species, variant: number) => {
+      const key = `${species}:${variant}`;
+      let template = full.get(key);
+      if (!template) {
+        template = BUILDERS[species](seedOf(species, variant), 'full');
+        full.set(key, template);
+        this.skeletons.set(key, template.limbs);
+      }
+      return template;
+    };
+    const plainOf = (species: Species) => {
+      let template = plain.get(species);
+      if (!template) {
+        // Shrubs are a handful of cards already; their full build is their plain one.
+        template =
+          species === 'shrub' ? fullOf(species, 0) : BUILDERS[species](seedOf(species, 0), 'plain');
+        plain.set(species, template);
+      }
+      return template;
+    };
     const matrix = new THREE.Matrix4(),
       rotation = new THREE.Quaternion(),
-      up = new THREE.Vector3(0, 1, 0);
-    // The camera draws each species variant as one instanced mesh; shadows come from
-    // per-cell copies that are only switched on near the player.
-    const cell = (p: Placement) => `${Math.floor(p.x / 200)},${Math.floor(p.z / 200)}`;
-    const instanced = (
-      geometry: THREE.BufferGeometry,
-      material: THREE.Material,
-      list: Placement[],
-    ) => {
-      const mesh = new THREE.InstancedMesh(geometry, material, list.length);
-      list.forEach((p, i) => {
-        matrix.compose(
-          new THREE.Vector3(p.x, p.y, p.z),
-          rotation.setFromAxisAngle(up, p.angle),
-          new THREE.Vector3(p.scale, p.scale, p.scale),
-        );
-        mesh.setMatrixAt(i, matrix);
-      });
-      mesh.computeBoundingSphere();
-      return mesh;
-    };
+      up = new THREE.Vector3(0, 1, 0),
+      position = new THREE.Vector3(),
+      scale = new THREE.Vector3();
+    const cells = new Map<string, TreeCell>();
     for (const [species, list] of this.placements) {
-      for (let variant = 0; variant < VARIANTS; variant++) {
-        const ofVariant = list.filter((p) => p.variant === variant);
-        if (!ofVariant.length) continue;
-        const template = BUILDERS[species](seedOf(species, variant));
-        this.skeletons.set(`${species}:${variant}`, template.limbs);
-        const woodMaterial =
-          species === 'palm' ? this.palmBark : species === 'cactus' ? this.cactusSkin : this.bark;
-        const parts: [THREE.BufferGeometry, THREE.Material][] = [[template.wood, woodMaterial]];
-        if (template.leaves) parts.push([template.leaves, this.foliage.get(species)!]);
-        for (const region of new Set(ofVariant.map((p) => p.region))) {
-          const all = ofVariant.filter((p) => p.region === region);
-          const cells = new Map<string, Placement[]>();
-          for (const p of all) {
-            const key = cell(p);
-            if (!cells.has(key)) cells.set(key, []);
-            cells.get(key)!.push(p);
-          }
-          // The first region's trees are drawn as one mesh a part; the far ranges' by cell.
-          const groups = new Map<string, Placement[]>();
-          for (const p of all) {
-            const key = region ? `${Math.floor(p.x / FAR)},${Math.floor(p.z / FAR)}` : '';
-            if (!groups.has(key)) groups.set(key, []);
-            groups.get(key)!.push(p);
-          }
-          for (const [geometry, material] of parts) {
-            for (const [key, list] of groups) {
-              const mesh = instanced(geometry, material, list);
-              mesh.castShadow = false;
-              mesh.receiveShadow = true;
-              mesh.name = `Vegetation • ${species}`;
-              scene.add(mesh);
-              if (!region) continue;
-              const [cx, cz] = key.split(',').map(Number);
-              this.distant.push({
-                meshes: [mesh],
-                x: (cx + 0.5) * FAR,
-                z: (cz + 0.5) * FAR,
-                half: FAR / 2,
-              });
-            }
-            for (const [key, instances] of cells) {
-              const caster = shadowOnly(instanced(geometry, material, instances));
-              caster.name = `Vegetation shadow • ${species}`;
-              scene.add(caster);
-              const [cx, cz] = key.split(',').map(Number);
-              this.casters.push({ mesh: caster, x: (cx + 0.5) * 200, z: (cz + 0.5) * 200 });
-            }
+      const bySquare = new Map<string, Placement[]>();
+      for (const p of list) {
+        const key = `${Math.floor(p.x / CELL)},${Math.floor(p.z / CELL)}`;
+        let square = bySquare.get(key);
+        if (!square) bySquare.set(key, (square = []));
+        square.push(p);
+      }
+      for (const [key, placements] of bySquare) {
+        let cell = cells.get(key);
+        if (!cell) {
+          const [cx = 0, cz = 0] = key.split(',').map(Number);
+          cell = {
+            x: (cx + 0.5) * CELL,
+            z: (cz + 0.5) * CELL,
+            half: CELL / 2,
+            root: new THREE.Group(),
+            groups: [],
+            split: false,
+          };
+          cell.root.name = `Trees ${key}`;
+          cell.root.visible = false;
+          cells.set(key, cell);
+          scene.add(cell.root);
+        }
+        const matrices = new Float32Array(placements.length * 16);
+        const bounds = new THREE.Box3();
+        let reach = 0;
+        placements.forEach((p, i) => {
+          matrix.compose(
+            position.set(p.x, p.y, p.z),
+            rotation.setFromAxisAngle(up, p.angle),
+            scale.setScalar(p.scale),
+          );
+          matrix.toArray(matrices, i * 16);
+          bounds.expandByPoint(position);
+          reach = Math.max(reach, p.scale);
+        });
+        const group: TreeGroup = { placements, matrices, full: [], plain: [] };
+        const meshes: THREE.InstancedMesh[] = [];
+        for (let variant = 0; variant < VARIANTS; variant++) {
+          const capacity = placements.reduce((n, p) => n + (p.variant === variant ? 1 : 0), 0);
+          if (!capacity) continue;
+          for (const [geometry, material] of this.parts(species, fullOf(species, variant))) {
+            const mesh = new THREE.InstancedMesh(geometry, material, capacity);
+            mesh.count = 0;
+            mesh.visible = false;
+            mesh.castShadow = true;
+            mesh.receiveShadow = true;
+            group.full.push({ variant, mesh });
+            meshes.push(mesh);
           }
         }
+        for (const [geometry, material] of this.parts(species, plainOf(species))) {
+          const mesh = new THREE.InstancedMesh(geometry, material, placements.length);
+          (mesh.instanceMatrix.array as Float32Array).set(matrices);
+          mesh.castShadow = false;
+          mesh.receiveShadow = true;
+          group.plain.push(mesh);
+          meshes.push(mesh);
+        }
+        // One sphere for the cell's trees of this species, whichever build draws them.
+        const sphere = bounds.getBoundingSphere(new THREE.Sphere());
+        let size = 0;
+        for (const mesh of meshes) {
+          mesh.geometry.computeBoundingSphere();
+          const own = mesh.geometry.boundingSphere;
+          if (own) size = Math.max(size, own.center.length() + own.radius);
+        }
+        sphere.radius += size * reach;
+        for (const mesh of meshes) {
+          mesh.boundingSphere = sphere.clone();
+          mesh.name = `Vegetation • ${species}`;
+          mesh.matrixAutoUpdate = false;
+          cell.root.add(mesh);
+        }
+        cell.groups.push(group);
       }
     }
+    this.cells.push(...cells.values());
+  }
+  /**
+   * Draw the cells within sight of `focus`, and in those that reach within DETAIL_RANGE of
+   * it, move the trees that close from the plain build to the full one (which casts shadows).
+   */
+  show(focus: Position2D) {
+    for (const cell of this.cells) {
+      const dx = Math.max(0, Math.abs(focus.x - cell.x) - cell.half),
+        dz = Math.max(0, Math.abs(focus.z - cell.z) - cell.half);
+      const edge = Math.hypot(dx, dz);
+      cell.root.visible = edge < SIGHT;
+      if (edge < DETAIL_RANGE) this.split(cell, focus);
+      else if (cell.split) this.join(cell);
+    }
+  }
+  /** Fill the full builds with the cell's trees near `focus`, and the plain one with the rest. */
+  private split(cell: TreeCell, focus: Position2D) {
+    const range2 = DETAIL_RANGE * DETAIL_RANGE;
+    for (const group of cell.groups) {
+      const filled = new Array<number>(VARIANTS).fill(0);
+      let rest = 0;
+      const { placements, matrices } = group;
+      const plain = group.plain.map((mesh) => mesh.instanceMatrix.array as Float32Array);
+      const full = group.full.map(({ mesh }) => mesh.instanceMatrix.array as Float32Array);
+      for (let i = 0; i < placements.length; i++) {
+        const p = placements[i];
+        const dx = p.x - focus.x,
+          dz = p.z - focus.z;
+        const source = matrices.subarray(i * 16, i * 16 + 16);
+        if (dx * dx + dz * dz < range2) {
+          const at = filled[p.variant]++ * 16;
+          group.full.forEach(({ variant }, k) => {
+            if (variant === p.variant) full[k].set(source, at);
+          });
+        } else {
+          for (const target of plain) target.set(source, rest * 16);
+          rest++;
+        }
+      }
+      group.full.forEach(({ variant, mesh }) => {
+        mesh.count = filled[variant];
+        mesh.visible = mesh.count > 0;
+        if (mesh.visible) mesh.instanceMatrix.needsUpdate = true;
+      });
+      for (const mesh of group.plain) {
+        mesh.count = rest;
+        mesh.visible = rest > 0;
+        if (rest) mesh.instanceMatrix.needsUpdate = true;
+      }
+    }
+    cell.split = true;
+  }
+  /** Back to every tree of the cell in the plain build. */
+  private join(cell: TreeCell) {
+    for (const group of cell.groups) {
+      for (const { mesh } of group.full) {
+        mesh.count = 0;
+        mesh.visible = false;
+      }
+      for (const mesh of group.plain) {
+        (mesh.instanceMatrix.array as Float32Array).set(group.matrices);
+        mesh.count = group.placements.length;
+        mesh.visible = true;
+        mesh.instanceMatrix.needsUpdate = true;
+      }
+    }
+    cell.split = false;
   }
 }

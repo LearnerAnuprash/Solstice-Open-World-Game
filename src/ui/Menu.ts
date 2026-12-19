@@ -1,4 +1,4 @@
-import { element } from './HUD.js';
+import { element } from './dom.js';
 
 /**
  * A page that rolls up like the end credits of a film (the credits and the privacy policy);

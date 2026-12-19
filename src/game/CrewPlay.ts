@@ -7,6 +7,7 @@ import type { Multiplayer } from '../net/Multiplayer.js';
 import type { City } from '../world/City.js';
 import type { Blip } from '../ui/Minimap.js';
 import type { Position2D } from '../core/types.js';
+import { dollars } from '../core/format.js';
 import type { Prompt } from './Heists.js';
 import type { Wanted } from './Police.js';
 
@@ -97,7 +98,7 @@ export class CrewPlay {
       return { text: `${mission.title} is a crew mission · invite a player from the list (P)` };
     return {
       key: 'E',
-      text: `Start ${mission.title} with your crew · $${mission.reward.toLocaleString('en-US')} each`,
+      text: `Start ${mission.title} with your crew · ${dollars(mission.reward)} each`,
     };
   }
   /** E at a start marker starts the mission for the whole crew. */
@@ -230,7 +231,7 @@ export class CrewPlay {
           color: CREW_COLOR,
           label: '★',
           title: `${mission.title} · crew mission`,
-          detail: `${mission.tagline} $${mission.reward.toLocaleString('en-US')} and ${mission.xp} XP each. Meet here and press E.`,
+          detail: `${mission.tagline} ${dollars(mission.reward)} and ${mission.xp} XP each. Meet here and press E.`,
         });
     if (!coop) return blips;
     if (coop.target)

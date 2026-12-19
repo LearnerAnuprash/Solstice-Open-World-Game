@@ -1,6 +1,6 @@
 import type { Atmosphere, Quality, SaveData } from '../core/types.js';
 import { daylight } from '../core/Daylight.js';
-import { element } from './HUD.js';
+import { element } from './dom.js';
 
 export interface SettingsHooks {
   quality(quality: Quality): void;

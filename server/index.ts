@@ -54,10 +54,10 @@ export interface ServerOptions {
    * Generous because players behind carrier-grade NAT or one Wi-Fi share an address;
    * the per-email limit is what stops password guessing.
    */
-  registrations?: number;
-  logins?: number;
+  registrations?: number | undefined;
+  logins?: number | undefined;
   /** Delivers sign-in codes. Without one they are printed in the server log. */
-  mailer?: Mailer;
+  mailer?: Mailer | undefined;
   /** Email domains accepted besides the big providers (EMAIL_DOMAINS), such as a school's. */
   emailDomains?: string[];
   /**

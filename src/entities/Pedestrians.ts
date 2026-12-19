@@ -181,49 +181,54 @@ export class Pedestrians {
   /** Knock down people in the path of moving cars; returns what the player's car did. */
   hitVehicles(vehicles: readonly Vehicle[], player: Vehicle | null = null) {
     const result = { hurt: 0, killed: 0 };
+    const walkers = this.walkers;
     for (const vehicle of vehicles) {
       const speed = Math.abs(vehicle.speed);
       if (speed <= 2) continue;
-      const dx = vehicle.position.x - vehicle.previousPosition.x,
-        dz = vehicle.position.z - vehicle.previousPosition.z;
+      const from = vehicle.previousPosition;
+      const dx = vehicle.position.x - from.x,
+        dz = vehicle.position.z - from.z;
       const length2 = dx * dx + dz * dz;
-      this.walkers.forEach((walker, i) => {
-        if (walker.health <= 0 || walker.hitCooldown > 0) return;
+      const cos = Math.cos(vehicle.angle),
+        sin = Math.sin(vehicle.angle);
+      const halfWidth = vehicle.halfWidth + 0.3,
+        halfLength = vehicle.length / 2 + 0.4;
+      // Nobody outside the box the car swept this step can be in its path.
+      const reach = Math.hypot(halfWidth, halfLength);
+      const minX = Math.min(from.x, vehicle.position.x) - reach,
+        maxX = Math.max(from.x, vehicle.position.x) + reach,
+        minZ = Math.min(from.z, vehicle.position.z) - reach,
+        maxZ = Math.max(from.z, vehicle.position.z) + reach;
+      for (let i = 0; i < walkers.length; i++) {
+        const walker = walkers[i];
+        if (walker.x < minX || walker.x > maxX || walker.z < minZ || walker.z > maxZ) continue;
+        if (walker.health <= 0 || walker.hitCooldown > 0) continue;
         const t = length2
           ? Math.max(
               0,
-              Math.min(
-                1,
-                ((walker.x - vehicle.previousPosition.x) * dx +
-                  (walker.z - vehicle.previousPosition.z) * dz) /
-                  length2,
-              ),
+              Math.min(1, ((walker.x - from.x) * dx + (walker.z - from.z) * dz) / length2),
             )
           : 1;
-        const cx = vehicle.previousPosition.x + t * dx,
-          cz = vehicle.previousPosition.z + t * dz;
-        const ox = walker.x - cx,
-          oz = walker.z - cz;
-        const side = Math.abs(ox * Math.cos(vehicle.angle) - oz * Math.sin(vehicle.angle));
-        const ahead = Math.abs(ox * Math.sin(vehicle.angle) + oz * Math.cos(vehicle.angle));
+        const ox = walker.x - (from.x + t * dx),
+          oz = walker.z - (from.z + t * dz);
         if (
-          side > vehicle.halfWidth + 0.3 ||
-          ahead > vehicle.length / 2 + 0.4 ||
+          Math.abs(ox * cos - oz * sin) > halfWidth ||
+          Math.abs(ox * sin + oz * cos) > halfLength ||
           Math.abs(vehicle.position.y - terrainHeight(walker.x, walker.z)) > 2
         )
-          return;
+          continue;
         const struck = this.hit(
           i,
           impactDamage(speed),
-          -Math.sin(vehicle.angle) * speed * 0.4 * Math.sign(vehicle.speed),
-          -Math.cos(vehicle.angle) * speed * 0.4 * Math.sign(vehicle.speed),
+          -sin * speed * 0.4 * Math.sign(vehicle.speed),
+          -cos * speed * 0.4 * Math.sign(vehicle.speed),
         );
         walker.hitCooldown = 1;
         if (struck && vehicle === player) {
           result.hurt++;
           if (walker.health <= 0) result.killed++;
         }
-      });
+      }
     }
     return result;
   }

@@ -117,7 +117,7 @@ export function addLadder(city: City, spec: LadderSpec): Ladder {
     exit: spec.exit,
     caged: !!spec.caged,
     name: spec.name,
-    route: spec.route,
+    ...(spec.route && { route: spec.route }),
   };
   city.ladders.push(ladder);
   return ladder;

@@ -71,6 +71,45 @@ function villageGunsmith(city: City, x: number, z: number) {
   return buildGunStall(city, x, z, facing, 'HOLLOW GUNSMITH', 'gunshop-village');
 }
 
+/** Cells of the terrain grid along a side of one tile (16 m each, so about a kilometer). */
+const TERRAIN_TILE = 64;
+
+/**
+ * The ground cut into tiles that share one set of vertices, so the camera skips the tiles
+ * out of view: as one mesh, the whole region was drawn whatever the view.
+ */
+function terrainTiles(geometry: THREE.BufferGeometry, columns: number, rows: number) {
+  const index = geometry.index;
+  if (!index) return [geometry];
+  const source = index.array;
+  const position = geometry.attributes.position;
+  const point = new THREE.Vector3();
+  const tiles: THREE.BufferGeometry[] = [];
+  for (let tz = 0; tz < rows; tz += TERRAIN_TILE)
+    for (let tx = 0; tx < columns; tx += TERRAIN_TILE) {
+      const w = Math.min(TERRAIN_TILE, columns - tx),
+        h = Math.min(TERRAIN_TILE, rows - tz);
+      // A plane's index lists each grid cell's two triangles (six entries) row by row.
+      const indices = new Uint32Array(w * h * 6);
+      for (let row = 0; row < h; row++) {
+        const start = ((tz + row) * columns + tx) * 6;
+        indices.set(source.subarray(start, start + w * 6), row * w * 6);
+      }
+      const bounds = new THREE.Box3();
+      for (let iz = tz; iz <= tz + h; iz++)
+        for (let ix = tx; ix <= tx + w; ix++)
+          bounds.expandByPoint(point.fromBufferAttribute(position, iz * (columns + 1) + ix));
+      const tile = new THREE.BufferGeometry();
+      for (const [name, attribute] of Object.entries(geometry.attributes))
+        tile.setAttribute(name, attribute);
+      tile.setIndex(new THREE.BufferAttribute(indices, 1));
+      tile.boundingBox = bounds;
+      tile.boundingSphere = bounds.getBoundingSphere(new THREE.Sphere());
+      tiles.push(tile);
+    }
+  return tiles;
+}
+
 export function createRegion(city: City) {
   const width = WORLD.maxX - WORLD.minX,
     depth = WORLD.maxZ - WORLD.minZ;
@@ -121,9 +160,13 @@ export function createRegion(city: City) {
   geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
   const terrainMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1 });
   city.terrainMaterial = terrainMaterial;
-  const mesh = new THREE.Mesh(geometry, terrainMaterial);
-  mesh.receiveShadow = true;
-  city.scene.add(mesh);
+  for (const tile of terrainTiles(geometry, width / WORLD.step, depth / WORLD.step)) {
+    const mesh = new THREE.Mesh(tile, terrainMaterial);
+    mesh.name = 'Terrain';
+    mesh.receiveShadow = true;
+    mesh.matrixAutoUpdate = false;
+    city.scene.add(mesh);
+  }
 
   const routes = [
     [
@@ -437,19 +480,18 @@ function wilds(
     if (biome === 'mountains') {
       // Pines thin out toward the tree line and give up on cliffs.
       const treeLine = 1 - THREE.MathUtils.smoothstep(y, 170, SNOW_LINE - 20);
-      if (steep < 0.75 && roll < 0.62 * treeLine)
-        city.plant('conifer', x, z, 0.7 + scale * 0.65, 1);
+      if (steep < 0.75 && roll < 0.62 * treeLine) city.plant('conifer', x, z, 0.7 + scale * 0.65);
       else if (roll > 0.9)
         boulder(city, rocks[i % 3], x, z, 1.5 + scale * 4.5, roll * 40, city.distant);
     } else if (biome === 'desert') {
-      if (roll < 0.05) city.plant('cactus', x, z, 0.8 + scale * 0.6, 1);
-      else if (roll < 0.11) city.plant('shrub', x, z, 0.6 + scale * 0.5, 1);
+      if (roll < 0.05) city.plant('cactus', x, z, 0.8 + scale * 0.6);
+      else if (roll < 0.11) city.plant('shrub', x, z, 0.6 + scale * 0.5);
       else if (roll < 0.14)
         boulder(city, rocks[i % 3], x, z, 1.2 + scale * 3, roll * 40, city.distant);
     } else if (biome === 'countryside') {
-      if (roll < 0.06) city.plant('broadleaf', x, z, 0.75 + scale * 0.5, 1);
-      else if (roll < 0.12) city.plant('shrub', x, z, 0.9 + scale * 0.7, 1);
-    } else if (roll < 0.25) city.plant('conifer', x, z, 0.7 + scale * 0.5, 1);
+      if (roll < 0.06) city.plant('broadleaf', x, z, 0.75 + scale * 0.5);
+      else if (roll < 0.12) city.plant('shrub', x, z, 0.9 + scale * 0.7);
+    } else if (roll < 0.25) city.plant('conifer', x, z, 0.7 + scale * 0.5);
   }
   lookout(city);
 }
