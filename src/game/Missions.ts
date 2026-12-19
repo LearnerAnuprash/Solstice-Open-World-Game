@@ -10,6 +10,7 @@ import type { Dialogue, Speaker } from './Dialogue.js';
 import { VILLAGES } from '../world/Terrain.js';
 import type { Appearance } from '../core/Appearance.js';
 import type { Position2D } from '../core/types.js';
+import { titleCase } from '../core/format.js';
 
 export interface MissionWorld {
   readonly character: Character;
@@ -110,7 +111,7 @@ class RepoJob extends Mission {
     } else if (world.vehicle !== car) return 'passed';
     return 'running';
   }
-  cleanup(world: MissionWorld) {
+  override cleanup(world: MissionWorld) {
     if (this.car && world.vehicle !== this.car) {
       world.removeVehicle(this.car);
       this.car = null;
@@ -265,7 +266,7 @@ class CleanSweep extends Mission {
     }
     return alive.length ? 'running' : 'passed';
   }
-  cleanup() {
+  override cleanup() {
     for (const agent of this.gang) agent.despawn = true;
   }
 }
@@ -658,8 +659,4 @@ export class MissionBoard {
   }
 }
 
-const titleCase = (text: string) =>
-  text
-    .toLowerCase()
-    .replace(/(^|\s)([a-z])/g, (_, space: string, letter: string) => space + letter.toUpperCase());
 const pick2 = (lines: string[]) => lines[Math.floor(Math.random() * lines.length)];

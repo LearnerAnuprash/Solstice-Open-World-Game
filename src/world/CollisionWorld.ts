@@ -84,9 +84,18 @@ export class CollisionWorld {
    */
   resolveFootprint(footprint: Footprint, y?: number) {
     let hit = false;
+    const r = reach(footprint);
     for (let pass = 0; pass < 3; pass++) {
       let moved = false;
-      for (const b of this.near(footprint, reach(footprint))) {
+      for (const b of this.near(footprint, r)) {
+        // Boxes clear of the circle around the footprint cannot overlap it.
+        if (
+          b.minX > footprint.x + r ||
+          b.maxX < footprint.x - r ||
+          b.minZ > footprint.z + r ||
+          b.maxZ < footprint.z - r
+        )
+          continue;
         if (!this.blocks(b, y, VEHICLE_HEIGHT)) continue;
         const push = separation(footprint, boxFootprint(b, scratch));
         if (!push) continue;

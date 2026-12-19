@@ -31,7 +31,12 @@ export class Combat {
     mesh: THREE.Mesh;
     direction: THREE.Vector3;
     remaining: number;
-    context: { character: Character; crowd: Pedestrians; city: City; monsters?: Monsters } | null;
+    context: {
+      character: Character;
+      crowd: Pedestrians;
+      city: City;
+      monsters?: Monsters | undefined;
+    } | null;
   }[] = [];
   private readonly blasts: { mesh: THREE.Mesh; ttl: number }[] = [];
   hitMarker = 0;

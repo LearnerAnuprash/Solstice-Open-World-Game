@@ -32,8 +32,6 @@ export type PictogramName =
   | 'arcade'
   | 'surf'
   | 'boutique'
-  | 'ladder'
-  | 'stairs'
   | 'peak';
 
 type Pen = CanvasRenderingContext2D;
@@ -409,24 +407,6 @@ const DRAW: Record<PictogramName, (c: Pen) => void> = {
     c.closePath();
     c.fill();
   },
-  ladder(c) {
-    c.fillRect(-0.55, -0.95, 0.16, 1.9);
-    c.fillRect(0.39, -0.95, 0.16, 1.9);
-    for (let y = -0.65; y < 0.9; y += 0.42) c.fillRect(-0.5, y, 1, 0.12);
-  },
-  stairs(c) {
-    c.beginPath();
-    c.moveTo(-0.9, 0.85);
-    c.lineTo(-0.9, 0.4);
-    c.lineTo(-0.3, 0.4);
-    c.lineTo(-0.3, -0.1);
-    c.lineTo(0.3, -0.1);
-    c.lineTo(0.3, -0.6);
-    c.lineTo(0.9, -0.6);
-    c.lineTo(0.9, 0.85);
-    c.closePath();
-    c.fill();
-  },
   peak(c) {
     c.beginPath();
     c.moveTo(-0.95, 0.75);
@@ -469,9 +449,15 @@ function knockout(c: Pen, draw: () => void) {
   c.restore();
 }
 
+/** Drawn icons, kept by name, pixel size and color: the maps draw the same few every frame. */
+const drawn = new Map<string, HTMLCanvasElement>();
+/** More than the maps ever need at once; past it the cache starts over. */
+const MAX_DRAWN = 256;
+
 /**
  * Draw an icon. It is drawn on a layer of its own first, so that the holes cut in it show
- * whatever is underneath, and at the canvas's own pixel density, so it stays crisp.
+ * whatever is underneath, and at the canvas's own pixel density, so it stays crisp. Each
+ * layer is kept, so an icon is only traced once per size and color.
  */
 export function drawPictogram(
   ctx: CanvasRenderingContext2D,
@@ -483,21 +469,23 @@ export function drawPictogram(
 ) {
   const density = Math.max(1, Math.abs(ctx.getTransform?.().a ?? 1));
   const s = Math.max(4, Math.ceil(size * density));
-  const layer = scratch(s);
-  const c = layer.getContext('2d')!;
-  c.setTransform(1, 0, 0, 1, 0, 0);
-  c.clearRect(0, 0, s + 2, s + 2);
+  ctx.drawImage(layerFor(name, s, color), x - size / 2, y - size / 2, size, size);
+}
+
+function layerFor(name: PictogramName, s: number, color: string) {
+  const key = `${name}|${s}|${color}`;
+  let layer = drawn.get(key);
+  if (layer) return layer;
+  if (drawn.size >= MAX_DRAWN) drawn.clear();
+  layer = document.createElement('canvas');
+  layer.width = layer.height = s;
+  const c = layer.getContext('2d');
+  if (!c) return layer;
   c.setTransform(s / 2, 0, 0, s / 2, s / 2, s / 2);
-  c.globalCompositeOperation = 'source-over';
   c.fillStyle = c.strokeStyle = color;
   c.lineCap = 'butt';
   c.lineJoin = 'miter';
   DRAW[name](c);
-  ctx.drawImage(layer, 0, 0, s, s, x - size / 2, y - size / 2, size, size);
-}
-let pad: HTMLCanvasElement | null = null;
-function scratch(size: number) {
-  if (!pad) pad = document.createElement('canvas');
-  if (pad.width < size || pad.height < size) pad.width = pad.height = Math.max(size, 64);
-  return pad;
+  drawn.set(key, layer);
+  return layer;
 }

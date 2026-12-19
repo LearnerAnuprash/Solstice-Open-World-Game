@@ -9,13 +9,13 @@ export default defineConfig({
     port: 5173,
     strictPort: true,
     // The admin pages (/admin/login, /admin) are the game server's too.
-    proxy: api
-      ? {
-          '/api': { target: api },
-          '/admin': { target: api },
-          '/ws': { target: api.replace(/^http/, 'ws'), ws: true },
-        }
-      : undefined,
+    ...(api && {
+      proxy: {
+        '/api': { target: api },
+        '/admin': { target: api },
+        '/ws': { target: api.replace(/^http/, 'ws'), ws: true },
+      },
+    }),
   },
   build: {
     // The renderer is required as a unit. Cache it independently of game changes.

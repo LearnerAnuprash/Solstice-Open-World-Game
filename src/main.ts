@@ -2,7 +2,7 @@ import '@fontsource-variable/jost/wght.css';
 import './style.css';
 import { ReferenceAssetError } from './assets/ReferenceAssets.js';
 import { Game, MENU_FLAG, SOLO_FLAG } from './game/Game.js';
-import { element } from './ui/HUD.js';
+import { element } from './ui/dom.js';
 import { api } from './net/Api.js';
 import { signIn } from './ui/Login.js';
 import { Menu } from './ui/Menu.js';

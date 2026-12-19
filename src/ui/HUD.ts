@@ -8,12 +8,8 @@ import type { Offer } from '../game/Dialogue.js';
 import type { Prompt } from '../game/Heists.js';
 import type { Mission } from '../game/Missions.js';
 import { SNIPER, WEAPONS, type Arsenal } from '../game/Weapons.js';
-
-export function element<T extends HTMLElement = HTMLElement>(id: string): T {
-  const found = document.getElementById(id);
-  if (!found) throw new Error(`Required UI element #${id} is missing.`);
-  return found as T;
-}
+import { element, percent, setStyle, setText } from './dom.js';
+import { countdown, dollars } from '../core/format.js';
 interface Handlers {
   play: () => void;
   resume: () => void;
@@ -21,11 +17,6 @@ interface Handlers {
   /** A pause-menu page opened (the settings page needs the settings form moved into it). */
   page: (page: string) => void;
 }
-const clock = (seconds: number) => {
-  const time = Math.max(0, Math.ceil(seconds));
-  return `${Math.floor(time / 60)}:${String(time % 60).padStart(2, '0')}`;
-};
-const money = (amount: number) => '$' + Math.round(amount).toLocaleString('en-US');
 
 /**
  * The heads-up display, laid out the way open-world games usually do: the radar with health
@@ -41,6 +32,34 @@ export class HUD {
   private readonly districtLabel = element('district');
   private readonly feed = element('toast');
   private readonly weaponBar = element('weapon-bar');
+  /** Written every frame: looked up once, and only changed when their values change. */
+  private readonly vitals = {
+    health: element('health-bar'),
+    healthMeter: element('health-meter'),
+    armor: element('armor-bar'),
+    armorMeter: element('armor-meter'),
+    stamina: element('stamina-bar'),
+    staminaMeter: element('stamina-meter'),
+    weaponInfo: element('weapon-info'),
+    weaponName: element('weapon-name'),
+    weaponAmmo: element('weapon-ammo'),
+    scope: element('scope-overlay'),
+    crosshair: element('crosshair'),
+    hitMarker: element('hit-marker'),
+    deathNotice: element('death-notice'),
+    respawn: element('respawn-countdown'),
+  };
+  private readonly progress = {
+    level: element('level-value'),
+    xp: element('xp-bar'),
+    encounter: element('encounter'),
+    creature: element('creature-name'),
+    creatureHealth: element('creature-health'),
+    creatureXp: element('creature-hp'),
+  };
+  private readonly interaction = element('interaction');
+  private readonly driveInfo = element('drive-info');
+  private shownWanted = '';
   private weaponTimer: ReturnType<typeof setTimeout> | undefined;
   private shownSlots = '';
   private bannerTimer: ReturnType<typeof setTimeout> | undefined;
@@ -93,33 +112,37 @@ export class HUD {
   updateVitals(character: Character, vehicle: Vehicle | null, respawn: number, combat: Combat) {
     const { health, stamina, armor, dead } = character.vitals;
     const arsenal = character.arsenal;
-    element('health-bar').style.width = `${Math.max(0, Math.min(100, health))}%`;
-    element('health-meter').classList.toggle('low', health < 30 && !dead);
-    element('armor-bar').style.width = `${Math.max(0, Math.min(100, armor))}%`;
-    element('armor-meter').classList.toggle('empty', armor <= 0);
-    element('stamina-bar').style.width = `${Math.max(0, Math.min(100, stamina))}%`;
-    element('stamina-meter').classList.toggle('full', stamina >= 99.5);
+    const ui = this.vitals;
+    setStyle(ui.health, 'width', percent(health));
+    ui.healthMeter.classList.toggle('low', health < 30 && !dead);
+    setStyle(ui.armor, 'width', percent(armor));
+    ui.armorMeter.classList.toggle('empty', armor <= 0);
+    setStyle(ui.stamina, 'width', percent(stamina));
+    ui.staminaMeter.classList.toggle('full', stamina >= 99.5);
     const onFoot = !vehicle;
     const weapon = arsenal.weapon;
-    element('weapon-info').classList.toggle('hidden', !onFoot || dead);
-    element('weapon-name').textContent = weapon.name;
-    element('weapon-ammo').textContent = arsenal.reloading
-      ? 'RELOADING'
-      : weapon.magazine
-        ? `${arsenal.ammo[arsenal.slot]} / ${arsenal.reserve[arsenal.slot]}`
-        : '';
-    element('weapon-info').classList.toggle(
+    ui.weaponInfo.classList.toggle('hidden', !onFoot || dead);
+    setText(ui.weaponName, weapon.name);
+    setText(
+      ui.weaponAmmo,
+      arsenal.reloading
+        ? 'RELOADING'
+        : weapon.magazine
+          ? `${arsenal.ammo[arsenal.slot]} / ${arsenal.reserve[arsenal.slot]}`
+          : '',
+    );
+    ui.weaponInfo.classList.toggle(
       'empty',
       !!weapon.magazine && !arsenal.reloading && arsenal.rounds() === 0,
     );
     const scoped = onFoot && !dead && character.aiming && arsenal.slot === SNIPER;
-    element('scope-overlay').classList.toggle('hidden', !scoped);
-    element('crosshair').classList.toggle('hidden', !onFoot || dead || scoped);
-    element('crosshair').classList.toggle('aiming', character.aiming);
-    element('hit-marker').classList.toggle('hidden', combat.hitMarker <= 0 || !onFoot);
-    element('hit-marker').textContent = combat.lastHit;
-    element('death-notice').classList.toggle('hidden', !dead);
-    element('respawn-countdown').textContent = `Back at the hospital in ${Math.ceil(respawn || 3)}`;
+    ui.scope.classList.toggle('hidden', !scoped);
+    ui.crosshair.classList.toggle('hidden', !onFoot || dead || scoped);
+    ui.crosshair.classList.toggle('aiming', character.aiming);
+    ui.hitMarker.classList.toggle('hidden', combat.hitMarker <= 0 || !onFoot);
+    setText(ui.hitMarker, combat.lastHit);
+    ui.deathNotice.classList.toggle('hidden', !dead);
+    setText(ui.respawn, `Back at the hospital in ${Math.ceil(respawn || 3)}`);
     this.weapons(arsenal);
   }
   /** The weapons to hand, shown for a moment whenever the choice changes. */
@@ -145,17 +168,22 @@ export class HUD {
     this.weaponTimer = setTimeout(() => this.weaponBar.classList.remove('visible'), 2400);
   }
   updateProgress(progression: Progression, monsters: Monsters, focus: Position2D) {
-    element('level-value').textContent = `LV ${progression.level}`;
-    element('xp-bar').style.width =
-      `${Math.round((progression.progress / Math.max(1, progression.required())) * 100)}%`;
+    const ui = this.progress;
+    setText(ui.level, `LV ${progression.level}`);
+    setStyle(
+      ui.xp,
+      'width',
+      percent((progression.progress / Math.max(1, progression.required())) * 100),
+    );
     const creature = monsters.nearest(focus);
-    element('encounter').classList.toggle('hidden', !creature);
+    ui.encounter.classList.toggle('hidden', !creature);
     if (creature) {
-      element('creature-name').textContent =
-        `${creature.kind.toUpperCase()}${creature.windup > 0 ? ' · ATTACKING' : creature.alerted ? ' · HOSTILE' : ''}`;
-      element('creature-health').style.width =
-        `${Math.round((creature.health / creature.maxHealth) * 100)}%`;
-      element('creature-hp').textContent = `${creature.xp} XP`;
+      setText(
+        ui.creature,
+        `${creature.kind.toUpperCase()}${creature.windup > 0 ? ' · ATTACKING' : creature.alerted ? ' · HOSTILE' : ''}`,
+      );
+      setStyle(ui.creatureHealth, 'width', percent((creature.health / creature.maxHealth) * 100));
+      setText(ui.creatureXp, `${creature.xp} XP`);
     }
   }
   money(cash: number) {
@@ -167,16 +195,21 @@ export class HUD {
       label.classList.add('gain');
     }
     this.shownCash = cash;
-    label.textContent = money(cash);
+    label.textContent = dollars(cash);
   }
   /** Stolen cash or a crew cut waiting until the police are lost. */
   held(amount: number) {
     element('held').classList.toggle('hidden', amount <= 0);
-    element('held-amount').textContent = `+${money(amount)}`;
+    setText(element('held-amount'), `+${dollars(amount)}`);
   }
   wanted(level: number, searching: boolean) {
     const wanted = element('wanted');
     wanted.classList.toggle('hidden', level <= 0);
+    wanted.classList.toggle('searching', searching);
+    // Ten times a second: the stars are only rebuilt when the level changes.
+    const shown = String(level);
+    if (shown === this.shownWanted) return;
+    this.shownWanted = shown;
     wanted.replaceChildren(
       ...Array.from({ length: 5 }, (_, i) => {
         const star = document.createElement('i');
@@ -184,7 +217,6 @@ export class HUD {
         return star;
       }),
     );
-    wanted.classList.toggle('searching', searching);
     wanted.setAttribute('aria-label', `Wanted level ${level} of 5`);
   }
   subtitle(name: string | null, text: string) {
@@ -203,10 +235,10 @@ export class HUD {
     const row = element('objective-timer-row');
     row.classList.toggle('hidden', !mission || mission.timeLeft === null);
     if (!mission) return;
-    element('objective-text').textContent = mission.objective;
-    element('objective-title').textContent = mission.title.toUpperCase();
+    setText(element('objective-text'), mission.objective);
+    setText(element('objective-title'), mission.title.toUpperCase());
     if (mission.timeLeft !== null) {
-      element('objective-timer').textContent = clock(mission.timeLeft);
+      setText(element('objective-timer'), countdown(mission.timeLeft));
       row.classList.toggle('urgent', mission.timeLeft < 15);
     }
   }
@@ -214,19 +246,23 @@ export class HUD {
   prompt(prompt: Prompt | null) {
     const progress = element('progress');
     progress.classList.toggle('hidden', prompt?.progress === undefined);
-    if (prompt?.progress !== undefined)
-      progress.querySelector('span')!.style.width = `${Math.round(prompt.progress * 100)}%`;
+    const bar = progress.querySelector('span');
+    if (prompt?.progress !== undefined && bar)
+      setStyle(bar, 'width', `${Math.round(prompt.progress * 100)}%`);
     if (!prompt) return false;
     this.hint(prompt.key ?? null, prompt.text);
     return true;
   }
   private hint(key: string | null, text: string) {
-    const interaction = element('interaction');
+    const interaction = this.interaction;
     interaction.classList.remove('hidden');
-    const kbd = interaction.querySelector('kbd')!;
-    kbd.classList.toggle('hidden', !key);
-    kbd.textContent = key ?? '';
-    interaction.querySelector('span')!.textContent = text;
+    const kbd = interaction.querySelector('kbd');
+    if (kbd) {
+      kbd.classList.toggle('hidden', !key);
+      setText(kbd, key ?? '');
+    }
+    const label = interaction.querySelector('span');
+    if (label) setText(label, text);
   }
   banner(title: string, detail = '', tone: 'good' | 'bad' | 'neutral' = 'neutral') {
     clearTimeout(this.bannerTimer);
@@ -259,22 +295,23 @@ export class HUD {
     /** Getting into a nearby car: which key, and what it does. */
     nearby: { key: string; text: string } | null,
   ) {
-    element('drive-info').classList.toggle('hidden', !vehicle);
+    this.driveInfo.classList.toggle('hidden', !vehicle);
     if (vehicle) {
       const speed = Math.round(Math.abs(vehicle.speed) * 3.6);
-      this.speed.textContent = String(speed);
-      this.gear.textContent =
+      setText(this.speed, String(speed));
+      setText(
+        this.gear,
         vehicle.speed < -0.5
           ? 'R'
           : speed < 2
             ? 'N'
-            : String(Math.min(6, 1 + Math.floor(speed / 35)));
-      this.nitro.style.width = `${vehicle.nitro}%`;
-      this.vehicleName.textContent = vehicle.name;
+            : String(Math.min(6, 1 + Math.floor(speed / 35))),
+      );
+      setStyle(this.nitro, 'width', percent(vehicle.nitro));
+      setText(this.vehicleName, vehicle.name);
     }
-    this.districtLabel.textContent = district;
-    const interaction = element('interaction');
-    interaction.classList.toggle('hidden', !!vehicle || !nearby || character.vitals.dead);
+    setText(this.districtLabel, district);
+    this.interaction.classList.toggle('hidden', !!vehicle || !nearby || character.vitals.dead);
     if (nearby && !vehicle && !character.vitals.dead) this.hint(nearby.key, nearby.text);
   }
 }

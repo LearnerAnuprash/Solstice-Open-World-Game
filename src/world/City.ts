@@ -4,7 +4,7 @@ import type { Bounds, Position2D, CityBlock, Building, Solid } from '../core/typ
 import * as THREE from 'three';
 import { CITY, ROADS } from '../core/config.js';
 import { seededRandom } from '../core/math.js';
-import { StaticBatch, type WorldUV, type ShadowCaster, type DetailChunk } from './StaticBatch.js';
+import { StaticBatch, type WorldUV, type ShadowCaster } from './StaticBatch.js';
 import type { Shop } from './Shops.js';
 import type { Ladder, Lift } from './Ladders.js';
 import type { PictogramName } from '../ui/Pictograms.js';
@@ -105,7 +105,7 @@ export class City {
     material: THREE.MeshStandardMaterial;
     text: string;
     color: string;
-    icon?: PictogramName;
+    icon?: PictogramName | undefined;
     aspect: number;
   }[] = [];
   /** Signs that read the same wherever they hang share one material. */
@@ -304,7 +304,7 @@ export class City {
     this.vegetation.build(scene);
     this.batch.build(scene);
     for (const batch of [this.detail, this.ironwork, this.distant]) batch.build(scene);
-    this.shadowCasters.push(...this.batch.casters, ...this.vegetation.casters);
+    this.shadowCasters.push(...this.batch.casters);
     this.collision = new CollisionWorld(this.colliders);
     for (const entry of this.dynamicColliders) this.collision.track(entry);
   }
@@ -353,10 +353,10 @@ export class City {
   ) {
     this.batch.add(BOX, mat, x, y, z, w, h, d, rotation);
   }
-  /** A plant placement with its trunk collider; `region` 1 is the land beyond the first map. */
-  plant(species: Species, x: number, z: number, scale = 1, region = 0) {
+  /** A plant placement with its trunk collider. */
+  plant(species: Species, x: number, z: number, scale = 1) {
     const y = terrainHeight(x, z);
-    this.vegetation.add(species, x, y, z, scale, region);
+    this.vegetation.add(species, x, y, z, scale);
     const r = TRUNK_RADIUS[species] * scale;
     if (r > 0) this.colliders.push({ minX: x - r, maxX: x + r, minZ: z - r, maxZ: z + r });
   }
@@ -940,21 +940,19 @@ export class City {
   }
   /** Shadow-only scenery cells; only those near the player are drawn into the shadow map. */
   readonly shadowCasters: ShadowCaster[] = [];
-  private shadowFocus = { x: Infinity, z: Infinity };
-  updateShadows(focus: Position2D) {
-    if (Math.hypot(focus.x - this.shadowFocus.x, focus.z - this.shadowFocus.z) < 12) return;
-    this.shadowFocus = { x: focus.x, z: focus.z };
-    // Shop fittings, ironwork and the far ranges' rocks and trees: only the cells in sight.
-    const show = (chunks: DetailChunk[], range: number) => {
-      for (const chunk of chunks) {
-        const dx = Math.max(0, Math.abs(focus.x - chunk.x) - chunk.half),
-          dz = Math.max(0, Math.abs(focus.z - chunk.z) - chunk.half);
-        const visible = Math.hypot(dx, dz) < range;
-        for (const mesh of chunk.meshes) mesh.visible = visible;
-      }
-    };
+  private shownAround = { x: Infinity, z: Infinity };
+  /**
+   * Choose what is drawn around `focus` (the player): scenery cells in range, trees in full
+   * nearby, and the shadow casters in the sun's box. Redone each time the player has moved
+   * a dozen meters, so it costs nothing on most frames.
+   */
+  updateVisibility(focus: Position2D) {
+    if (Math.hypot(focus.x - this.shownAround.x, focus.z - this.shownAround.z) < 12) return;
+    this.shownAround = { x: focus.x, z: focus.z };
+    // Shop fittings, ironwork, furniture, the far ranges' rocks and trees: only the cells in sight.
     for (const batch of [this.detail, this.ironwork, this.distant]) batch.show(focus);
-    show(this.vegetation.distant, 1500);
+    this.furniture.show(focus);
+    this.vegetation.show(focus);
     // The sun's shadow box is 230 m wide; low sunset light reaches a little further.
     for (const caster of this.shadowCasters)
       caster.mesh.visible =

@@ -573,7 +573,7 @@ export class World {
         if (car && !car.driver && !car.passengers.length) this.dropCar(id);
         else if (car) {
           // Someone is still inside: it stays, as an ordinary car they can keep driving.
-          car.mission = undefined;
+          delete car.mission;
           car.owner = car.driver ?? car.passengers[0];
           this.broadcast({ type: 'car', car: publicCar(car) });
         }

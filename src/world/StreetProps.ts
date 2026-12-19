@@ -172,7 +172,12 @@ export class StreetProps {
   /** A car's rectangle against the props' exact bases. */
   resolveFootprint(footprint: Footprint, speed = 0, direction = 0) {
     let blocked = false;
-    for (const prop of this.near(footprint, reach(footprint))) {
+    const r = reach(footprint);
+    for (const prop of this.near(footprint, r)) {
+      // Props whose circle is clear of the footprint's cannot overlap it.
+      const clear = r + Math.hypot(prop.halfWidth, prop.halfDepth);
+      if (Math.abs(prop.x - footprint.x) > clear || Math.abs(prop.z - footprint.z) > clear)
+        continue;
       const push = separation(footprint, this.shape(prop));
       if (!push || this.knock(prop, speed, direction)) continue;
       footprint.x += push.x;

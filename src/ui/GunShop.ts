@@ -9,7 +9,8 @@ import {
   type AmmoPack,
   type Arsenal,
 } from '../game/Weapons.js';
-import { element } from './HUD.js';
+import { element } from './dom.js';
+import { dollars as price } from '../core/format.js';
 
 export interface ShopHooks {
   cash(): number;
@@ -19,8 +20,6 @@ export interface ShopHooks {
   ammo(slot: number, magazines: AmmoPack): void;
   closed(): void;
 }
-
-const price = (amount: number) => '$' + amount.toLocaleString('en-US');
 
 /**
  * The gun shop counter. Guns are sold empty, or as a kit with two magazines at half price;

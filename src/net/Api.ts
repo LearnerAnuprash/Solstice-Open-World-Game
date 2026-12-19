@@ -57,7 +57,7 @@ async function request<T>(path: string, body?: unknown, timeout = 8000): Promise
     const response = await fetch(path, {
       method: body === undefined ? 'GET' : 'POST',
       headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
-      body: body === undefined ? undefined : JSON.stringify(body),
+      body: body === undefined ? null : JSON.stringify(body),
       credentials: 'same-origin',
       signal: controller.signal,
     });
