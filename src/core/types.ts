@@ -22,6 +22,8 @@ export interface Building extends Position2D {
   kind?: 'tower' | 'house' | 'bank' | 'school' | 'hospital' | 'store' | 'apartment' | 'police';
   /** Enterable buildings are hollow: their walls are listed as solids instead. */
   hollow?: boolean;
+  /** Top of a roof that can be stood on: sight lines stop there, not a margin above it. */
+  roof?: number;
 }
 /** An axis-aligned solid used by bullets, cameras and line-of-sight checks. */
 export interface Solid {

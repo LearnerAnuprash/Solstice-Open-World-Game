@@ -2286,17 +2286,23 @@ body > .settings {
   width: var(--legend);
   margin: 0;
   padding: 18px 16px;
-  overflow: hidden;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: thin;
   border-radius: 16px;
   background: #141c05d9;
   list-style: none;
 }
 .map-legend li {
   display: flex;
+  flex: none;
   align-items: center;
   gap: 10px;
   font-size: 13.5px;
   font-weight: 600;
+}
+.map-legend i canvas {
+  display: block;
 }
 .map-legend i {
   display: grid;

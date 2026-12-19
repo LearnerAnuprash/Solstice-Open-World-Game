@@ -4,6 +4,7 @@ import type { Input } from '../core/Input.js';
 import type { Character } from '../entities/Character.js';
 import type { City } from '../world/City.js';
 import type { Species, Tree, TreeLimb } from '../world/Vegetation.js';
+import { onLadder, RUNG, type Ladder } from '../world/Ladders.js';
 import type { Prompt } from './Heists.js';
 
 /** How a kind of tree climbs. */
@@ -38,7 +39,16 @@ const STRIDE = 0.9,
   AROUND = 0.8,
   CRAWL = 0.6;
 
-export type ClimbEvent = 'down' | 'slip' | 'thin' | 'top' | 'fell';
+export type ClimbEvent = 'down' | 'slip' | 'thin' | 'top' | 'fell' | 'off' | 'on';
+/** Up and down a ladder (m/s), faster with Shift; and the stamina each second it costs. */
+const LADDER_UP = 1.7,
+  LADDER_DOWN = 2.2,
+  LADDER_HURRY = 1.7,
+  LADDER_EFFORT = 2,
+  LADDER_HURRY_EFFORT = 10,
+  LADDER_REST = 6;
+/** Grab a ladder from this close: at its foot, or standing where its top lets out. */
+export const LADDER_REACH = 1.1;
 const up = new THREE.Vector3(0, 1, 0);
 
 const radiusAt = (limb: TreeLimb, s: number) =>
@@ -52,6 +62,10 @@ const heading = (limb: TreeLimb) => Math.atan2(limb.axis.z, limb.axis.x);
  */
 export class Climb {
   tree: Tree | null = null;
+  /** A ladder held instead of a tree, the feet's height on it, and a climb off the top. */
+  ladder: Ladder | null = null;
+  feet = 0;
+  private stepping: 'on' | 'off' | null = null;
   /** The limb held, how far along it the pelvis is, and which side of a trunk. */
   limb = 0;
   s = 0;
@@ -75,7 +89,7 @@ export class Climb {
   private readonly basis = new THREE.Matrix4();
   private readonly euler = new THREE.Euler(0, 0, 0, 'YXZ');
   get active() {
-    return !!this.tree;
+    return !!this.tree || !!this.ladder;
   }
   private get held() {
     return this.tree!.limbs[this.limb];
@@ -169,6 +183,7 @@ export class Climb {
     city: City,
     cameraAngle: number,
   ): ClimbEvent | null {
+    if (this.ladder) return this.climbLadder(dt, input, character);
     if (!this.tree) return null;
     if (character.vitals.dead) {
       this.release(character, 0, 0, 0);
@@ -311,6 +326,16 @@ export class Climb {
   }
   /** What others are shown: sitting or holding, how the body is tipped, how high, how fast. */
   pose() {
+    if (this.ladder)
+      return {
+        perch: false,
+        pitch: 0,
+        roll: 0,
+        height: Math.max(0, this.feet - this.ladder.bottom),
+        rate: this.rate,
+        phase: this.phase,
+        ladder: true,
+      };
     const feet = this.placed.y - ROOT;
     return {
       perch: this.perched,
@@ -321,8 +346,14 @@ export class Climb {
       phase: this.phase,
     };
   }
-  /** E: sit down, get back on the wood, or let go of the trunk. */
+  /** E: sit down, get back on the wood, or let go of the trunk (or the ladder). */
   interact(character: Character) {
+    if (this.ladder) {
+      if (this.stepping) return;
+      const { nx, nz } = this.ladder;
+      this.release(character, nx * 0.6, nz * 0.6, 0);
+      return 'let-go';
+    }
     if (!this.tree) return;
     if (this.perched) {
       this.perched = false;
@@ -345,6 +376,12 @@ export class Climb {
   }
   /** Space: push off the trunk, or hop down from a branch the way the camera looks. */
   jump(character: Character, cameraAngle: number) {
+    if (this.ladder) {
+      if (this.stepping) return;
+      const { nx, nz } = this.ladder;
+      this.release(character, nx * 2.6, nz * 2.6, 2.6);
+      return;
+    }
     if (!this.tree) return;
     if (!this.perched && this.held.trunk) {
       this.normal(this.held, this.n);
@@ -364,6 +401,8 @@ export class Climb {
   /** Let go: upright again, falling or standing, with whatever push the hands gave. */
   release(character: Character, vx: number, vz: number, vy: number) {
     this.tree = null;
+    this.ladder = null;
+    this.stepping = null;
     this.perched = false;
     this.blend = 0;
     character.climbing = null;
@@ -374,6 +413,7 @@ export class Climb {
   }
   /** What the controls do right now. */
   prompt(stamina: number, exhausted: boolean): Prompt | null {
+    if (this.ladder) return this.ladderPrompt(exhausted);
     if (!this.tree) return null;
     const limb = this.held;
     const tired = exhausted
@@ -398,5 +438,139 @@ export class Climb {
     if (this.perchHere())
       return { key: 'E', text: `${tired}E rest in the fronds · S climb down · Space jump off` };
     return { key: 'E', text: `${tired}W/S climb · A/D around · E let go · Space jump off` };
+  }
+
+  // ----- ladders ------------------------------------------------------------------------
+
+  /**
+   * Take hold of a ladder: from its foot, or from the top, swinging round onto the rungs
+   * from the roof or landing it lets out on.
+   */
+  grabLadder(character: Character, ladder: Ladder, fromTop: boolean) {
+    this.tree = null;
+    this.ladder = ladder;
+    this.perched = false;
+    this.phase = 0;
+    this.rate = 0;
+    this.feet = fromTop
+      ? ladder.top - RUNG
+      : THREE.MathUtils.clamp(character.position.y - 0.3 + RUNG, ladder.bottom, ladder.top);
+    this.stepping = fromTop ? 'on' : null;
+    character.emote = null;
+    character.speed = 0;
+    character.verticalSpeed = 0;
+    character.grounded = false;
+    character.aiming = false;
+    this.ease(character, fromTop ? 0.7 : 0.3);
+    this.placeLadder(character, 0);
+    character.climbing = this.pose();
+  }
+  private climbLadder(dt: number, input: Input, character: Character): ClimbEvent | null {
+    const ladder = this.ladder!;
+    if (character.vitals.dead) {
+      this.release(character, 0, 0, 0);
+      return 'fell';
+    }
+    if (character.position.distanceToSquared(this.placed) > 2.25) {
+      this.release(character, 0, 0, 0);
+      return null;
+    }
+    let rate = LADDER_REST,
+      event: ClimbEvent | null = null;
+    this.rate = 0;
+    if (this.stepping === 'off') {
+      // Over the top and onto the roof: the ease carries the body; then it stands.
+      this.placeOff(character, dt);
+      if (this.blend <= 0) {
+        const exit = ladder.exit;
+        character.position.set(exit.x, exit.y + 0.3, exit.z);
+        this.release(character, 0, 0, 0);
+        character.grounded = true;
+        return 'off';
+      }
+      character.vitals.update(dt, false, rate);
+      character.climbFrame(dt, input, this.pose());
+      return null;
+    }
+    if (this.stepping === 'on' && this.blend <= 0) this.stepping = null;
+    const ahead = this.stepping ? 0 : input.throttle;
+    const hurry = input.boost && !character.vitals.exhausted && character.vitals.stamina > 0;
+    let dy = 0;
+    if (ahead > 0) {
+      dy = LADDER_UP * (hurry ? LADDER_HURRY : 1) * dt;
+      rate = hurry ? -LADDER_HURRY_EFFORT : -LADDER_EFFORT;
+    } else if (ahead < 0) {
+      dy = -LADDER_DOWN * (hurry ? LADDER_HURRY : 1) * dt;
+      rate = hurry ? -LADDER_EFFORT : LADDER_REST * 0.5;
+    }
+    this.feet += dy;
+    if (dt > 0) this.rate = dy / dt;
+    this.phase += (Math.abs(dy) * Math.PI * 2) / (RUNG * 2);
+    character.vitals.update(dt, false, rate);
+    if (this.feet >= ladder.top) {
+      this.feet = ladder.top;
+      if (ahead > 0) {
+        // Up and over: a step onto the roof or the landing.
+        this.stepping = 'off';
+        this.ease(character, 0.75);
+        event = 'top';
+      }
+    } else if (this.feet <= ladder.bottom) {
+      this.feet = ladder.bottom;
+      if (ahead < 0) {
+        onLadder(ladder, ladder.bottom, character.position);
+        character.position.y = ladder.bottom + 0.3;
+        this.release(character, 0, 0, 0);
+        character.grounded = true;
+        return 'down';
+      }
+    }
+    this.placeLadder(character, dt);
+    character.climbFrame(dt, input, this.pose());
+    return event;
+  }
+  /** On the rungs, upright and facing the wall. */
+  private placeLadder(character: Character, dt: number) {
+    const ladder = this.ladder!;
+    onLadder(ladder, this.feet + 0.3, this.target);
+    this.rotation.setFromAxisAngle(up, Math.atan2(ladder.nx, ladder.nz));
+    this.blendInto(character, dt);
+  }
+  /** Climbing off the top: from the last rung to where the ladder lets out. */
+  private placeOff(character: Character, dt: number) {
+    const exit = this.ladder!.exit;
+    this.target.set(exit.x, exit.y + 0.3, exit.z);
+    this.rotation.setFromAxisAngle(up, Math.atan2(this.ladder!.nx, this.ladder!.nz));
+    // Lift the body over the parapet on the way, rather than through it.
+    const t = this.blendTime > 0 ? 1 - this.blend / this.blendTime : 1;
+    this.blendInto(character, dt);
+    character.position.y += Math.sin(Math.min(1, t) * Math.PI) * 0.35;
+    this.placed.copy(character.position);
+    this.feet = character.position.y - 0.3;
+  }
+  private blendInto(character: Character, dt: number) {
+    if (this.blend > 0) {
+      this.blend = Math.max(0, this.blend - dt);
+      const t = THREE.MathUtils.smoothstep(1 - this.blend / this.blendTime, 0, 1);
+      this.target.lerpVectors(this.fromPosition, this.target, t);
+      this.rotation.slerpQuaternions(this.fromRotation, this.rotation, t);
+    }
+    character.position.copy(this.target);
+    character.mesh.quaternion.copy(this.rotation);
+    this.euler.setFromQuaternion(this.rotation, 'YXZ');
+    character.angle = this.euler.y;
+    character.speed = 0;
+    character.verticalSpeed = 0;
+    this.placed.copy(this.target);
+  }
+  private ladderPrompt(exhausted: boolean): Prompt {
+    const ladder = this.ladder!;
+    if (this.stepping) return { key: 'W', text: 'Climbing over…' };
+    const tired = exhausted ? 'Arms tired · ' : '';
+    if (this.feet >= ladder.top - 0.01)
+      return { key: 'W', text: `${tired}W climb off · S down · E let go · Space jump off` };
+    if (this.feet <= ladder.bottom + 0.01)
+      return { key: 'S', text: `${tired}W climb · S step off · E let go` };
+    return { key: 'W', text: `${tired}W/S climb · Shift faster · E let go · Space jump off` };
   }
 }

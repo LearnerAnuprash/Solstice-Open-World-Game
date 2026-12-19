@@ -112,8 +112,9 @@ export interface PlayerState {
 }
 
 /**
- * A player up a tree: sitting on a branch or holding on, how the body is tipped (radians),
- * how high the feet are above the ground, and the pace of the hands (m/s, negative going down).
+ * A player up a tree or a ladder: sitting on a branch or holding on, how the body is tipped
+ * (radians), how high the feet are above the ground, and the pace of the hands (m/s,
+ * negative going down). `ladder` marks a ladder, climbed upright.
  */
 export interface ClimbPose {
   perch: boolean;
@@ -121,6 +122,7 @@ export interface ClimbPose {
   roll: number;
   height: number;
   rate: number;
+  ladder?: boolean;
 }
 
 /**
@@ -464,6 +466,7 @@ export function parseState(m: Obj): PlayerState | null {
       roll: Math.max(-Math.PI, Math.min(Math.PI, climb.roll)),
       height: Math.max(0, Math.min(80, climb.height)),
       rate: Math.max(-5, Math.min(5, climb.rate)),
+      ...(climb.ladder === true ? { ladder: true } : {}),
     };
   return state;
 }

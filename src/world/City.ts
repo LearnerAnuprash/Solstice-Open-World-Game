@@ -4,12 +4,16 @@ import type { Bounds, Position2D, CityBlock, Building, Solid } from '../core/typ
 import * as THREE from 'three';
 import { CITY, ROADS } from '../core/config.js';
 import { seededRandom } from '../core/math.js';
-import { StaticBatch, type WorldUV, type ShadowCaster } from './StaticBatch.js';
+import { StaticBatch, type WorldUV, type ShadowCaster, type DetailChunk } from './StaticBatch.js';
+import type { Shop } from './Shops.js';
+import type { Ladder, Lift } from './Ladders.js';
+import type { PictogramName } from '../ui/Pictograms.js';
 import { StreetProps } from './StreetProps.js';
-import { terrainHeight, biomeAt, WORLD } from './Terrain.js';
+import { terrainHeight, biomeAt, wildsName, WORLD } from './Terrain.js';
 import { SUBURB } from '../../shared/homes.js';
 import { createRegion } from './Region.js';
 import { CollisionWorld } from './CollisionWorld.js';
+import { RayIndex } from './RayIndex.js';
 import { SurfaceWorld } from './Surfaces.js';
 import { Vegetation, TRUNK_RADIUS, type Species } from './Vegetation.js';
 import { PropPlacer, type WorldAssets, type SurfaceName } from '../assets/WorldAssets.js';
@@ -33,6 +37,9 @@ import {
   paintFoliage,
   paintProducts,
   paintSign,
+  paintChecker,
+  paintBooks,
+  paintBarberPole,
 } from './FacadeTextures.js';
 
 /** An interior volume: cameras stay under its ceiling while the player is inside. */
@@ -44,10 +51,6 @@ export interface Room {
   floor: number;
   ceiling: number;
 }
-const rayBox = new THREE.Box3(),
-  rayHit = new THREE.Vector3(),
-  ray = new THREE.Ray();
-
 const BOX = new THREE.BoxGeometry(1, 1, 1);
 const CYLINDER = new THREE.CylinderGeometry(1, 1, 1, 12);
 const material = (
@@ -81,24 +84,6 @@ const SURFACES: Partial<Record<string, [SurfaceName, number, number?]>> = {
   rock: ['rock_06', 0.9],
   dirt: ['brown_mud_dry', 0],
 };
-/** Street-level businesses: tinted multiplier for the sign colors. */
-const SHOP_SIGNS = [
-  'PALM CLUB',
-  'SOLSTICE',
-  'COASTAL',
-  'NOODLE BAR',
-  'MOTEL 84',
-  'AFTER HOURS',
-  'BAY COFFEE',
-  'ARCADIA',
-  'PHARMACY',
-  'LAUNDROMAT',
-  'TAQUERIA',
-  'BARBER',
-  'BOOKS',
-  'HARDWARE',
-];
-
 export class City {
   scene: THREE.Scene;
   random: () => number;
@@ -113,10 +98,31 @@ export class City {
   readonly facades: Record<FacadeName, THREE.MeshStandardMaterial>;
   readonly curtainWalls: THREE.MeshStandardMaterial[];
   readonly awnings: THREE.MeshStandardMaterial[];
-  signMaterials: THREE.MeshStandardMaterial[];
+  /** Painted timber and steel for shop frontages. */
+  readonly shopfronts: THREE.MeshStandardMaterial[];
   /** Signs are painted after load; geometry is generated without a canvas. */
-  private readonly signs: { material: THREE.MeshStandardMaterial; text: string; color: string }[] =
-    [];
+  private readonly signs: {
+    material: THREE.MeshStandardMaterial;
+    text: string;
+    color: string;
+    icon?: PictogramName;
+    aspect: number;
+  }[] = [];
+  /** Signs that read the same wherever they hang share one material. */
+  private readonly sharedSigns = new Map<string, THREE.MeshStandardMaterial>();
+  /** Small scenery inside shops, drawn by city block and only near the player. */
+  readonly detail = new StaticBatch({ chunk: 140, origin: -560, range: 120 });
+  /**
+   * Ladders and fire escapes: rungs and bars too thin to see from further off, so drawn
+   * (and casting shadows) only within a couple of blocks.
+   */
+  readonly ironwork = new StaticBatch({ chunk: 140, origin: -560, range: 200, shadows: true });
+  /** Rocks of the far ranges, in big cells: lost in the haze well before the cell ends. */
+  readonly distant = new StaticBatch({ chunk: 800, origin: -800, range: 1500, shadows: true });
+  /** Every street-level shop, ladder and roof stairwell. */
+  readonly shops: Shop[] = [];
+  readonly ladders: Ladder[] = [];
+  readonly lifts: Lift[] = [];
   readonly collision: CollisionWorld;
   readonly props = new StreetProps();
   readonly furniture = new PropPlacer();
@@ -211,9 +217,49 @@ export class City {
           align: true,
         },
       ),
+      // Shop fittings.
+      checker: material(0xffffff, { roughness: 0.4 }, { u: 1.2, v: 1.2 }),
+      carpet: material(0x6a3346, { roughness: 1 }, { u: 2, v: 2 }),
+      leather: material(0x5a2f22, { roughness: 0.55 }),
+      books: material(0xffffff, { roughness: 0.8 }, { u: 1.2, v: 0.42 }),
+      accentRed: material(0xb8322b, { roughness: 0.6 }),
+      accentBlue: material(0x2f5f9e, { roughness: 0.6 }),
+      accentGreen: material(0x3c8a52, { roughness: 0.6 }),
+      accentYellow: material(0xe2b23a, { roughness: 0.6 }),
+      accentOrange: material(0xd8702c, { roughness: 0.6 }),
+      screen: material(0x6fd3ff, { emissive: 0x3aaee8, emissiveIntensity: 1.6 }),
+      screenPink: material(0xff8ad8, { emissive: 0xf060c0, emissiveIntensity: 1.6 }),
+      screenGreen: material(0x9af08a, { emissive: 0x5ad060, emissiveIntensity: 1.6 }),
+      bottle: material(0xffc36a, { emissive: 0xd88a2a, emissiveIntensity: 0.9, roughness: 0.2 }),
+      lantern: material(0xff6a4a, { emissive: 0xff4a2a, emissiveIntensity: 1.7 }),
+      washerDoor: material(0x30414e, { metalness: 0.6, roughness: 0.15 }),
+      greenCross: material(0x39d36a, { emissive: 0x22c55e, emissiveIntensity: 2.2 }),
+      barberPole: material(0xffffff, {
+        roughness: 0.3,
+        emissive: 0xffffff,
+        emissiveIntensity: 0.25,
+      }),
     };
-    for (const key of ['white', 'yellow', 'pink', 'cyan', 'lamp', 'lightPanel', 'glass', 'cooler'])
+    for (const key of [
+      'white',
+      'yellow',
+      'pink',
+      'cyan',
+      'lamp',
+      'lightPanel',
+      'glass',
+      'cooler',
+      'screen',
+      'screenPink',
+      'screenGreen',
+      'bottle',
+      'lantern',
+      'greenCross',
+    ])
       this.materials[key].userData.noShadow = true;
+    this.shopfronts = [0x22392f, 0x4a1f22, 0x1f2a44, 0x1c1d20, 0x5b4632].map((color) =>
+      material(color, { roughness: 0.5, metalness: 0.15 }),
+    );
     this.facades = Object.fromEntries(
       (Object.keys(FACADE_STYLES) as FacadeName[]).map((name) => [
         name,
@@ -249,9 +295,6 @@ export class City {
     this.awnings = [0, 1, 2, 3].map(() =>
       material(0xffffff, { roughness: 0.9, side: THREE.DoubleSide }),
     );
-    this.signMaterials = SHOP_SIGNS.map((text, i) =>
-      this.sign(text, ['#9df1de', '#f6bbcd', '#ffd98a', '#c8d8ff'][i % 4]),
-    );
     this.createGround();
     this.createBlocks();
     this.createStreets();
@@ -260,19 +303,30 @@ export class City {
     this.props.build(scene);
     this.vegetation.build(scene);
     this.batch.build(scene);
+    for (const batch of [this.detail, this.ironwork, this.distant]) batch.build(scene);
     this.shadowCasters.push(...this.batch.casters, ...this.vegetation.casters);
     this.collision = new CollisionWorld(this.colliders);
     for (const entry of this.dynamicColliders) this.collision.track(entry);
   }
-  /** A lit sign material, painted once textures can be drawn. */
-  sign(text: string, color: string) {
+  /**
+   * A lit sign material, painted once textures can be drawn; `icon` adds a logo, and
+   * `aspect` is the board's width over its height.
+   */
+  sign(text: string, color: string, icon?: PictogramName, aspect = 16 / 3) {
     const result = material(0xffffff, {
       emissive: 0xffffff,
       emissiveIntensity: 0.7,
       roughness: 0.5,
     });
     result.userData.noShadow = true;
-    this.signs.push({ material: result, text, color });
+    this.signs.push({ material: result, text, color, icon, aspect });
+    return result;
+  }
+  /** The same sign, wherever it hangs: one material for every shop of a name. */
+  sharedSign(text: string, color: string, icon?: PictogramName, aspect = 16 / 3) {
+    const key = `${text}|${color}|${icon ?? ''}|${aspect.toFixed(1)}`;
+    let result = this.sharedSigns.get(key);
+    if (!result) this.sharedSigns.set(key, (result = this.sign(text, color, icon, aspect)));
     return result;
   }
   addSign(
@@ -299,10 +353,10 @@ export class City {
   ) {
     this.batch.add(BOX, mat, x, y, z, w, h, d, rotation);
   }
-  /** A plant placement with its trunk collider. */
-  plant(species: Species, x: number, z: number, scale = 1) {
+  /** A plant placement with its trunk collider; `region` 1 is the land beyond the first map. */
+  plant(species: Species, x: number, z: number, scale = 1, region = 0) {
     const y = terrainHeight(x, z);
-    this.vegetation.add(species, x, y, z, scale);
+    this.vegetation.add(species, x, y, z, scale, region);
     const r = TRUNK_RADIUS[species] * scale;
     if (r > 0) this.colliders.push({ minX: x - r, maxX: x + r, minZ: z - r, maxZ: z + r });
   }
@@ -571,31 +625,47 @@ export class City {
    * Hollow buildings contribute their individual walls and floors instead of a box.
    */
   rayDistance(origin: THREE.Vector3, direction: THREE.Vector3, range: number, pad = 0) {
-    ray.set(origin, direction);
-    let closest = range;
-    for (const building of this.buildings) {
-      if (building.hollow) continue;
-      const y = terrainHeight(building.x, building.z);
-      rayBox.min.set(
-        building.x - building.width / 2 - pad,
-        y,
-        building.z - building.depth / 2 - pad,
-      );
-      rayBox.max.set(
-        building.x + building.width / 2 + pad,
-        y + building.height + 3,
-        building.z + building.depth / 2 + pad,
-      );
-      if (ray.intersectBox(rayBox, rayHit)) closest = Math.min(closest, origin.distanceTo(rayHit));
-    }
-    for (const solid of this.solids) {
-      if (solid.enabled === false) continue;
-      rayBox.min.set(solid.minX, solid.minY, solid.minZ);
-      rayBox.max.set(solid.maxX, solid.maxY, solid.maxZ);
-      if (rayBox.containsPoint(origin)) continue;
-      if (ray.intersectBox(rayBox, rayHit)) closest = Math.min(closest, origin.distanceTo(rayHit));
-    }
-    return closest;
+    return this.rays().cast(
+      origin.x,
+      origin.y,
+      origin.z,
+      direction.x,
+      direction.y,
+      direction.z,
+      range,
+      pad,
+    );
+  }
+  private rayIndex?: { index: RayIndex; buildings: number; solids: number };
+  /**
+   * The grid that sight lines are cast through, rebuilt if buildings or solids were added
+   * since (tests add some to a ready city). Solid buildings stop rays at their roof, or a
+   * little above their height for whatever stands on top.
+   */
+  private rays() {
+    const cached = this.rayIndex;
+    if (
+      cached &&
+      cached.buildings === this.buildings.length &&
+      cached.solids === this.solids.length
+    )
+      return cached.index;
+    const boxes = this.buildings
+      .filter((building) => !building.hollow)
+      .map((building) => {
+        const y = terrainHeight(building.x, building.z);
+        return {
+          minX: building.x - building.width / 2,
+          maxX: building.x + building.width / 2,
+          minY: y,
+          maxY: building.roof ?? y + building.height + 3,
+          minZ: building.z - building.depth / 2,
+          maxZ: building.z + building.depth / 2,
+        };
+      });
+    const index = new RayIndex(boxes, this.solids);
+    this.rayIndex = { index, buildings: this.buildings.length, solids: this.solids.length };
+    return index;
   }
   /** A car's rectangle against buildings, props and the edge of the world. */
   resolveFootprint(footprint: Footprint, speed = 0, direction = 0, y?: number) {
@@ -874,6 +944,17 @@ export class City {
   updateShadows(focus: Position2D) {
     if (Math.hypot(focus.x - this.shadowFocus.x, focus.z - this.shadowFocus.z) < 12) return;
     this.shadowFocus = { x: focus.x, z: focus.z };
+    // Shop fittings, ironwork and the far ranges' rocks and trees: only the cells in sight.
+    const show = (chunks: DetailChunk[], range: number) => {
+      for (const chunk of chunks) {
+        const dx = Math.max(0, Math.abs(focus.x - chunk.x) - chunk.half),
+          dz = Math.max(0, Math.abs(focus.z - chunk.z) - chunk.half);
+        const visible = Math.hypot(dx, dz) < range;
+        for (const mesh of chunk.meshes) mesh.visible = visible;
+      }
+    };
+    for (const batch of [this.detail, this.ironwork, this.distant]) batch.show(focus);
+    show(this.vegetation.distant, 1500);
     // The sun's shadow box is 230 m wide; low sunset light reaches a little further.
     for (const caster of this.shadowCasters)
       caster.mesh.visible =
@@ -882,6 +963,9 @@ export class City {
   /** Animated scenery. */
   update(dt: number) {
     for (const rotor of this.turbines) rotor.rotation.z -= dt * 0.9;
+    // The barbers' poles turn.
+    const pole = this.materials.barberPole.map;
+    if (pole) pole.offset.y = (pole.offset.y + dt * 0.35) % 1;
   }
   /** Lit windows and shopfronts, as much as it is night (0 to 1). */
   setNight(night: number) {
@@ -953,8 +1037,19 @@ export class City {
     this.materials.awning.map = paintAwning(['#c0392b', '#f5efe0']);
     this.materials.awning.color.setHex(0xffffff);
     this.materials.products.map = paintProducts(42);
+    this.materials.checker.map = paintChecker();
+    this.materials.books.map = paintBooks(77);
+    this.materials.barberPole.map = paintBarberPole();
+    for (const key of ['checker', 'books', 'barberPole']) {
+      this.materials[key].color.setHex(0xffffff);
+      this.materials[key].needsUpdate = true;
+    }
+    assets.apply(this.materials.carpet, 'dirty_carpet', 0);
+    this.materials.carpet.color.setHex(0x8a4a5e);
     for (const sign of this.signs) {
-      const texture = paintSign(sign.text, sign.color);
+      const height = 192,
+        width = Math.min(2048, Math.round(height * sign.aspect));
+      const texture = paintSign(sign.text, sign.color, undefined, width, height, sign.icon);
       sign.material.map = texture;
       sign.material.emissiveMap = texture;
       sign.material.needsUpdate = true;
@@ -990,6 +1085,8 @@ export class City {
   district(position: Position2D) {
     if (Math.hypot(position.x - SUBURB.x, position.z - SUBURB.z) < SUBURB.radius)
       return SUBURB.name;
+    const wilds = wildsName(position);
+    if (wilds) return wilds;
     const biome = biomeAt(position);
     if (biome !== 'city')
       return {
@@ -997,6 +1094,7 @@ export class City {
         forest: 'PINE HOLLOW',
         desert: 'SUNDUST VALLEY',
         highlands: 'NORTHRIDGE HIGHLANDS',
+        mountains: 'NORTHRIDGE HIGHLANDS',
       }[biome];
     if (position.x < -470) return 'OCEAN DRIVE';
     if (position.z < -200 && position.x < 200) return 'DOWNTOWN';
@@ -1025,16 +1123,16 @@ function dressTerrain(mat: THREE.MeshStandardMaterial, assets: WorldAssets) {
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
-        '#include <common>\nattribute vec4 splat;\nvarying vec4 vSplat;\nvarying vec3 vWorld;',
+        '#include <common>\nattribute vec4 splat;\nattribute float snow;\nvarying vec4 vSplat;\nvarying float vSnow;\nvarying vec3 vWorld;',
       )
       .replace(
         '#include <worldpos_vertex>',
-        '#include <worldpos_vertex>\nvSplat = splat;\nvWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;',
+        '#include <worldpos_vertex>\nvSplat = splat;\nvSnow = snow;\nvWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;',
       );
     shader.fragmentShader = shader.fragmentShader
       .replace(
         '#include <common>',
-        '#include <common>\nuniform sampler2D layer0; uniform sampler2D layer1; uniform sampler2D layer2; uniform sampler2D layer3;\nvarying vec4 vSplat;\nvarying vec3 vWorld;',
+        '#include <common>\nuniform sampler2D layer0; uniform sampler2D layer1; uniform sampler2D layer2; uniform sampler2D layer3;\nvarying vec4 vSplat;\nvarying float vSnow;\nvarying vec3 vWorld;',
       )
       .replace(
         '#include <color_fragment>',
@@ -1048,7 +1146,11 @@ function dressTerrain(mat: THREE.MeshStandardMaterial, assets: WorldAssets) {
         vec3 rock = mix(texture2D(layer3, st * 0.6).rgb, texture2D(layer3, far).rgb, 0.4);
         vec4 w = vSplat / max(0.001, vSplat.x + vSplat.y + vSplat.z + vSplat.w);
         vec3 ground = grass * w.x + forest * w.y + sand * w.z + rock * w.w;
-        diffuseColor.rgb = ground * macro * mix(vec3(1.0), vColor.rgb * 1.6, 0.35);`,
+        diffuseColor.rgb = ground * macro * mix(vec3(1.0), vColor.rgb * 1.6, 0.35);
+        // Snow over the rock: wind-blown, thinner where the rock shows through.
+        float drift = 0.8 + 0.2 * texture2D(layer3, st * 0.35).r;
+        float cover = smoothstep(0.15, 0.6, vSnow * (0.75 + 0.5 * texture2D(layer2, far).r));
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.9, 0.93, 0.97) * drift, cover);`,
       );
   };
   mat.needsUpdate = true;

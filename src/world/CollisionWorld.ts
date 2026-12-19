@@ -6,21 +6,29 @@ const ACTOR_HEIGHT = 1.7;
 /** Height of a car's body, for the same purpose. */
 const VEHICLE_HEIGHT = 1.5;
 const scratch = blank();
+/** Side of the square cells colliders are indexed in. */
+const CELL = 24;
+/** A number naming a grid cell; the world stays well inside ±40 km. */
+const key = (x: number, z: number) => (x + 2048) * 4096 + (z + 2048);
 /** Spatially indexed collision geometry, independent of rendering and the DOM. */
 export class CollisionWorld {
-  private grid = new Map<string, Bounds[]>();
+  private grid = new Map<number, Bounds[]>();
   /** Doors, vault gates and other colliders that can be switched off at runtime. */
   readonly dynamic: (Bounds & { enabled: boolean })[] = [];
+  /** Marks for the colliders already gathered by the current query. */
+  private readonly seen = new Map<Bounds, number>();
+  private stamp = 0;
+  private readonly found: Bounds[] = [];
   constructor(readonly colliders: readonly Bounds[]) {
-    this.grid = new Map();
     for (const box of this.colliders) this.index(box);
   }
   private index(box: Bounds) {
-    for (let x = Math.floor(box.minX / 70); x <= Math.floor(box.maxX / 70); x++) {
-      for (let z = Math.floor(box.minZ / 70); z <= Math.floor(box.maxZ / 70); z++) {
-        const key = `${x},${z}`;
-        if (!this.grid.has(key)) this.grid.set(key, []);
-        this.grid.get(key)!.push(box);
+    for (let x = Math.floor(box.minX / CELL); x <= Math.floor(box.maxX / CELL); x++) {
+      for (let z = Math.floor(box.minZ / CELL); z <= Math.floor(box.maxZ / CELL); z++) {
+        const cell = key(x, z);
+        let list = this.grid.get(cell);
+        if (!list) this.grid.set(cell, (list = []));
+        list.push(box);
       }
     }
   }
@@ -34,23 +42,31 @@ export class CollisionWorld {
     this.index(entry);
     return entry;
   }
-  /** Colliders in the spatial-hash cells around a point. */
+  /**
+   * Colliders in the grid cells around a point, each once. The array is reused by the
+   * next query, so it is read before anything else asks.
+   */
   private near(position: Position2D, radius: number) {
-    const nearby = new Set<Bounds>();
-    for (
-      let x = Math.floor((position.x - radius) / 70);
-      x <= Math.floor((position.x + radius) / 70);
-      x++
-    ) {
-      for (
-        let z = Math.floor((position.z - radius) / 70);
-        z <= Math.floor((position.z + radius) / 70);
-        z++
-      ) {
-        for (const box of this.grid.get(`${x},${z}`) || []) nearby.add(box);
+    const found = this.found;
+    found.length = 0;
+    const stamp = ++this.stamp;
+    const x0 = Math.floor((position.x - radius) / CELL),
+      x1 = Math.floor((position.x + radius) / CELL);
+    const z0 = Math.floor((position.z - radius) / CELL),
+      z1 = Math.floor((position.z + radius) / CELL);
+    const single = x0 === x1 && z0 === z1;
+    for (let x = x0; x <= x1; x++)
+      for (let z = z0; z <= z1; z++) {
+        const list = this.grid.get(key(x, z));
+        if (!list) continue;
+        if (single) return list;
+        for (const box of list) {
+          if (this.seen.get(box) === stamp) continue;
+          this.seen.set(box, stamp);
+          found.push(box);
+        }
       }
-    }
-    return nearby;
+    return found;
   }
   /** Whether a collider blocks something standing at `y` that is `height` tall. */
   private blocks(b: Bounds, y: number | undefined, height: number) {
