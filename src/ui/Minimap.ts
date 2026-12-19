@@ -11,7 +11,8 @@ import {
 } from '../world/Terrain.js';
 import { ROADS } from '../core/config.js';
 import { drawPictogram, type PictogramName } from './Pictograms.js';
-import { SHOP_KINDS } from '../world/Shops.js';
+import { element } from './dom.js';
+import { titleCase } from '../core/format.js';
 
 /** Something to mark on the map: a job, a mission target, the police, another player. */
 export interface Blip extends Position2D {
@@ -31,11 +32,6 @@ export interface Blip extends Position2D {
   heading?: number;
   /** A drawn icon instead of the glyph. */
   icon?: PictogramName;
-  /**
-   * Small places (shops, ladders): on the big map only when zoomed in this far, and on the
-   * minimap only close by.
-   */
-  zoom?: number;
 }
 
 interface Icon {
@@ -154,27 +150,6 @@ export const LEGEND: readonly {
     title: 'Creature village',
     detail: 'Hunt creatures for XP.',
   },
-  ...(Object.values(SHOP_KINDS).map((kind) => ({
-    color: kind.color,
-    label: '',
-    icon: kind.icon,
-    title: kind.title,
-    detail: `${kind.detail} Walk in.`,
-  })) as { color: string; label: string; icon: PictogramName; title: string; detail: string }[]),
-  {
-    color: '#ffd98a',
-    label: '',
-    icon: 'ladder',
-    title: 'Ladder to a roof',
-    detail: 'Fire escapes and service ladders. Shown zoomed in.',
-  },
-  {
-    color: '#ffd98a',
-    label: '',
-    icon: 'stairs',
-    title: 'Roof stairs',
-    detail: 'A door to the stairs up to a tower roof.',
-  },
   {
     color: '#e9eef2',
     label: '',
@@ -252,10 +227,25 @@ export class Minimap {
   private drag: { x: number; y: number; moved: boolean } | null = null;
   /** The big map keeps the player in the middle until it is moved by hand. */
   private follow = true;
+  /**
+   * Each canvas's size on screen, kept up to date by a ResizeObserver: reading it from the
+   * element while drawing would make the browser lay out the page again, every frame.
+   */
+  private readonly sizes = new WeakMap<Element, { width: number; height: number }>();
   constructor(private readonly city: City) {
-    this.miniCanvas = document.getElementById('minimap') as HTMLCanvasElement;
-    this.fullCanvas = document.getElementById('city-map') as HTMLCanvasElement;
+    this.miniCanvas = element<HTMLCanvasElement>('minimap');
+    this.fullCanvas = element<HTMLCanvasElement>('city-map');
     this.tooltip = document.getElementById('map-tooltip') ?? document.createElement('div');
+    const observer = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const { width, height } = entry.contentRect;
+        this.sizes.set(entry.target, { width, height });
+      }
+      // The big map draws as soon as it is shown, rather than at the next tick.
+      this.redraw();
+    });
+    observer.observe(this.miniCanvas);
+    observer.observe(this.fullCanvas);
     this.paintTerrain();
     for (const landmark of city.landmarks) {
       const style = LANDMARKS[landmark.kind];
@@ -324,44 +314,6 @@ export class Minimap {
         title: village.name,
         detail: 'Creature village · defeat creatures for XP.',
       });
-    // Every shop on the street, each with its own icon, once the map is zoomed in.
-    for (const shop of city.shops ?? []) {
-      const kind = SHOP_KINDS[shop.kind];
-      this.staticIcons.push({
-        x: shop.door.x,
-        z: shop.door.z,
-        color: kind.color,
-        icon: kind.icon,
-        title: titleCase(shop.name),
-        detail: `${kind.title} · ${kind.detail}`,
-        zoom: 0.9,
-      });
-    }
-    for (const ladder of city.ladders ?? []) {
-      if (ladder.name === 'roof ladder') continue;
-      this.staticIcons.push({
-        x: ladder.x + ladder.nx * 1.5,
-        z: ladder.z + ladder.nz * 1.5,
-        color: '#ffd98a',
-        icon: 'ladder',
-        title: ladder.name === 'fire escape ladder' ? 'Fire escape' : 'Service ladder',
-        detail:
-          ladder.name === 'fire escape ladder'
-            ? 'Up the drop ladder, the stairs, then the roof ladder.'
-            : 'A caged ladder all the way to the roof.',
-        zoom: 1.6,
-      });
-    }
-    for (const lift of city.lifts ?? [])
-      this.staticIcons.push({
-        x: lift.bottom.x,
-        z: lift.bottom.z,
-        color: '#ffd98a',
-        icon: 'stairs',
-        title: 'Roof stairs',
-        detail: 'A door to the stairs. Press E to go up to the roof.',
-        zoom: 1.6,
-      });
     this.staticIcons.push({
       x: 2420,
       z: -3260,
@@ -425,14 +377,19 @@ export class Minimap {
   }
   private redraw() {
     const last = this.last;
-    if (last && this.fullCanvas.clientWidth)
+    if (last && this.sizeOf(this.fullCanvas))
       this.renderFull(last.position, last.heading, last.vehicles);
   }
-  /** Match the canvas to its on-screen size for crisp lines; false while hidden. */
+  /** A canvas's size on screen; null while it is hidden. */
+  private sizeOf(canvas: HTMLCanvasElement) {
+    const size = this.sizes.get(canvas);
+    return size && size.width > 0 && size.height > 0 ? size : null;
+  }
+  /** Match the canvas to its on-screen size for crisp lines; null while hidden. */
   private fit(canvas: HTMLCanvasElement) {
-    const width = canvas.clientWidth,
-      height = canvas.clientHeight;
-    if (!width || !height) return null;
+    const size = this.sizeOf(canvas);
+    if (!size) return null;
+    const { width, height } = size;
     const ratio = Math.min(2, window.devicePixelRatio || 1);
     const w = Math.round(width * ratio),
       h = Math.round(height * ratio);
@@ -440,7 +397,8 @@ export class Minimap {
       canvas.width = w;
       canvas.height = h;
     }
-    const ctx = canvas.getContext('2d')!;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
     ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
     return { ctx, width, height };
   }
@@ -504,13 +462,7 @@ export class Minimap {
       }
       this.icon(ctx, x, y, blip, r, heading);
     };
-    for (const blip of this.staticIcons) {
-      if (blip.zoom !== undefined) {
-        if (Math.hypot(blip.x - position.x, blip.z - position.z) > (blip.zoom > 1 ? 60 : 140))
-          continue;
-        pin(blip, 5);
-      } else pin(blip, 7);
-    }
+    for (const blip of this.staticIcons) pin(blip, 7);
     for (const blip of this.blips) pin(blip, blip.ring ? 8 : 7);
     if (this.waypoint) pin(this.waypointBlip(), 8);
     // North, on the edge.
@@ -596,10 +548,7 @@ export class Minimap {
           detail: blip.detail ?? '',
         });
     };
-    for (const blip of this.staticIcons) {
-      if (blip.zoom === undefined) draw(blip, r);
-      else if (zoom >= blip.zoom) draw(blip, Math.round(r * 0.7));
-    }
+    for (const blip of this.staticIcons) draw(blip, r);
     for (const blip of this.blips) draw(blip, blip.ring ? r + 2 : r);
     if (this.waypoint) draw(this.waypointBlip(), r + 2);
     const me = toScreen(position.x, position.z);
@@ -825,8 +774,7 @@ export class Minimap {
   // ----- big map controls -------------------------------------------------------------
 
   private fitZoom() {
-    const width = this.fullCanvas.clientWidth || 800,
-      height = this.fullCanvas.clientHeight || 600;
+    const { width, height } = this.sizeOf(this.fullCanvas) ?? { width: 800, height: 600 };
     return Math.min(width / (WORLD.maxX - WORLD.minX), height / (WORLD.maxZ - WORLD.minZ));
   }
   private clampView() {
@@ -958,10 +906,3 @@ export class Minimap {
     this.tooltip.classList.add('hidden');
   }
 }
-
-const titleCase = (text: string) =>
-  text
-    .toLowerCase()
-    .split(' ')
-    .map((word) => (word ? word[0].toUpperCase() + word.slice(1) : word))
-    .join(' ');

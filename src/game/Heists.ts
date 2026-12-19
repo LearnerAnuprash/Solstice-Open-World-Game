@@ -7,12 +7,13 @@ import type { Wanted } from './Police.js';
 import type { AudioEngine } from './AudioEngine.js';
 import { LINES, pick } from './Dialogue.js';
 import { ECONOMY } from '../../shared/protocol.js';
+import { dollars } from '../core/format.js';
 
 export interface Prompt {
   text: string;
   key?: string;
   /** 0..1 for a progress bar (drilling, emptying a register). */
-  progress?: number;
+  progress?: number | undefined;
 }
 export interface HeistContext {
   character: Character;
@@ -391,7 +392,7 @@ export class Heists {
       bank.stacks.some((stack) => !stack.taken) &&
       Math.hypot(player.x - bank.venue.x, player.z - (vault.hinge.z - 5)) < 7
     )
-      return { text: `Walk over the cash · $${this.stackValue.toLocaleString()} a stack` };
+      return { text: `Walk over the cash · ${dollars(this.stackValue)} a stack` };
     return null;
   }
   /** Every stack together is one bank job's take. */

@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import type { ReferenceAssets } from '../assets/ReferenceAssets.js';
 import { normalizeAppearance, type Appearance } from '../core/Appearance.js';
 import { Avatar } from '../entities/Avatar.js';
-import { element } from './HUD.js';
+import { element } from './dom.js';
 
 /** The page behind the creator, cleared around the preview (the login screen's color). */
 const PAGE = 0xe7f3c9;

@@ -1,5 +1,6 @@
 import { OUTFITS, outfitById } from '../../shared/outfits.js';
-import { element } from './HUD.js';
+import { element } from './dom.js';
+import { dollars as price } from '../core/format.js';
 
 export interface RackHooks {
   cash(): number;
@@ -14,7 +15,6 @@ export interface RackHooks {
   closed(): void;
 }
 
-const price = (amount: number) => '$' + amount.toLocaleString('en-US');
 const hex = (color: number) => '#' + color.toString(16).padStart(6, '0');
 
 /**

@@ -19,7 +19,9 @@ import { Pedestrians } from '../entities/Pedestrians.js';
 import { Agents, type Agent } from '../entities/Agents.js';
 import { Input } from '../core/Input.js';
 import { SaveStore, ownedOutfits } from '../core/SaveStore.js';
-import { HUD, element } from '../ui/HUD.js';
+import { HUD } from '../ui/HUD.js';
+import { element, setText } from '../ui/dom.js';
+import { dollars, titleCase } from '../core/format.js';
 import { Settings } from '../ui/Settings.js';
 import { GunShop } from '../ui/GunShop.js';
 import { ClothesRack } from '../ui/ClothesRack.js';
@@ -63,7 +65,9 @@ import { drawPictogram } from '../ui/Pictograms.js';
 import { SPAWN } from '../core/config.js';
 import { PHASE_HOURS, clockText, daylight } from '../core/Daylight.js';
 
-const dollars = (amount: number) => '$' + Math.round(amount).toLocaleString('en-US');
+const COMPASS_POINTS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'] as const;
+/** Meters from the camera beyond which cars are not drawn. */
+const VEHICLE_SIGHT = 350;
 /** Leaving the world reloads the page into the main menu (and, solo, skips signing in). */
 export const MENU_FLAG = 'solstice.menu';
 export const SOLO_FLAG = 'solstice.solo';
@@ -182,6 +186,7 @@ export class Game implements MissionWorld {
     (message) => this.hud.toast(message),
   );
   readonly minimap = new Minimap(this.city);
+  private readonly compass = element('compass');
   readonly hud: HUD;
   readonly vehicles = [this.starter, ...this.traffic.vehicles];
   vehicle: Vehicle | null = this.starter;
@@ -698,9 +703,7 @@ export class Game implements MissionWorld {
     net.onReward = (cash, xp, reason) => {
       this.cash = Math.max(0, this.cash + cash);
       if (xp) this.awardXP(xp);
-      this.hud.toast(
-        `${cash >= 0 ? '+' : '−'}$${Math.abs(cash).toLocaleString('en-US')} · ${reason}`,
-      );
+      this.hud.toast(`${cash >= 0 ? '+' : ''}${dollars(cash)} · ${reason}`);
       if (cash > 0) this.audio.cash();
       this.progressed();
     };
@@ -898,7 +901,7 @@ export class Game implements MissionWorld {
     this.assetsReady = true;
     element<HTMLButtonElement>('play-button').disabled = false;
     this.camera.update(0, this.vehicle, this.character, this.input, this.city, true, this.starter);
-    this.city.updateShadows(this.position);
+    this.city.updateVisibility(this.position);
     report(0.95, 'Polishing the paintwork…');
     // Shaders and textures are prepared now, while loading, rather than mid-game the
     // first time each thing comes into view (which shows as a hitch).
@@ -1878,7 +1881,7 @@ export class Game implements MissionWorld {
     this.input.orbit = 0;
     this.hud.banner(
       'BUSTED',
-      fee ? `Bail and fines · -$${fee.toLocaleString('en-US')}` : 'Released with a warning',
+      fee ? `Bail and fines · ${dollars(-fee)}` : 'Released with a warning',
       'bad',
     );
     this.net.broadcast('was arrested.');
@@ -1902,7 +1905,7 @@ export class Game implements MissionWorld {
       if (!this.deathHandled) {
         this.deathHandled = true;
         const fee = this.penalty(0.1, 500);
-        if (fee) this.hud.toast(`Hospital bill · -$${fee.toLocaleString('en-US')}`);
+        if (fee) this.hud.toast(`Hospital bill · ${dollars(-fee)}`);
         this.net.broadcast('was wasted.');
       }
     }
@@ -2402,7 +2405,8 @@ export class Game implements MissionWorld {
         siren = Math.max(siren, 1 - distance2D(unit.car.position, this.focus) / 160);
     if (this.vehicle?.siren) siren = 0.7;
     this.audio.loop('siren', frozen ? 0 : siren);
-    this.city.updateShadows(this.position);
+    this.cullVehicles();
+    this.city.updateVisibility(this.position);
     if (!frozen || this.graphics.needsRender) this.graphics.render(frozen ? 0 : dt, this.position);
     this.uiTimer += dt;
     this.saveTimer += dt;
@@ -2438,9 +2442,10 @@ export class Game implements MissionWorld {
       const heading = (this.vehicle ?? this.riding)?.angle ?? this.character.angle;
       this.minimap.draw(this.position, heading, this.vehicles, this.mapOpen, this.blips());
       const bearing = Math.round(((((-heading * 180) / Math.PI) % 360) + 360) % 360) % 360;
-      const points = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
-      element('compass').textContent =
-        `${points[Math.round(bearing / 45) % 8]} · ${String(bearing).padStart(3, '0')}°`;
+      setText(
+        this.compass,
+        `${COMPASS_POINTS[Math.round(bearing / 45) % 8]} · ${String(bearing).padStart(3, '0')}°`,
+      );
     }
     if (this.started) this.showTime(this.clockHour);
     if (this.session) this.autosaveTick();
@@ -2450,6 +2455,16 @@ export class Game implements MissionWorld {
         this.save.write({ distance: this.distance, cash: this.cash, hour: this.hour });
     }
     requestAnimationFrame((next) => this.frame(next));
+  }
+  /** Cars far from the camera are a few pixels across, usually behind buildings: skip them. */
+  private cullVehicles() {
+    const eye = this.graphics.camera.position;
+    const sight = VEHICLE_SIGHT * VEHICLE_SIGHT;
+    for (const car of this.vehicles) {
+      const dx = car.position.x - eye.x,
+        dz = car.position.z - eye.z;
+      car.mesh.visible = car === this.vehicle || car === this.riding || dx * dx + dz * dz < sight;
+    }
   }
   /** Per-frame online work: chat fades, push to talk, 3D voices and the co-op beacon. */
   private updateOnline(dt: number) {
@@ -2690,10 +2705,3 @@ export class Game implements MissionWorld {
     };
   }
 }
-
-const titleCase = (text: string) =>
-  text
-    .toLowerCase()
-    .split(' ')
-    .map((word) => (word ? word[0].toUpperCase() + word.slice(1) : word))
-    .join(' ');

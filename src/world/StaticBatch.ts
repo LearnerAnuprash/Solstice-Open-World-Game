@@ -53,16 +53,10 @@ export interface ShadowCaster {
   z: number;
 }
 /** Make a mesh draw nothing for the camera but render fully into shadow maps. */
-export function shadowOnly(mesh: THREE.Mesh) {
-  if (mesh instanceof THREE.InstancedMesh) {
-    const count = mesh.count;
-    mesh.onBeforeRender = () => (mesh.count = 0);
-    mesh.onBeforeShadow = () => (mesh.count = count);
-  } else {
-    const geometry = mesh.geometry;
-    mesh.onBeforeRender = () => geometry.setDrawRange(0, 0);
-    mesh.onBeforeShadow = () => geometry.setDrawRange(0, Infinity);
-  }
+function shadowOnly(mesh: THREE.Mesh) {
+  const geometry = mesh.geometry;
+  mesh.onBeforeRender = () => geometry.setDrawRange(0, 0);
+  mesh.onBeforeShadow = () => geometry.setDrawRange(0, Infinity);
   mesh.castShadow = true;
   mesh.receiveShadow = false;
   mesh.visible = false;
@@ -104,14 +98,6 @@ function release(geometry: THREE.BufferGeometry) {
   return geometry;
 }
 
-/** A cell of detail scenery: its meshes, switched on together near the player. */
-export interface DetailChunk {
-  meshes: THREE.Mesh[];
-  x: number;
-  z: number;
-  /** Half the cell's side. */
-  half: number;
-}
 export interface BatchOptions {
   /**
    * Split by square cells of this side as well as by material: for scenery that is only

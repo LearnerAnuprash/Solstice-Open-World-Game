@@ -1,6 +1,7 @@
 import { api, ApiError, type Account, type CodeChallenge, type ServerConfig } from '../net/Api.js';
 import { allowedProvider } from '../../shared/email.js';
-import { element } from './HUD.js';
+import { element } from './dom.js';
+import { countdown } from '../core/format.js';
 import { UsernameField } from './UsernameField.js';
 
 export interface Session {
@@ -72,11 +73,6 @@ function passwordProblem(password: string) {
     return 'Mix letters with at least one number or symbol.';
   return null;
 }
-
-const clock = (ms: number) => {
-  const seconds = Math.ceil(ms / 1000);
-  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
-};
 
 /** A button that shows a spinner and says what is happening while a request runs. */
 function busy(button: HTMLButtonElement, label: string | null) {
@@ -332,7 +328,7 @@ export async function signIn(config: ServerConfig, solo = false): Promise<Sessio
       code.resend.textContent = 'Sending…';
       code.resend.disabled = true;
     } else if (left > 0) {
-      code.resend.textContent = `Resend in ${clock(left)}`;
+      code.resend.textContent = `Resend in ${countdown(left / 1000)}`;
       code.resend.disabled = true;
     } else {
       code.resend.textContent = 'Resend code';

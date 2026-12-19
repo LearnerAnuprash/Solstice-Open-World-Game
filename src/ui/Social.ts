@@ -1,7 +1,8 @@
 import type { Multiplayer } from '../net/Multiplayer.js';
 import type { ChatLine, CoopState } from '../../shared/protocol.js';
 import { api } from '../net/Api.js';
-import { element } from './HUD.js';
+import { element } from './dom.js';
+import { count, dollars } from '../core/format.js';
 
 const HELP = [
   'Enter: chat with everyone in this world.',
@@ -200,7 +201,7 @@ export class Social {
       const list = document.createElement('ol');
       for (const p of players) {
         const item = document.createElement('li');
-        item.textContent = `${p.name} · ${p.xp.toLocaleString('en-US')} XP · $${p.cash.toLocaleString('en-US')} · ${p.coop} crew missions`;
+        item.textContent = `${p.name} · ${count(p.xp)} XP · ${dollars(p.cash)} · ${p.coop} crew missions`;
         list.append(item);
       }
       board.replaceChildren(title, list);
@@ -313,7 +314,7 @@ export class Social {
         const title = document.createElement('b');
         title.textContent = mission.title;
         const meta = document.createElement('em');
-        meta.textContent = `${mission.place} · $${mission.reward.toLocaleString('en-US')} each · ${mission.xp} XP · up to ${mission.minutes} min`;
+        meta.textContent = `${mission.place} · ${dollars(mission.reward)} each · ${mission.xp} XP · up to ${mission.minutes} min`;
         const tagline = document.createElement('i');
         tagline.textContent = mission.tagline;
         const small = document.createElement('small');
