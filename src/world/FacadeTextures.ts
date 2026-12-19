@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { seededRandom } from '../core/math.js';
+import { drawPictogram, type PictogramName } from '../ui/Pictograms.js';
 
 /**
  * Browser-only texture painting. Facades combine a photographed wall surface with painted
@@ -529,21 +530,121 @@ export function paintProducts(seed: number) {
   return finish(element);
 }
 
-/** Large lettered sign on a dark panel. */
+/**
+ * Large lettered sign on a dark panel, `width` by `height` pixels to match the board it
+ * goes on. With `icon`, the shop's logo leads: a lit badge with its pictogram cut in.
+ */
 export function paintSign(
   text: string,
   color: string,
   background = '#14191d',
   width = 1024,
   height = 192,
+  icon?: PictogramName,
 ) {
   const { element, ctx } = canvas(width, height);
   ctx.fillStyle = background;
   ctx.fillRect(0, 0, width, height);
+  // A thin lit border, like a sign box's edge.
+  ctx.strokeStyle = color;
+  ctx.globalAlpha = 0.35;
+  ctx.lineWidth = Math.max(3, height * 0.035);
+  ctx.strokeRect(height * 0.06, height * 0.08, width - height * 0.12, height * 0.84);
+  ctx.globalAlpha = 1;
+  let left = 30;
+  if (icon) {
+    const r = height * 0.36,
+      cx = height * 0.12 + r + 8,
+      cy = height / 2;
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.fill();
+    drawPictogram(ctx, icon, cx, cy, r * 1.25, background);
+    left = cx + r + height * 0.12;
+  }
   ctx.fillStyle = color;
   ctx.font = `800 ${Math.floor(height * 0.52)}px Arial`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(text, width / 2, height / 2 + 4, width - 60);
+  const room = width - left - 30;
+  ctx.fillText(text, left + room / 2, height / 2 + 4, room);
   return finish(element, true, false);
+}
+
+/** Black and white floor tiles, two by two to a repeat. */
+export function paintChecker() {
+  const { element, ctx } = canvas(256, 256);
+  for (let i = 0; i < 2; i++)
+    for (let j = 0; j < 2; j++) {
+      ctx.fillStyle = (i + j) % 2 ? '#1d1f22' : '#ece8df';
+      ctx.fillRect(i * 128, j * 128, 128, 128);
+    }
+  ctx.strokeStyle = 'rgba(0,0,0,.18)';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(0, 0, 256, 256);
+  ctx.beginPath();
+  ctx.moveTo(128, 0);
+  ctx.lineTo(128, 256);
+  ctx.moveTo(0, 128);
+  ctx.lineTo(256, 128);
+  ctx.stroke();
+  return finish(element);
+}
+
+/** A shelf's worth of book spines: heights, colors and bands vary along the row. */
+export function paintBooks(seed: number) {
+  const rng = seededRandom(seed);
+  const { element, ctx } = canvas(512, 180);
+  ctx.fillStyle = '#2a1d14';
+  ctx.fillRect(0, 0, 512, 180);
+  const colors = [
+    '#7a2a24',
+    '#23466b',
+    '#2f5a3a',
+    '#c9a24a',
+    '#5b3a6b',
+    '#d8cfbf',
+    '#1d2328',
+    '#8a5a2b',
+  ];
+  for (let x = 1; x < 510;) {
+    const w = 9 + rng() * 14,
+      h = 120 + rng() * 55;
+    const color = colors[Math.floor(rng() * colors.length)];
+    ctx.fillStyle = color;
+    ctx.fillRect(x, 180 - h, w, h);
+    ctx.fillStyle = 'rgba(255,230,170,.55)';
+    ctx.fillRect(x + 1, 180 - h + h * 0.15, w - 2, 3);
+    ctx.fillRect(x + 1, 180 - h * 0.25, w - 2, 3);
+    const shade = ctx.createLinearGradient(x, 0, x + w, 0);
+    shade.addColorStop(0, 'rgba(0,0,0,.35)');
+    shade.addColorStop(0.4, 'rgba(255,255,255,.1)');
+    shade.addColorStop(1, 'rgba(0,0,0,.4)');
+    ctx.fillStyle = shade;
+    ctx.fillRect(x, 180 - h, w, h);
+    x += w + 1;
+    // Now and then a book leans or a gap is left.
+    if (rng() > 0.9) x += 6 + rng() * 10;
+  }
+  return finish(element);
+}
+
+/** The barber's pole: red, white and blue stripes winding round it. */
+export function paintBarberPole() {
+  const { element, ctx } = canvas(128, 256);
+  ctx.fillStyle = '#f4f1ea';
+  ctx.fillRect(0, 0, 128, 256);
+  const stripes = ['#c8302a', '#f4f1ea', '#244a9a', '#f4f1ea'];
+  for (let k = -8; k < 16; k++) {
+    ctx.fillStyle = stripes[((k % 4) + 4) % 4];
+    ctx.beginPath();
+    ctx.moveTo(0, k * 32);
+    ctx.lineTo(128, k * 32 + 128);
+    ctx.lineTo(128, k * 32 + 160);
+    ctx.lineTo(0, k * 32 + 32);
+    ctx.closePath();
+    ctx.fill();
+  }
+  return finish(element);
 }

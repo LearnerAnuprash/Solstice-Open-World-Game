@@ -55,8 +55,11 @@ import {
 import { RoadGraph } from '../world/RoadGraph.js';
 import { CrewPlay, CREW_COLOR } from './CrewPlay.js';
 import { WORLD } from '../world/Terrain.js';
-import { Climb, GRIP, REACH, type ClimbEvent } from './Climbing.js';
+import { Climb, GRIP, REACH, LADDER_REACH, type ClimbEvent } from './Climbing.js';
 import type { Tree } from '../world/Vegetation.js';
+import { onLadder, type Ladder, type Lift } from '../world/Ladders.js';
+import { SHOP_KINDS, type Shop } from '../world/Shops.js';
+import { drawPictogram } from '../ui/Pictograms.js';
 import { SPAWN } from '../core/config.js';
 import { PHASE_HOURS, clockText, daylight } from '../core/Daylight.js';
 
@@ -453,8 +456,15 @@ export class Game implements MissionWorld {
         const item = document.createElement('li');
         const icon = document.createElement('i');
         icon.style.background = entry.color;
-        icon.textContent = entry.label;
-        if (!entry.label) {
+        if (entry.icon) {
+          // The same drawn icon as on the map.
+          const canvas = document.createElement('canvas');
+          canvas.width = canvas.height = 44;
+          canvas.style.width = canvas.style.height = '16px';
+          drawPictogram(canvas.getContext('2d')!, entry.icon, 22, 22, 40, '#13262d');
+          icon.append(canvas);
+        } else icon.textContent = entry.label;
+        if (!entry.label && !entry.icon) {
           icon.style.width = icon.style.height = '12px';
           icon.style.margin = '0 6px';
         }
@@ -1097,9 +1107,136 @@ export class Game implements MissionWorld {
     this.input.clear();
   }
   private climbed(event: ClimbEvent | null) {
+    if (event === 'off' && this.climbedTo) {
+      this.hud.toast(this.climbedTo);
+      this.climbedTo = null;
+    }
     if (event === 'slip') this.hud.toast('Your grip gave out');
     else if (event === 'thin') this.hud.toast('Too thin to hold you · no higher from here');
     else if (event === 'top') this.hud.toast('As high as the palm goes');
+  }
+  /** What to say on climbing off the top of the ladder held. */
+  private climbedTo: string | null = null;
+  private readonly ladderPoint = new THREE.Vector3();
+  /**
+   * The ladder a player on foot can take hold of: its foot, from the ground beside it, or
+   * its top, from the roof or landing it lets out on.
+   */
+  private ladderSpot(): { ladder: Ladder; fromTop: boolean } | null {
+    const c = this.character;
+    if (this.vehicle || this.riding || this.climb.active || !c.grounded || c.vitals.dead)
+      return null;
+    const feet = c.position.y - 0.3;
+    let best: { ladder: Ladder; fromTop: boolean } | null = null,
+      nearest = LADDER_REACH;
+    for (const ladder of this.city.ladders ?? []) {
+      if (Math.abs(ladder.x - c.position.x) > 4 || Math.abs(ladder.z - c.position.z) > 4) continue;
+      if (Math.abs(feet - ladder.bottom) < 0.7) {
+        const foot = onLadder(ladder, ladder.bottom, this.ladderPoint);
+        const d = Math.hypot(foot.x - c.position.x, foot.z - c.position.z);
+        if (d < nearest) {
+          nearest = d;
+          best = { ladder, fromTop: false };
+        }
+      }
+      if (Math.abs(feet - ladder.exit.y) < 0.7) {
+        const d = Math.hypot(ladder.exit.x - c.position.x, ladder.exit.z - c.position.z);
+        if (d < nearest) {
+          nearest = d;
+          best = { ladder, fromTop: true };
+        }
+      }
+    }
+    return best;
+  }
+  /** The stairs to a roof: a door at street level or on the roof itself. */
+  private liftSpot(): { lift: Lift; up: boolean } | null {
+    const c = this.character;
+    if (this.vehicle || this.riding || this.climb.active || !c.grounded || c.vitals.dead)
+      return null;
+    const feet = c.position.y - 0.3;
+    for (const lift of this.city.lifts ?? []) {
+      for (const [end, up] of [
+        [lift.bottom, true],
+        [lift.top, false],
+      ] as const)
+        if (
+          Math.abs(feet - end.y) < 1 &&
+          Math.hypot(end.x - c.position.x, end.z - c.position.z) < 1.6
+        )
+          return { lift, up };
+    }
+    return null;
+  }
+  private startLadder(spot: { ladder: Ladder; fromTop: boolean }) {
+    const { ladder, fromTop } = spot;
+    this.climb.grabLadder(this.character, ladder, fromTop);
+    this.climbedTo = fromTop
+      ? null
+      : ladder.name === 'fire escape ladder'
+        ? 'On the fire escape · take the stairs up to the roof ladder'
+        : 'On the roof';
+    if (fromTop) this.hud.toast(`Down the ${ladder.name}`);
+    this.input.clear();
+  }
+  /** Through the stair door: up to the roof, or back down to the street. */
+  private takeStairs(spot: { lift: Lift; up: boolean }) {
+    const end = spot.up ? spot.lift.top : spot.lift.bottom;
+    const c = this.character;
+    c.position.set(end.x, end.y + 0.3, end.z);
+    c.speed = c.verticalSpeed = 0;
+    c.drift.set(0, 0, 0);
+    c.angle = end.angle;
+    c.mesh.rotation.set(0, end.angle, 0);
+    c.grounded = true;
+    this.camera.angle = end.angle;
+    this.input.orbit = 0;
+    this.camera.snap();
+    this.audio.checkpoint();
+    this.hud.toast(spot.up ? 'Up the stairs to the roof' : 'Down the stairs to the street');
+    this.input.clear();
+  }
+  private ladderPrompt(): Prompt | null {
+    const lift = this.liftSpot();
+    if (lift)
+      return {
+        key: 'E',
+        text: lift.up ? 'Take the stairs up to the roof' : 'Take the stairs down to the street',
+      };
+    const spot = this.ladderSpot();
+    if (!spot) return null;
+    return {
+      key: 'E',
+      text: spot.fromTop
+        ? `Climb down the ${spot.ladder.name}`
+        : `Climb the ${spot.ladder.name}${spot.ladder.caged ? ' · caged, all the way up' : ''}`,
+    };
+  }
+  /** The shop the player is standing in, if any; its name is shown on the way in. */
+  private shopAt(): Shop | null {
+    const c = this.character;
+    if (this.vehicle || this.riding) return null;
+    const feet = c.position.y - 0.3;
+    for (const shop of this.city.shops ?? []) {
+      const r = shop.interior;
+      if (
+        c.position.x > r.minX &&
+        c.position.x < r.maxX &&
+        c.position.z > r.minZ &&
+        c.position.z < r.maxZ &&
+        feet > r.floor - 0.6 &&
+        feet < r.ceiling
+      )
+        return shop;
+    }
+    return null;
+  }
+  private inShop: Shop | null = null;
+  private noteShop() {
+    const shop = this.shopAt();
+    if (shop === this.inShop) return;
+    this.inShop = shop;
+    if (shop) this.hud.toast(`${titleCase(shop.name)} · ${SHOP_KINDS[shop.kind].detail}`);
   }
   /** Up in a crown, the leaves between the camera and the climber make way. */
   revealClimber() {
@@ -1484,6 +1621,17 @@ export class Game implements MissionWorld {
     if (this.vehicle) this.leaveDriverSeat();
     else {
       this.findNearby();
+      // Stairs and ladders right here come before anything a few steps away.
+      const stairs = this.liftSpot();
+      if (stairs) {
+        this.takeStairs(stairs);
+        return;
+      }
+      const ladder = this.ladderSpot();
+      if (ladder) {
+        this.startLadder(ladder);
+        return;
+      }
       // A tree in arm's reach comes before a car a few steps away.
       const tree = this.treeSpot();
       if (
@@ -2026,7 +2174,9 @@ export class Game implements MissionWorld {
         crew ??
         heist ??
         labPrompt ??
+        (this.vehicle || this.riding ? null : this.ladderPrompt()) ??
         this.treePrompt();
+      this.noteShop();
       if (this.monsters.defeated > this.defeatedSeen) {
         // Online the server counts siege kills itself, where the creatures fall.
         this.stats.kills += this.monsters.defeated - this.defeatedSeen;
@@ -2468,6 +2618,18 @@ export class Game implements MissionWorld {
       offer: this.dialogue.offer?.title ?? null,
       vaultOpen: this.heists.vaultOpen,
       prompt: this.prompt?.text ?? null,
+      ladder: this.climb.ladder
+        ? {
+            name: this.climb.ladder.name,
+            feet: this.climb.feet,
+            bottom: this.climb.ladder.bottom,
+            top: this.climb.ladder.top,
+          }
+        : null,
+      inShop: this.inShop ? { name: this.inShop.name, kind: this.inShop.kind } : null,
+      shops: this.city.shops.length,
+      ladders: this.city.ladders.length,
+      lifts: this.city.lifts.length,
       climb: this.climb.tree
         ? {
             species: this.climb.tree.species,
@@ -2528,3 +2690,10 @@ export class Game implements MissionWorld {
     };
   }
 }
+
+const titleCase = (text: string) =>
+  text
+    .toLowerCase()
+    .split(' ')
+    .map((word) => (word ? word[0].toUpperCase() + word.slice(1) : word))
+    .join(' ');

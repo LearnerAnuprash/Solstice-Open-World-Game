@@ -1,8 +1,17 @@
 import type { City } from '../world/City.js';
 import type { Position2D } from '../core/types.js';
 import type { Vehicle } from '../entities/Vehicle.js';
-import { WORLD, biomeAt, BIOME_COLORS, VILLAGES } from '../world/Terrain.js';
+import {
+  WORLD,
+  biomeAt,
+  BIOME_COLORS,
+  VILLAGES,
+  terrainHeight,
+  SNOW_LINE,
+} from '../world/Terrain.js';
 import { ROADS } from '../core/config.js';
+import { drawPictogram, type PictogramName } from './Pictograms.js';
+import { SHOP_KINDS } from '../world/Shops.js';
 
 /** Something to mark on the map: a job, a mission target, the police, another player. */
 export interface Blip extends Position2D {
@@ -20,6 +29,13 @@ export interface Blip extends Position2D {
   dot?: boolean;
   /** Drawn as an arrow facing this way (other players). */
   heading?: number;
+  /** A drawn icon instead of the glyph. */
+  icon?: PictogramName;
+  /**
+   * Small places (shops, ladders): on the big map only when zoomed in this far, and on the
+   * minimap only close by.
+   */
+  zoom?: number;
 }
 
 interface Icon {
@@ -31,47 +47,140 @@ interface Icon {
 }
 
 /** What each kind of icon means, for the legend and the tooltips. */
-export const LEGEND: readonly { color: string; label: string; title: string; detail: string }[] = [
-  { color: '#c1ee80', label: '▲', title: 'You', detail: 'Where you are, facing your way.' },
+export const LEGEND: readonly {
+  color: string;
+  label: string;
+  icon?: PictogramName;
+  title: string;
+  detail: string;
+}[] = [
+  {
+    color: '#c1ee80',
+    label: '▲',
+    icon: 'you',
+    title: 'You',
+    detail: 'Where you are, facing your way.',
+  },
   {
     color: '#e07dff',
     label: '⚑',
+    icon: 'marker',
     title: 'Your marker',
     detail: 'Right click marks the middle of the map; a line leads there.',
   },
   {
     color: '#ffd34d',
     label: '!',
+    icon: 'job',
     title: 'Job',
     detail: 'Someone with work for you. Walk up and talk.',
   },
   {
     color: '#ff9f43',
     label: '★',
+    icon: 'crew',
     title: 'Crew mission',
     detail: 'A mission for your crew. Meet there and press E.',
   },
-  { color: '#9ff0c0', label: 'P', title: 'Crew mate', detail: 'A player in your crew.' },
-  { color: '#c1ee80', label: 'P', title: 'Player', detail: 'Another player in this world.' },
-  { color: '#ff9394', label: 'H', title: 'Hospital', detail: 'Heal at the entrance.' },
-  { color: '#efce83', label: '$', title: 'Bank', detail: 'Solstice Bank and its vault.' },
-  { color: '#8fb3ff', label: 'P', title: 'Police', detail: 'Where the busted end up.' },
-  { color: '#96d7fa', label: 'S', title: 'School', detail: 'A quiet landmark.' },
-  { color: '#89e9df', label: '◆', title: 'Store', detail: 'Shop, or hold it up.' },
-  { color: '#ff9a5c', label: '⌖', title: 'Gun shop', detail: 'Weapons and ammunition.' },
-  { color: '#ffb3d9', label: '♦', title: 'Clothes shop', detail: 'Try on outfits and buy them.' },
+  {
+    color: '#9ff0c0',
+    label: 'P',
+    icon: 'player',
+    title: 'Crew mate',
+    detail: 'A player in your crew.',
+  },
+  {
+    color: '#c1ee80',
+    label: 'P',
+    icon: 'player',
+    title: 'Player',
+    detail: 'Another player in this world.',
+  },
+  {
+    color: '#ff9394',
+    label: 'H',
+    icon: 'hospital',
+    title: 'Hospital',
+    detail: 'Heal at the entrance.',
+  },
+  {
+    color: '#efce83',
+    label: '$',
+    icon: 'bank',
+    title: 'Bank',
+    detail: 'Solstice Bank and its vault.',
+  },
+  {
+    color: '#8fb3ff',
+    label: 'P',
+    icon: 'police',
+    title: 'Police',
+    detail: 'Where the busted end up.',
+  },
+  { color: '#96d7fa', label: 'S', icon: 'school', title: 'School', detail: 'A quiet landmark.' },
+  { color: '#89e9df', label: '◆', icon: 'store', title: 'Store', detail: 'Shop, or hold it up.' },
+  {
+    color: '#ff9a5c',
+    label: '⌖',
+    icon: 'gunshop',
+    title: 'Gun shop',
+    detail: 'Weapons and ammunition.',
+  },
+  {
+    color: '#ffb3d9',
+    label: '♦',
+    icon: 'clothes',
+    title: 'Clothes shop',
+    detail: 'Try on outfits and buy them.',
+  },
   {
     color: '#7ff0cf',
     label: '⚗',
+    icon: 'lab',
     title: 'Krosto Labs',
     detail: 'Dr. Krosto, his chemicals and his pizza.',
   },
-  { color: '#c1ee80', label: '⌂', title: 'Safehouse', detail: 'Rest, heal and buy armor.' },
+  {
+    color: '#c1ee80',
+    label: '⌂',
+    icon: 'safehouse',
+    title: 'Safehouse',
+    detail: 'Rest, heal and buy armor.',
+  },
   {
     color: '#e5b9a3',
     label: '⚔',
+    icon: 'village',
     title: 'Creature village',
     detail: 'Hunt creatures for XP.',
+  },
+  ...(Object.values(SHOP_KINDS).map((kind) => ({
+    color: kind.color,
+    label: '',
+    icon: kind.icon,
+    title: kind.title,
+    detail: `${kind.detail} Walk in.`,
+  })) as { color: string; label: string; icon: PictogramName; title: string; detail: string }[]),
+  {
+    color: '#ffd98a',
+    label: '',
+    icon: 'ladder',
+    title: 'Ladder to a roof',
+    detail: 'Fire escapes and service ladders. Shown zoomed in.',
+  },
+  {
+    color: '#ffd98a',
+    label: '',
+    icon: 'stairs',
+    title: 'Roof stairs',
+    detail: 'A door to the stairs up to a tower roof.',
+  },
+  {
+    color: '#e9eef2',
+    label: '',
+    icon: 'peak',
+    title: 'Mountains',
+    detail: 'Peaks, passes and a lookout.',
   },
   { color: '#5a8cff', label: '', title: 'Police', detail: 'Cruisers and officers.' },
 ];
@@ -80,15 +189,22 @@ const LANDMARKS = {
   hospital: {
     color: '#ff9394',
     label: 'H',
+    icon: 'hospital',
     detail: 'Stand at the entrance to heal. You wake up here when wasted.',
   },
   bank: {
     color: '#efce83',
     label: '$',
+    icon: 'bank',
     detail: 'The vault waits inside. Crews can rob it in The Getaway.',
   },
-  school: { color: '#96d7fa', label: 'S', detail: 'A quiet landmark.' },
-  police: { color: '#8fb3ff', label: 'P', detail: 'Where the busted are booked and released.' },
+  school: { color: '#96d7fa', label: 'S', icon: 'school', detail: 'A quiet landmark.' },
+  police: {
+    color: '#8fb3ff',
+    label: 'P',
+    icon: 'police',
+    detail: 'Where the busted are booked and released.',
+  },
 } as const;
 
 const AREAS = [
@@ -96,7 +212,13 @@ const AREAS = [
   { name: 'GOLDEN MEADOWS', x: 300, z: 1100 },
   { name: 'NORTHRIDGE', x: 1300, z: -1900 },
   { name: 'SUNDUST DESERT', x: 1800, z: 1700 },
+  { name: 'KESTREL PEAKS', x: 1400, z: -3000 },
+  { name: 'IRONSPINE RANGE', x: 3300, z: -400 },
+  { name: 'RED MESA', x: 2500, z: 2700 },
+  { name: 'SOUTHERN DOWNS', x: 300, z: 2700 },
 ];
+/** Meters of world to a pixel of the painted terrain. */
+const TERRAIN_CELL = 16;
 
 const FONT = "'Jost Variable', Jost, sans-serif";
 const MINI_ZOOM = 0.55;
@@ -134,15 +256,7 @@ export class Minimap {
     this.miniCanvas = document.getElementById('minimap') as HTMLCanvasElement;
     this.fullCanvas = document.getElementById('city-map') as HTMLCanvasElement;
     this.tooltip = document.getElementById('map-tooltip') ?? document.createElement('div');
-    this.terrain.width = 190;
-    this.terrain.height = 280;
-    const ctx = this.terrain.getContext('2d')!;
-    for (let x = 0; x < 190; x++)
-      for (let z = 0; z < 280; z++) {
-        const color = BIOME_COLORS[biomeAt({ x: WORLD.minX + x * 16, z: WORLD.minZ + z * 16 })];
-        ctx.fillStyle = `#${color.toString(16).padStart(6, '0')}`;
-        ctx.fillRect(x, z, 1, 1);
-      }
+    this.paintTerrain();
     for (const landmark of city.landmarks) {
       const style = LANDMARKS[landmark.kind];
       this.staticIcons.push({
@@ -150,21 +264,43 @@ export class Minimap {
         z: landmark.entrance.z,
         color: style.color,
         label: style.label,
+        icon: style.icon,
         title: titleCase(landmark.name),
         detail: style.detail,
       });
     }
     const VENUE_ICONS = {
-      bank: { color: '#efce83', label: '$', detail: 'Bank · the vault is inside.' },
-      store: { color: '#89e9df', label: '◆', detail: 'Store · buy supplies, or hold it up.' },
-      gunshop: { color: '#ff9a5c', label: '⌖', detail: 'Gun shop · weapons and ammunition.' },
+      bank: { color: '#efce83', label: '$', icon: 'bank', detail: 'Bank · the vault is inside.' },
+      store: {
+        color: '#89e9df',
+        label: '◆',
+        icon: 'store',
+        detail: 'Store · buy supplies, or hold it up.',
+      },
+      gunshop: {
+        color: '#ff9a5c',
+        label: '⌖',
+        icon: 'gunshop',
+        detail: 'Gun shop · weapons and ammunition.',
+      },
       clothes: {
         color: '#ffb3d9',
         label: '♦',
+        icon: 'clothes',
         detail: 'Clothes shop · try outfits on and buy them.',
       },
-      lab: { color: '#7ff0cf', label: '⚗', detail: 'Krosto Labs · say hello to Dr. Krosto.' },
-      safehouse: { color: '#c1ee80', label: '⌂', detail: 'Safehouse · rest, heal and buy armor.' },
+      lab: {
+        color: '#7ff0cf',
+        label: '⚗',
+        icon: 'lab',
+        detail: 'Krosto Labs · say hello to Dr. Krosto.',
+      },
+      safehouse: {
+        color: '#c1ee80',
+        label: '⌂',
+        icon: 'safehouse',
+        detail: 'Safehouse · rest, heal and buy armor.',
+      },
     } as const;
     for (const venue of city.venues) {
       const icon = VENUE_ICONS[venue.kind as keyof typeof VENUE_ICONS] ?? VENUE_ICONS.safehouse;
@@ -173,6 +309,7 @@ export class Minimap {
         z: venue.door.z,
         color: icon.color,
         label: icon.label,
+        icon: icon.icon,
         title: titleCase(venue.name),
         detail: icon.detail,
       });
@@ -183,9 +320,56 @@ export class Minimap {
         z: village.z,
         color: '#e5b9a3',
         label: '⚔',
+        icon: 'village',
         title: village.name,
         detail: 'Creature village · defeat creatures for XP.',
       });
+    // Every shop on the street, each with its own icon, once the map is zoomed in.
+    for (const shop of city.shops ?? []) {
+      const kind = SHOP_KINDS[shop.kind];
+      this.staticIcons.push({
+        x: shop.door.x,
+        z: shop.door.z,
+        color: kind.color,
+        icon: kind.icon,
+        title: titleCase(shop.name),
+        detail: `${kind.title} · ${kind.detail}`,
+        zoom: 0.9,
+      });
+    }
+    for (const ladder of city.ladders ?? []) {
+      if (ladder.name === 'roof ladder') continue;
+      this.staticIcons.push({
+        x: ladder.x + ladder.nx * 1.5,
+        z: ladder.z + ladder.nz * 1.5,
+        color: '#ffd98a',
+        icon: 'ladder',
+        title: ladder.name === 'fire escape ladder' ? 'Fire escape' : 'Service ladder',
+        detail:
+          ladder.name === 'fire escape ladder'
+            ? 'Up the drop ladder, the stairs, then the roof ladder.'
+            : 'A caged ladder all the way to the roof.',
+        zoom: 1.6,
+      });
+    }
+    for (const lift of city.lifts ?? [])
+      this.staticIcons.push({
+        x: lift.bottom.x,
+        z: lift.bottom.z,
+        color: '#ffd98a',
+        icon: 'stairs',
+        title: 'Roof stairs',
+        detail: 'A door to the stairs. Press E to go up to the roof.',
+        zoom: 1.6,
+      });
+    this.staticIcons.push({
+      x: 2420,
+      z: -3260,
+      color: '#e9eef2',
+      icon: 'peak',
+      title: 'Kestrel Lookout',
+      detail: 'The top of Kestrel Pass, with a radio mast and a view.',
+    });
     this.wireBigMap();
   }
   /** The big map opens centered on the player, zoomed to show the neighborhood. */
@@ -320,7 +504,13 @@ export class Minimap {
       }
       this.icon(ctx, x, y, blip, r, heading);
     };
-    for (const blip of this.staticIcons) pin(blip, 7);
+    for (const blip of this.staticIcons) {
+      if (blip.zoom !== undefined) {
+        if (Math.hypot(blip.x - position.x, blip.z - position.z) > (blip.zoom > 1 ? 60 : 140))
+          continue;
+        pin(blip, 5);
+      } else pin(blip, 7);
+    }
     for (const blip of this.blips) pin(blip, blip.ring ? 8 : 7);
     if (this.waypoint) pin(this.waypointBlip(), 8);
     // North, on the edge.
@@ -406,7 +596,10 @@ export class Minimap {
           detail: blip.detail ?? '',
         });
     };
-    for (const blip of this.staticIcons) draw(blip, r);
+    for (const blip of this.staticIcons) {
+      if (blip.zoom === undefined) draw(blip, r);
+      else if (zoom >= blip.zoom) draw(blip, Math.round(r * 0.7));
+    }
     for (const blip of this.blips) draw(blip, blip.ring ? r + 2 : r);
     if (this.waypoint) draw(this.waypointBlip(), r + 2);
     const me = toScreen(position.x, position.z);
@@ -537,13 +730,71 @@ export class Minimap {
       ctx.strokeStyle = '#0e2029';
       ctx.stroke();
     }
-    if (blip.label) {
+    if (blip.icon)
+      drawPictogram(ctx, blip.icon, x, y, r * 1.25, blip.ring ? blip.color : '#13262d');
+    else if (blip.label) {
       ctx.fillStyle = blip.ring ? blip.color : '#13262d';
       ctx.font = `bold ${Math.round(r * 1.05)}px ${FONT}`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(blip.label, x, y + 1);
     }
+  }
+  /**
+   * The land under the map: biome colors, shaded by the slopes as if lit from the
+   * north-west, with snow on the high peaks.
+   */
+  private paintTerrain() {
+    const cols = Math.ceil((WORLD.maxX - WORLD.minX) / TERRAIN_CELL),
+      rows = Math.ceil((WORLD.maxZ - WORLD.minZ) / TERRAIN_CELL);
+    this.terrain.width = cols;
+    this.terrain.height = rows;
+    const ctx = this.terrain.getContext('2d')!;
+    const image = ctx.createImageData(cols, rows);
+    // Heights on a coarser grid, interpolated: the shading needs slopes, not every meter.
+    const step = 2,
+      gw = Math.ceil(cols / step) + 2,
+      gh = Math.ceil(rows / step) + 2;
+    const heights = new Float32Array(gw * gh);
+    for (let j = 0; j < gh; j++)
+      for (let i = 0; i < gw; i++)
+        heights[j * gw + i] = terrainHeight(
+          WORLD.minX + i * step * TERRAIN_CELL,
+          WORLD.minZ + j * step * TERRAIN_CELL,
+        );
+    const height = (px: number, pz: number) => {
+      const gx = Math.min(gw - 2, px / step),
+        gz = Math.min(gh - 2, pz / step);
+      const i = Math.floor(gx),
+        j = Math.floor(gz),
+        u = gx - i,
+        v = gz - j;
+      const a = heights[j * gw + i],
+        b = heights[j * gw + i + 1],
+        c = heights[(j + 1) * gw + i],
+        d = heights[(j + 1) * gw + i + 1];
+      return (a * (1 - u) + b * u) * (1 - v) + (c * (1 - u) + d * u) * v;
+    };
+    for (let pz = 0; pz < rows; pz++)
+      for (let px = 0; px < cols; px++) {
+        const x = WORLD.minX + (px + 0.5) * TERRAIN_CELL,
+          z = WORLD.minZ + (pz + 0.5) * TERRAIN_CELL;
+        const color = BIOME_COLORS[biomeAt({ x, z })];
+        const y = height(px, pz);
+        const slope =
+          (height(px + 1, pz + 1) - height(Math.max(0, px - 1), Math.max(0, pz - 1))) /
+          (TERRAIN_CELL * 2.8);
+        const light = Math.max(0.55, Math.min(1.3, 1 - slope * 1.6));
+        const snow = Math.max(0, Math.min(1, (y - SNOW_LINE) / 60));
+        const k = (pz * cols + px) * 4;
+        for (let ch = 0; ch < 3; ch++) {
+          const base = (color >> (16 - ch * 8)) & 255;
+          const lit = base * light;
+          image.data[k + ch] = Math.min(255, lit + (236 - lit) * snow);
+        }
+        image.data[k + 3] = 255;
+      }
+    ctx.putImageData(image, 0, 0);
   }
   private arrow(
     ctx: CanvasRenderingContext2D,
