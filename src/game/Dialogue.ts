@@ -35,6 +35,10 @@ export class Dialogue {
   get busy() {
     return !!this.current || this.queue.length > 0;
   }
+  /** Someone is offering a job, or about to: not to be talked over. */
+  get offering() {
+    return !!(this.offer || this.pendingOffer);
+  }
   say(speaker: Speaker, text: string, volume = 1) {
     this.queue.push({ speaker, text, volume });
   }
@@ -124,6 +128,14 @@ export const LINES = {
     "Don't shoot! I've got kids!",
     'Are you crazy? Get away from me!',
     "Help! Somebody's got a gun!",
+  ],
+  /** Dragged out of their own car. */
+  jacked: [
+    "Hey! That's my car!",
+    'Get your hands off me!',
+    'Somebody stop them! My car!',
+    "You're going to regret this!",
+    'Are you insane? Let go!',
   ],
   car: [
     "Nice ride. Bet it's not yours.",

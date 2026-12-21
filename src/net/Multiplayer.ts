@@ -11,9 +11,12 @@ import type { DamageSource } from '../game/Vitals.js';
 import { normalizeAppearance, type Appearance } from '../core/Appearance.js';
 import { angleDelta, clamp, damp } from '../core/math.js';
 import type { ReferenceAssets } from '../assets/ReferenceAssets.js';
+import { placeBody } from '../entities/Tumble.js';
 import {
   PROTOCOL_VERSION,
+  SCENE_CLIPS,
   parseServerMessage,
+  type BankView,
   type CarInfo,
   type CarPose,
   type ChatLine,
@@ -21,6 +24,7 @@ import {
   type CoopState,
   type CrewInfo,
   type CrewMission,
+  type Drop,
   type PedEvent,
   type PlayerInfo,
   type PlayerState,
@@ -35,6 +39,9 @@ export type NetStatus = 'offline' | 'connecting' | 'online' | 'error';
 interface Sample extends PlayerState {
   at: number;
 }
+
+/** Marks a target as an officer chasing another player. */
+const OFFICER = 'officer:';
 
 /** Seconds on this computer's clock, which keeps running while the game is paused. */
 const wallClock = () => performance.now() / 1000;
@@ -68,7 +75,11 @@ class RemotePlayer {
   speed = 0;
   /** How fast they are turning, for steering the front wheels of their car. */
   turn = 0;
+  /** The snapshots they are being drawn between, and how far from one to the other. */
+  private before: Sample | null = null;
+  private share = 1;
   dead = false;
+  health = 100;
   wanted = 0;
   emote: string | undefined;
   /** Hand-over-hand cycle while they climb a tree. */
@@ -117,9 +128,23 @@ class RemotePlayer {
     }
     const turn = angleDelta(a.angle, b.angle);
     this.turn = span > 0 ? damp(this.turn, turn / span, 10, dt) : 0;
+    this.before = a;
+    this.share = clamp(t, 0, 1);
     const angle = a.angle + turn * Math.min(t, 1.5);
     this.angle += angleDelta(this.angle, angle) * (jump ? 1 : 1 - Math.exp(-dt * 25));
     return b;
+  }
+  /** Getting into a car or tumbling: the clip, how far into it, and how far tipped over. */
+  sceneAt(now: Sample) {
+    const scene = now.scene;
+    if (!scene) return null;
+    const from = this.before?.scene;
+    const same = from?.clip === scene.clip && scene.at >= from.at;
+    return {
+      clip: SCENE_CLIPS[scene.clip],
+      time: same ? from.at + (scene.at - from.at) * this.share : scene.at,
+      pitch: from ? from.pitch + (scene.pitch - from.pitch) * this.share : scene.pitch,
+    };
   }
   constructor(info: PlayerInfo) {
     this.info = info;
@@ -164,6 +189,8 @@ export interface NetCar {
   info: CarInfo;
   vehicle: Vehicle;
   local: boolean;
+  /** Jumped out of and still rolling, at this speed, on another player's game. */
+  rolling?: number;
 }
 
 export interface LocalPlayer {
@@ -174,7 +201,7 @@ export interface LocalPlayer {
  * The connection to the Solstice server: other players' avatars, shared cars (parked where
  * they were left, driven or ridden by anyone), the police chasing other players, the
  * shared street crowd, gunfire, player-versus-player hits, the time of day, chat, crews,
- * crew missions and proximity voice.
+ * crew missions and voice.
  */
 export class Multiplayer {
   status: NetStatus = 'offline';
@@ -231,10 +258,32 @@ export class Multiplayer {
   onCarGone: ((id: string, vehicle: Vehicle) => void) | null = null;
   /** Seats changed: the game checks whether it still has the one it thinks it has. */
   onCarChanged: ((car: NetCar) => void) | null = null;
+  /** Another player got in or out on this side (−1 the driver's). */
+  onDoor: ((vehicle: Vehicle, side: -1 | 1) => void) | null = null;
   onPed: ((event: PedEvent) => void) | null = null;
   onPeds: ((peds: { i: number; health: number }[]) => void) | null = null;
   /** The server's traffic and creatures near this player, as flat numbers. */
-  onNpcs: ((traffic: number[], creatures: number[]) => void) | null = null;
+  onNpcs: ((traffic: number[], creatures: number[], gunmen: number[]) => void) | null = null;
+  /** A guard or a King fired; `damage` is what it does to this player (0: a miss, or not them). */
+  onGunfire: ((index: number, to: THREE.Vector3, damage: number) => void) | null = null;
+  onGunmanDown: ((index: number, mine: boolean) => void) | null = null;
+  /** Cash and pistols on the ground, the same ones for everyone. */
+  onDrops: ((drops: Drop[]) => void) | null = null;
+  onDropGone: ((id: number, mine: boolean) => void) | null = null;
+  /** Which shop and bank staff are dead right now. */
+  onStaff: ((down: string[]) => void) | null = null;
+  /** The street people another player is fighting. */
+  onBrawl: ((list: number[]) => void) | null = null;
+  /** Another player shot an officer who is after this one. */
+  onCopHit: ((x: number, z: number, damage: number) => void) | null = null;
+  /** This player hurt an officer chasing someone else, standing here. */
+  onCopStruck: ((at: THREE.Vector3, damage: number) => void) | null = null;
+  /** Another player lost health in sight. */
+  onBleed: ((at: THREE.Vector3, damage: number) => void) | null = null;
+  /** Kings still standing in this player's own Clean Sweep; null until the server says. */
+  sweep: number | null = null;
+  /** Solstice Bank's vault, as the server has it. */
+  bank: BankView | null = null;
   onCreatureDown: ((index: number, mine: boolean) => void) | null = null;
   onBitten: ((index: number, damage: number) => void) | null = null;
   private welcomed = false;
@@ -333,6 +382,10 @@ export class Multiplayer {
     for (const id of [...this.cars.keys()]) this.removeCar(id);
     this.crew = null;
     this.coop = null;
+    this.bank = null;
+    this.sweep = null;
+    this.onDrops?.([]);
+    this.onStaff?.([]);
     this.onCrew?.(null);
     this.onCoop?.(null);
     this.onRoster?.();
@@ -380,6 +433,9 @@ export class Multiplayer {
         this.setStatus('online');
         this.onWelcome?.(first, message.progress, message.savedAt);
         this.onPeds?.(message.peds);
+        this.bank = message.bank;
+        this.onDrops?.(message.drops);
+        this.onStaff?.(message.staff);
         this.onHomes?.(message.homes ?? [], false);
         this.onRoster?.();
         if (this.voice.active) this.send({ type: 'voice', enabled: true });
@@ -438,8 +494,47 @@ export class Multiplayer {
         return;
       case 'npcs':
         if (Array.isArray(message.traffic) && Array.isArray(message.creatures))
-          this.onNpcs?.(message.traffic, message.creatures);
+          this.onNpcs?.(message.traffic, message.creatures, message.gunmen ?? []);
         return;
+      case 'gunfire':
+        this.onGunfire?.(
+          message.i,
+          new THREE.Vector3(...message.to),
+          message.target === this.self?.id ? message.damage : 0,
+        );
+        return;
+      case 'gunman-down':
+        this.onGunmanDown?.(message.i, message.by === this.self?.id);
+        return;
+      case 'bank':
+        this.bank = message.bank;
+        return;
+      case 'sweep':
+        this.sweep = message.left;
+        return;
+      case 'drop':
+        this.onDrops?.([message.drop]);
+        return;
+      case 'drop-gone':
+        this.onDropGone?.(message.id, message.by === this.self?.id);
+        return;
+      case 'staff':
+        this.onStaff?.(message.down);
+        return;
+      case 'brawl':
+        if (Array.isArray(message.list)) this.onBrawl?.(message.list);
+        return;
+      case 'cop-hit':
+        this.onCopHit?.(message.x, message.z, message.damage);
+        return;
+      case 'car-roll': {
+        const car = this.cars.get(message.id);
+        if (!car) return;
+        const { x, y, z, angle } = message;
+        Object.assign(car.info, { x, y, z, angle });
+        car.rolling = message.speed;
+        return;
+      }
       case 'creature-down':
         this.onCreatureDown?.(message.i, message.by === this.self?.id);
         return;
@@ -515,8 +610,22 @@ export class Multiplayer {
 
   private upsertCar(info: CarInfo) {
     let car = this.cars.get(info.id);
-    if (car) car.info = info;
-    else {
+    if (car) {
+      const before = car.info;
+      car.info = info;
+      if (info.driver) delete car.rolling;
+      // Doors open and shut as other players get in and out.
+      const self = this.self?.id;
+      if (before.driver !== info.driver && self !== (info.driver ?? before.driver))
+        this.onDoor?.(car.vehicle, -1);
+      else if (
+        before.passengers.length !== info.passengers.length &&
+        ![...before.passengers, ...info.passengers].some(
+          (id) => id === self && before.passengers.includes(id) !== info.passengers.includes(id),
+        )
+      )
+        this.onDoor?.(car.vehicle, 1);
+    } else {
       if (!isVehicleKind(info.kind)) return;
       const vehicle = new Vehicle(
         this.scene,
@@ -607,6 +716,15 @@ export class Multiplayer {
     } else car.info.passengers = car.info.passengers.filter((p) => p !== self);
     this.send({ type: 'car-exit', id, pose });
   }
+  /** Tell the others where a car this player jumped out of has rolled to. */
+  roll(vehicle: Vehicle) {
+    const car = this.carOf(vehicle);
+    if (!car || car.info.driver) return;
+    const { x, y, z } = vehicle.position;
+    const pose = { x, y, z, angle: vehicle.angle };
+    Object.assign(car.info, pose);
+    this.send({ type: 'car-roll', id: car.info.id, pose, speed: vehicle.speed });
+  }
   carOf(vehicle: Vehicle | null) {
     return vehicle?.netId ? (this.cars.get(vehicle.netId) ?? null) : null;
   }
@@ -628,6 +746,8 @@ export class Multiplayer {
     for (const car of this.cars.values()) {
       const { info, vehicle } = car;
       if (info.driver && info.driver === self) continue;
+      // Rolling on after this player jumped out: the game moves it, as it does while driven.
+      if (vehicle.coasting) continue;
       const driver = info.driver ? this.remotes.get(info.driver) : undefined;
       vehicle.previousPosition.copy(vehicle.position);
       if (driver?.samples.length && driver.driving === info.id) {
@@ -653,7 +773,7 @@ export class Multiplayer {
         vehicle.position.y += (info.y - vehicle.position.y) * rate;
         vehicle.position.z += (info.z - vehicle.position.z) * rate;
         vehicle.angle += angleDelta(vehicle.angle, info.angle) * rate;
-        vehicle.speed = damp(vehicle.speed, 0, 4, dt);
+        vehicle.speed = damp(vehicle.speed, car.rolling ?? 0, car.rolling ? 12 : 4, dt);
         vehicle.steering = damp(vehicle.steering, 0, 4, dt);
         vehicle.parked = !info.driver;
       }
@@ -701,6 +821,9 @@ export class Multiplayer {
     if (!remote.samples.length) return;
     const b = remote.follow(dt);
     remote.speed = b.speed;
+    if (b.health < remote.health - 2 && !b.vehicle && !b.ride)
+      this.onBleed?.(remote.position, remote.health - b.health);
+    remote.health = b.health;
     remote.dead = b.dead;
     remote.wanted = b.wanted;
     remote.emote = b.emote;
@@ -753,28 +876,39 @@ export class Multiplayer {
         const sword = WEAPONS[b.weapon]?.kind === 'sword';
         remote.melee.update(dt, b.dead ? undefined : b.move);
         const move = remote.melee.move;
-        avatar.pose(
-          0,
-          b.dead || move ? 0 : Math.abs(remote.speed),
-          armed && b.aiming,
-          0,
-          false,
-          dt,
-          {
-            dead: b.dead,
-            aiming: b.aiming,
-            sword,
-            clip: isEmote(remote.emote) ? EMOTES[remote.emote] : undefined,
-            move: move
-              ? { clip: move.clip, time: remote.melee.time, body: move.body, point: move.point }
-              : undefined,
-            stance: b.ready && !armed ? (sword ? 'sword' : 'fists') : undefined,
-            block: !!b.guard,
-          },
-        );
+        const scene = remote.sceneAt(b);
+        if (scene) {
+          // Thrown, tumbling, or on their way into a car.
+          const fallen = scene.clip === 'Death01' ? clamp((scene.time - 0.6) / 0.6, 0, 1) : 0;
+          const p = remote.position;
+          placeBody(avatar.root, p.x, p.y - 0.28, p.z, remote.angle, scene.pitch, fallen);
+          remote.weapon.visible = false;
+          avatar.pose(0, 0, false, 0, false, dt, {
+            move: { clip: scene.clip, time: scene.time, body: true },
+          });
+        } else
+          avatar.pose(
+            0,
+            b.dead || move ? 0 : Math.abs(remote.speed),
+            armed && b.aiming,
+            0,
+            false,
+            dt,
+            {
+              dead: b.dead,
+              aiming: b.aiming,
+              sword,
+              clip: isEmote(remote.emote) ? EMOTES[remote.emote] : undefined,
+              move: move
+                ? { clip: move.clip, time: remote.melee.time, body: move.body, point: move.point }
+                : undefined,
+              stance: b.ready && !armed ? (sword ? 'sword' : 'fists') : undefined,
+              block: !!b.guard,
+            },
+          );
       }
     }
-    const crewmate = !!this.crew?.members.some((m) => m.id === remote.info.id);
+    const crewmate = this.isCrewmate(remote.info.id);
     remote.label(this.voice.speaking(remote.info.id), crewmate);
     const at = car ? car.vehicle.position : remote.position;
     remote.tag.position.set(at.x, at.y + (seated ? 2.4 + seat * 0.55 : 2.1), at.z);
@@ -796,10 +930,36 @@ export class Multiplayer {
         }
       }
     }
+    // Officers after another player can be shot too: that player's game takes the damage.
+    for (const [owner, remote] of this.remotes)
+      remote.police?.officers.forEach((officer, i) => {
+        if (officer.mode === 2) return;
+        const { x, y, z } = officer.position;
+        box.min.set(x - 0.4, y, z - 0.4);
+        box.max.set(x + 0.4, y + 1.85, z + 0.4);
+        if (!ray.intersectBox(box, point)) return;
+        const d = ray.origin.distanceTo(point);
+        if (d < distance) {
+          distance = d;
+          best = `${OFFICER}${owner}:${i}`;
+        }
+      });
     return { id: best, distance };
   }
   hit(id: string, damage: number) {
+    if (id.startsWith(OFFICER)) {
+      const [owner, index] = id.slice(OFFICER.length).split(':');
+      const officer = this.remotes.get(owner)?.police?.officers[Number(index)];
+      if (!officer) return;
+      const { x, z } = officer.position;
+      this.send({ type: 'cop-hit', owner, x, z, damage: Math.min(250, damage) });
+      this.onCopStruck?.(officer.position, damage);
+      return;
+    }
     this.send({ type: 'hit', target: id, damage: Math.min(250, Math.max(0, damage)) });
+  }
+  isCrewmate(id: string) {
+    return !!this.crew?.members.some((m) => m.id === id);
   }
   positionOf(id: string) {
     const remote = this.remotes.get(id);
@@ -817,7 +977,7 @@ export class Multiplayer {
           z: r.position.z,
           angle: r.angle,
           name: r.name,
-          crew: !!this.crew?.members.some((m) => m.id === r.info.id),
+          crew: this.isCrewmate(r.info.id),
           seat: car
             ? `${r.driving ? 'driving' : 'riding in'} a ${car.vehicle.name}`
             : r.dead

@@ -5,8 +5,9 @@ import type { Agent, Agents } from '../entities/Agents.js';
 import type { Character } from '../entities/Character.js';
 import type { Wanted } from './Police.js';
 import type { AudioEngine } from './AudioEngine.js';
+import type { Shifts } from './Shifts.js';
 import { LINES, pick } from './Dialogue.js';
-import { ECONOMY } from '../../shared/protocol.js';
+import { ECONOMY, type BankView } from '../../shared/protocol.js';
 import { dollars } from '../core/format.js';
 
 export interface Prompt {
@@ -27,6 +28,15 @@ export interface HeistContext {
   stash: (amount: number, reason: string) => void;
   spend: (amount: number) => boolean;
   notify: (text: string) => void;
+  /** Online: the vault as the server has it, the same for everyone. */
+  shared: SharedBank | null;
+}
+export interface SharedBank {
+  view: BankView;
+  /** This player's crew is drilling right now: they may take the drill. */
+  onJob: boolean;
+  /** Who holds the drill, if someone else does. */
+  driller: string | null;
 }
 
 interface StoreState {
@@ -44,6 +54,7 @@ interface ShopState {
 }
 interface BankState {
   venue: Venue;
+  /** Behind their counters; online the guard is the server's, not one of these. */
   staff: Agent[];
   drill: number;
   drilling: boolean;
@@ -72,6 +83,8 @@ export class Heists {
   safehouse: Venue | null = null;
   /** Incremented when a vault cash stack is collected, for missions. */
   stacksTaken = 0;
+  /** Online: this player is holding the drill to the vault. */
+  drilling = false;
   private readonly forward = new THREE.Vector3();
   private readonly toTarget = new THREE.Vector3();
   constructor(
@@ -80,6 +93,9 @@ export class Heists {
     private readonly agents: Agents,
     private readonly wanted: Wanted,
     private readonly audio: AudioEngine,
+    private readonly shifts: Shifts,
+    /** Playing online: the bank's guard and its vault are the server's. */
+    private readonly online = false,
   ) {
     for (const venue of venues) {
       if (venue.kind === 'store' || venue.kind === 'pizzeria')
@@ -161,41 +177,44 @@ export class Heists {
       rig,
     };
   }
-  /** Put everyone at their posts (again, after a reset). */
-  private staff(only?: Venue) {
-    for (const venue of this.venues) {
-      if (only && venue !== only) continue;
-      for (const agent of this.agents.list.filter((a) => a.tag === venue.id))
-        this.agents.remove(agent);
-      const people = venue.staff.map((spot) =>
-        this.agents.spawn({
-          role: spot.role,
-          x: spot.x,
-          y: spot.y,
-          z: spot.z,
-          angle: spot.angle,
-          tag: venue.id,
-          name:
-            venue.kind === 'gunshop'
-              ? 'GUNSMITH'
-              : venue.kind === 'clothes'
-                ? 'TAILOR'
-                : venue.kind === 'pizzeria'
-                  ? 'COOK'
-                  : spot.role.toUpperCase(),
-          ...(spot.armed ? { armed: true } : {}),
-        }),
-      );
-      if (venue.kind === 'gunshop' || venue.kind === 'clothes') {
-        const shop = this.shops.find((s) => s.venue === venue)!;
-        shop.clerk = people[0] ?? null;
-      }
-      if (venue.kind === 'store' || venue.kind === 'pizzeria') {
-        const store = this.stores.find((s) => s.venue === venue)!;
-        store.clerk = people[0] ?? null;
-      }
-      if (venue.kind === 'bank' && this.bank) this.bank.staff = people;
+  /** Put everyone at their posts; the dead are replaced after a while (see Shifts). */
+  private staff() {
+    for (const venue of this.venues)
+      venue.staff.forEach((spot, index) => {
+        if (this.online && venue.kind === 'bank' && spot.role === 'guard') return;
+        this.shifts.add(`${venue.id}:${index}`, () => {
+          const agent = this.agents.spawn({
+            role: spot.role,
+            x: spot.x,
+            y: spot.y,
+            z: spot.z,
+            angle: spot.angle,
+            tag: venue.id,
+            name:
+              venue.kind === 'gunshop'
+                ? 'GUNSMITH'
+                : venue.kind === 'clothes'
+                  ? 'TAILOR'
+                  : venue.kind === 'pizzeria'
+                    ? 'COOK'
+                    : spot.role.toUpperCase(),
+            ...(spot.armed ? { armed: true } : {}),
+          });
+          this.hired(venue, agent);
+          return agent;
+        });
+      });
+  }
+  /** Someone new behind a counter. */
+  private hired(venue: Venue, agent: Agent) {
+    const counter =
+      this.shops.find((s) => s.venue === venue) ?? this.stores.find((s) => s.venue === venue);
+    if (counter) {
+      counter.clerk = agent;
+      counter.announced = false;
     }
+    if (this.bank?.venue === venue)
+      this.bank.staff = [...this.bank.staff.filter((a) => this.agents.list.includes(a)), agent];
   }
   inside(venue: Venue, position: THREE.Vector3) {
     const r = venue.interior;
@@ -314,6 +333,7 @@ export class Heists {
     context: HeistContext,
     player: THREE.Vector3,
   ): Prompt | null {
+    if (context.shared) return this.sharedVault(bank, context.shared, dt, context, player);
     const vault = bank.venue.vault!;
     const inside = !context.inVehicle && this.inside(bank.venue, player);
     // The door swings open over a few seconds once drilled.
@@ -405,6 +425,66 @@ export class Heists {
       return { text: `Walk over the cash · ${dollars(this.stackValue)} a stack` };
     return null;
   }
+  /**
+   * Online there is one vault for the whole world: this shows it as the server has it, and
+   * says when this player is working the drill. Taking it is a job for a crew.
+   */
+  private sharedVault(
+    bank: BankState,
+    shared: SharedBank,
+    dt: number,
+    context: HeistContext,
+    player: THREE.Vector3,
+  ): Prompt | null {
+    const { view } = shared;
+    const vault = bank.venue.vault!;
+    if (view.open !== bank.opened) {
+      bank.opened = view.open;
+      bank.openedAt = context.elapsed;
+      vault.collider.enabled = vault.solid.enabled = !view.open;
+    }
+    // The door swings open over a few seconds, and is shut again after the robbery.
+    bank.open = view.open ? Math.min(1, bank.open + dt / 3) : 0;
+    vault.door.rotation.y = -1.75 * (1 - Math.pow(1 - bank.open, 3));
+    bank.stacks.forEach((stack, i) => {
+      const taken = !!(view.taken & (1 << i));
+      if (taken && !stack.taken) this.audio.cash();
+      stack.taken = taken;
+      stack.mesh.visible = !taken;
+    });
+    bank.drill = view.drill;
+    if (view.alarm && !bank.alarm) this.agents.alarm(bank.venue.id);
+    if (!view.alarm && bank.alarm) for (const agent of bank.staff) this.agents.calm(agent);
+    bank.alarm = view.alarm;
+    const away = Math.hypot(player.x - bank.venue.x, player.z - bank.venue.z);
+    this.audio.loop('alarm', view.heist && away < 120 ? 1 - away / 120 : 0);
+    const keypad = vault.keypad;
+    const atKeypad =
+      !context.inVehicle &&
+      Math.hypot(player.x - keypad.x, player.z - keypad.z) < 1.8 &&
+      Math.abs(player.y - keypad.y) < 1.2;
+    const busy = !!view.driller;
+    this.drilling = atKeypad && shared.onJob && !shared.driller && context.holdingInteract;
+    bank.drilling = busy || this.drilling;
+    bank.rig.visible = !view.open && (bank.drilling || view.drill > 0);
+    if (bank.drilling) bank.rig.children[1].rotation.z += dt * 40;
+    this.audio.loop('drill', bank.drilling && away < 45 ? 1 - away / 45 : 0);
+    if (this.drilling) return { text: 'Drilling the vault lock', progress: view.drill };
+    if (!atKeypad || view.open) return null;
+    if (!shared.onJob)
+      return {
+        text: view.heist
+          ? 'Another crew is robbing the bank'
+          : 'The vault takes a crew of three · Start The Getaway at its ★ marker outside',
+      };
+    return shared.driller
+      ? { text: `${shared.driller} is on the drill · Cover them`, progress: view.drill }
+      : {
+          text: view.drill > 0 ? 'Hold E · Keep drilling' : 'Hold E · Drill the vault',
+          key: 'E',
+          progress: view.drill || undefined,
+        };
+  }
   /** Every stack together is one bank job's take. */
   get stackValue() {
     return Math.floor(ECONOMY.bankTake / Math.max(1, this.bank?.stacks.length ?? 1));
@@ -466,7 +546,7 @@ export class Heists {
       stack.taken = false;
       stack.mesh.visible = true;
     }
-    this.staff(bank.venue);
+    this.shifts.refill(`${bank.venue.id}:`);
   }
   /**
    * Handle E: browse a shop, buy supplies at a store counter or a slice at the pizzeria,

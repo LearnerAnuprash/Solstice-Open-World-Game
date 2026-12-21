@@ -9,9 +9,11 @@ import { Arsenal } from '../game/Weapons.js';
 import { Melee, meleeWeapon, type MeleeMove } from '../game/Melee.js';
 import type { DamageKind, DamageSource } from '../game/Vitals.js';
 import { damp, angleDelta } from '../core/math.js';
+import { Tumble, placeBody, thrownByCar, type TumblePose } from './Tumble.js';
+import { sceneClip } from '../../shared/protocol.js';
 import type { City } from '../world/City.js';
 import type { Input } from '../core/Input.js';
-import type { ClimbPose } from '../../shared/protocol.js';
+import type { ClimbPose, ScenePose } from '../../shared/protocol.js';
 
 const skin = new THREE.MeshStandardMaterial({ color: 0xc99d7c, roughness: 0.9 });
 const shirt = new THREE.MeshStandardMaterial({ color: 0xc3e5cd, roughness: 0.85 });
@@ -61,6 +63,12 @@ export class Character {
   emote: Emote | null = null;
   /** Up a tree, as the climb holds the body; null on the ground. */
   climbing: (ClimbPose & { phase: number }) | null = null;
+  /** Knocked off their feet (or rolling out of a moving car); null while standing. */
+  tumble: Tumble | null = null;
+  /** A thrown body met the ground (its speed), for the sound and the dust. */
+  onLanded: ((speed: number) => void) | null = null;
+  /** A scripted move, such as getting into a car: a clip held at a time. */
+  acting: ScenePose | null = null;
   /** Sideways speed carried through the air, such as a push off a tree trunk. */
   readonly drift = new THREE.Vector3();
   constructor(scene: THREE.Scene) {
@@ -109,7 +117,7 @@ export class Character {
     this.vitals.onHurt = (amount, kind) => {
       if ((kind === 'melee' || kind === 'attack') && amount >= 8)
         this.melee.stagger(Math.random() < 0.5 ? 'Hit_Chest' : 'Hit_Head');
-      if (kind === 'melee') this.onBlow?.(amount);
+      if (kind !== 'fall') this.onBlow?.(amount);
     };
   }
   /**
@@ -119,6 +127,12 @@ export class Character {
    */
   private shield(amount: number, kind: DamageKind, from?: DamageSource) {
     const melee = this.melee;
+    if (from) {
+      const dx = this.position.x - from.x,
+        dz = this.position.z - from.z,
+        length = Math.hypot(dx, dz) || 1;
+      this.lastBlow = { x: dx / length, z: dz / length };
+    }
     if (melee.evading && (kind === 'melee' || kind === 'explosion')) return 0;
     if (kind !== 'melee' || !melee.guarding || melee.busy) return amount;
     if (from) {
@@ -140,16 +154,127 @@ export class Character {
     this.onBlock?.(sword, false);
     return amount - stopped;
   }
+  /**
+   * Struck by a car at `speed`, moving along (dx, dz): thrown as anyone else would be.
+   * Returns false when already off their feet, so one car strikes once.
+   */
+  struck(speed: number, dx: number, dz: number) {
+    if (this.tumble && this.tumble.time < 0.9) return false;
+    this.fall(thrownByCar(speed, dx, dz, false));
+    return true;
+  }
+  /**
+   * Out of a car moving at (vx, vz): over and over along the road, further and for longer
+   * the faster it was going.
+   */
+  bail(vx: number, vz: number) {
+    const speed = Math.hypot(vx, vz);
+    this.fall(
+      new Tumble({
+        vx: vx * 0.85,
+        vz: vz * 0.85,
+        lift: Math.min(4.2, 1.6 + speed * 0.09),
+        rolls: Math.min(5, 1 + Math.floor(speed / 6)),
+        lie: speed < 11 ? 0 : Math.min(3, (speed - 11) * 0.12),
+      }),
+    );
+  }
+  private fall(tumble: Tumble) {
+    this.tumble = tumble;
+    this.melee.reset();
+    this.aiming = false;
+    this.emote = null;
+    this.speed = this.verticalSpeed = 0;
+    this.acting = null;
+    if (this.vitals.dead) tumble.die();
+  }
+  private readonly thrown: TumblePose = { clip: '', time: 0, pitch: 0 };
+  /**
+   * Off their feet: the body goes where it was thrown, slides to a stop, and gets up (or,
+   * dead, stays down). Runs instead of `update` while it lasts, and while dead.
+   */
+  tumbleFrame(dt: number, city: City) {
+    if (!this.tumble) {
+      // Shot or cut down where they stood: they drop the way the last blow pushed them.
+      const back = this.lastBlow ?? { x: Math.sin(this.angle), z: Math.cos(this.angle) };
+      this.tumble = new Tumble({ vx: back.x * 1.6, vz: back.z * 1.6, dead: true });
+    }
+    const tumble = this.tumble;
+    if (this.vitals.dead) tumble.dead = true;
+    else this.vitals.update(dt, false);
+    const feet = this.position.y - 0.3 - this.lifted;
+    tumble.step(dt, this.position, (body) => city.resolve(body, 0.4, 0, 0, feet));
+    this.angle += angleDelta(this.angle, tumble.heading) * Math.min(1, dt * 9);
+    if (tumble.landed > 2) this.onLanded?.(tumble.landed);
+    const ground = city.groundAt(this.position.x, this.position.z, feet);
+    // Thrown off a roof or a bridge, they fall to what is below, no faster than anyone.
+    const drop = Math.max(ground, feet - 14 * dt);
+    const lift = Math.max(0, city.drawnGround(this.position.x, this.position.z, ground) - ground);
+    this.lifted = tumble.height + lift * tumble.fallen;
+    this.position.y = drop + 0.3 + this.lifted;
+    this.grounded = true;
+    this.verticalSpeed = 0;
+    this.weaponMesh.visible = false;
+    const pose = tumble.pose(this.thrown);
+    this.mesh.rotation.set(0, this.angle, 0);
+    if (this.avatar) {
+      placeBody(this.avatar.root, 0, -0.28, 0, 0, pose.pitch, tumble.fallen);
+      this.avatar.pose(0, 0, false, 0, false, dt, {
+        move: { clip: pose.clip, time: pose.time, body: true },
+      });
+    } else this.placeholder.rotation.x = (tumble.fallen * Math.PI) / 2;
+    this.acting = { clip: sceneClip(pose.clip), at: pose.time, pitch: pose.pitch };
+    if (tumble.active) return;
+    this.stand(ground);
+  }
+  /** How far the drawn body is above the ground its feet would be on. */
+  private lifted = 0;
+  /** Which way the last blow was going, for falling the right way. */
+  private lastBlow: { x: number; z: number } | null = null;
+  /** Back on their feet, wherever they are (up again, or at the hospital). */
+  stand(ground = this.position.y - 0.3 - this.lifted) {
+    this.tumble = null;
+    this.acting = null;
+    this.lastBlow = null;
+    this.position.y = ground + 0.3;
+    this.lifted = 0;
+    this.placeholder.rotation.x = 0;
+    this.avatar?.root.position.set(0, -0.28, 0);
+    this.avatar?.root.rotation.set(0, 0, 0);
+  }
+  /** Play one moment of a scripted move: the caller has placed the body. */
+  act(dt: number, clip: string, time: number, speed = 0) {
+    this.vitals.update(dt, false);
+    this.aiming = false;
+    this.emote = null;
+    this.speed = speed;
+    this.verticalSpeed = 0;
+    this.grounded = true;
+    this.phase += speed * dt * 2;
+    this.weaponMesh.visible = false;
+    this.mesh.rotation.y = this.angle;
+    this.acting = speed ? null : { clip: sceneClip(clip), at: time, pitch: 0 };
+    this.avatar?.pose(
+      this.phase,
+      speed,
+      false,
+      0,
+      false,
+      dt,
+      speed ? {} : { move: { clip, time, body: true } },
+    );
+  }
   /** Swing, punch or queue the next blow of the combo, with a melee weapon in hand. */
   attack() {
     const melee = this.melee;
-    if (this.vitals.dead || !this.grounded || !meleeWeapon(this.arsenal.weapon)) return;
+    if (this.vitals.dead || this.tumble || !this.grounded || !meleeWeapon(this.arsenal.weapon))
+      return;
     const cost = melee.attack(this.arsenal.weapon, this.vitals.stamina);
     if (cost) this.vitals.stamina = Math.max(0, this.vitals.stamina - cost);
   }
   /** Dive and roll toward where the keys point (or ahead): a moment no blow can touch. */
   dodge(input: Input, cameraAngle: number) {
-    if (this.vitals.dead || !this.grounded || this.climbing) return false;
+    if (this.vitals.dead || this.tumble || !this.grounded || this.climbing) return false;
     const side = -input.steer,
       ahead = input.throttle;
     const heading = side || ahead ? cameraAngle + Math.atan2(-side, ahead) : this.angle;
@@ -182,6 +307,7 @@ export class Character {
       move?: { name: string; n: number; at: number };
       guard?: boolean;
       ready?: boolean;
+      scene?: ScenePose;
     } = {
       x: this.position.x,
       y: this.position.y,
@@ -197,6 +323,12 @@ export class Character {
       const { phase: _phase, ...climb } = this.climbing;
       state.climb = climb;
     }
+    if (this.acting)
+      state.scene = {
+        clip: this.acting.clip,
+        at: Math.round(this.acting.at * 100) / 100,
+        pitch: Math.round(this.acting.pitch * 100) / 100,
+      };
     const move = this.melee.snapshot();
     if (move) state.move = { ...move, at: Math.round(move.at * 100) / 100 };
     if (this.melee.guarding) state.guard = true;
@@ -235,6 +367,8 @@ export class Character {
     return target.set(target.x + facingX * 0.13, target.y + 0.1, target.z + facingZ * 0.13);
   }
   update(dt: number, input: Input, city: City, cameraAngle: number) {
+    if (this.tumble) return this.tumbleFrame(dt, city);
+    this.acting = null;
     this.aiming =
       !!input.aiming &&
       !!this.arsenal.weapon.magazine &&
@@ -408,6 +542,7 @@ export class Character {
   }
 
   jump() {
+    if (this.tumble) return;
     if (this.grounded && this.vitals.stamina >= 10 && !this.vitals.dead && !this.melee.busy) {
       this.verticalSpeed = 7;
       this.grounded = false;

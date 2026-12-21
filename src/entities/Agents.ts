@@ -9,14 +9,28 @@ import type { ReferenceAssets } from '../assets/ReferenceAssets.js';
 import type { City } from '../world/City.js';
 import type { Character } from './Character.js';
 import type { Vehicle } from './Vehicle.js';
+import { ELBOW_ROOM, MOVES, type MeleeMove } from '../game/Melee.js';
+import { Tumble, placeBody, thrownByCar, type TumblePose } from './Tumble.js';
 
 export type AgentRole = 'clerk' | 'teller' | 'guard' | 'banker' | 'police' | 'gang' | 'contact';
 /**
  * idle: at their post · cower: crouched with hands over head · flee: running from danger ·
  * fight: hunting the player with a gun · arrest: closing in without shooting ·
- * goto: walking to a point · dead.
+ * brawl: after the player with bare fists · goto: walking to a point · dead.
  */
-export type AgentMode = 'idle' | 'cower' | 'flee' | 'fight' | 'arrest' | 'goto' | 'dead';
+/** How high a floor above the street the server's people walk up onto (m). */
+const STEP_UP = 1.2;
+export type AgentMode = 'idle' | 'cower' | 'flee' | 'fight' | 'brawl' | 'arrest' | 'goto' | 'dead';
+
+/** Someone the server runs: where they are, and where to send the damage done to them. */
+export interface AgentLink {
+  x: number;
+  z: number;
+  angle: number;
+  speed: number;
+  /** This player hurt them: the server decides what it did. */
+  hit: (damage: number) => void;
+}
 
 export interface Agent {
   id: number;
@@ -49,6 +63,19 @@ export interface Agent {
   temporary: boolean;
   despawn: boolean;
   deadTime: number;
+  /** Knocked off their feet, or null. */
+  tumble: Tumble | null;
+  flinch: { clip: string; time: number } | null;
+  /** The punch being thrown. */
+  swing: { move: MeleeMove; time: number } | null;
+  punches: number;
+  /** Which way they are sidestepping in a gunfight, and for how much longer. */
+  strafe: number;
+  strafeTime: number;
+  /** Run by the server, for everyone alike; null for someone this game runs. */
+  link: AgentLink | null;
+  /** The slot in WEAPONS they carry. */
+  carries: number;
   /** Free-form tag for the system that spawned it (a venue id, mission id, police unit…). */
   tag: string;
 }
@@ -64,6 +91,9 @@ export interface SpawnOptions {
   armed?: boolean;
   health?: number;
   temporary?: boolean;
+  /** The slot in WEAPONS an armed one carries; a pistol, or a gang's SMG, unless given. */
+  carries?: number;
+  link?: AgentLink;
   appearance?: Appearance;
   outfit?: OutfitStyle;
 }
@@ -86,6 +116,12 @@ export interface AgentEvents {
   shot?: (agent: Agent, from: THREE.Vector3, to: THREE.Vector3, hit: boolean) => void;
   killed?: (agent: Agent) => void;
   hurt?: (agent: Agent) => void;
+  /** A punch reached the player. */
+  punch?: (agent: Agent, damage: number, heavy: boolean) => void;
+  /** Blood is drawn: how much damage, and the way the blow was travelling. */
+  wound?: (agent: Agent, damage: number, dx: number, dz: number, fling: number) => void;
+  /** A thrown body met the ground. */
+  landed?: (agent: Agent, speed: number) => void;
 }
 
 /** People with jobs: they keep their posts, react to danger, and the armed ones fight back. */
@@ -133,6 +169,14 @@ export class Agents {
       temporary: options.temporary ?? false,
       despawn: false,
       deadTime: 0,
+      tumble: null,
+      flinch: null,
+      swing: null,
+      punches: 0,
+      strafe: 1,
+      strafeTime: 0,
+      link: options.link ?? null,
+      carries: options.carries ?? (options.role === 'gang' ? 4 : 1),
       tag: options.tag ?? '',
     };
     agent.maxHealth = agent.health;
@@ -146,7 +190,7 @@ export class Agents {
     this.scene.add(agent.avatar.root);
     if (agent.armed) {
       agent.weapon = new THREE.Group();
-      agent.weapon.add(weaponModel(WEAPONS[agent.role === 'gang' ? 4 : 1], this.assets));
+      agent.weapon.add(weaponModel(WEAPONS[agent.carries], this.assets));
       agent.avatar.mountWeapon(agent.weapon);
     }
     this.place(agent);
@@ -158,26 +202,76 @@ export class Agents {
     agent.avatar?.dispose();
     agent.avatar = null;
   }
-  /** Apply damage; returns false if the agent was already down. */
-  hit(agent: Agent, damage: number, dx = 0, dz = 0) {
+  /**
+   * Apply damage; returns false if the agent was already down. (dx, dz) is the way the blow
+   * was travelling, and `fling` the speed of the car (or blast) that threw them.
+   */
+  hit(agent: Agent, damage: number, dx = 0, dz = 0, fling = 0) {
     if (agent.mode === 'dead' || damage <= 0) return false;
-    agent.health = Math.max(0, agent.health - damage);
-    agent.position.x += dx * 0.05;
-    agent.position.z += dz * 0.05;
-    if (agent.health <= 0) {
-      agent.mode = 'dead';
-      agent.deadTime = 0;
-      agent.talking = 0;
-      this.events.killed?.(agent);
+    this.events.wound?.(agent, damage, dx, dz, fling);
+    if (agent.link) {
+      // Everyone fights the same person: the server takes the damage and says what it did.
+      agent.link.hit(damage);
+      this.knock(agent, damage, dx, dz, fling, false);
+      this.events.hurt?.(agent);
       return true;
     }
-    this.provoke(agent);
+    agent.health = Math.max(0, agent.health - damage);
+    this.knock(agent, damage, dx, dz, fling, agent.health <= 0);
+    if (agent.health <= 0) {
+      this.drop(agent);
+      return true;
+    }
+    // Hit someone and they hit back, whatever they do for a living.
+    if (!agent.armed && agent.health > 25) {
+      agent.mode = 'brawl';
+      agent.timer = 16;
+      agent.talking = 0;
+    } else this.provoke(agent);
     this.events.hurt?.(agent);
     return true;
   }
+  /** They are dead: here, or (`quiet`) because the server says they already were. */
+  drop(agent: Agent, quiet = false) {
+    if (agent.mode === 'dead') return;
+    agent.health = 0;
+    agent.mode = 'dead';
+    agent.deadTime = 0;
+    agent.talking = 0;
+    agent.swing = null;
+    agent.flinch = null;
+    if (agent.tumble?.active) agent.tumble.die();
+    else this.knock(agent, 60, Math.sin(agent.angle), Math.cos(agent.angle), 0, true);
+    if (!quiet) this.events.killed?.(agent);
+  }
+  /** Rock them, knock them down, or throw them. */
+  private knock(
+    agent: Agent,
+    damage: number,
+    dx: number,
+    dz: number,
+    fling: number,
+    dead: boolean,
+  ) {
+    if (fling) agent.tumble = thrownByCar(fling, dx, dz, dead);
+    else if (dead && agent.tumble) agent.tumble.die();
+    else if (dead || damage >= 75) {
+      const length = Math.hypot(dx, dz) || 1,
+        push = Math.min(3, 0.8 + damage / 45);
+      agent.tumble = new Tumble({
+        vx: (dx / length) * push,
+        vz: (dz / length) * push,
+        lie: 0.8 + damage / 90,
+        dead,
+      });
+    } else if (!agent.tumble)
+      agent.flinch = { clip: damage > 30 ? 'Hit_Chest' : 'Hit_Head', time: 0 };
+    if (agent.tumble) agent.swing = null;
+  }
   /** Something alarming happened near the agent: fighters attack, others hide or run. */
   provoke(agent: Agent) {
-    if (agent.mode === 'dead') return;
+    // The server decides for its own people.
+    if (agent.mode === 'dead' || agent.link) return;
     if (agent.armed) agent.mode = 'fight';
     else if (agent.role === 'contact') {
       agent.mode = 'flee';
@@ -235,11 +329,42 @@ export class Agents {
       agent.attack = Math.max(0, agent.attack - dt);
       agent.talking = Math.max(0, agent.talking - dt);
       agent.speed = 0;
-      if (distance < 160 && agent.mode !== 'dead')
-        this.think(agent, dt, character, vehicle, target);
+      if (agent.flinch && (agent.flinch.time += dt) > 0.4) agent.flinch = null;
+      if (agent.tumble) {
+        const tumble = agent.tumble;
+        tumble.step(dt, agent.position, (body) =>
+          this.city.resolve(body, 0.35, 0, 0, agent.position.y),
+        );
+        agent.angle += angleDelta(agent.angle, tumble.heading) * Math.min(1, dt * 9);
+        if (tumble.landed > 2) this.events.landed?.(agent, tumble.landed);
+        if (!tumble.active) agent.tumble = null;
+      } else if (agent.mode === 'dead') {
+        // Stays where they fell.
+      } else if (agent.link) {
+        this.follow(agent, agent.link, dt);
+        this.place(agent, dt, distance);
+        continue;
+      } else if (distance < 160) this.think(agent, dt, character, vehicle, target);
       agent.position.y = this.city.groundAt(agent.position.x, agent.position.z, agent.position.y);
       this.place(agent, dt, distance);
     }
+  }
+  /** Glide to where the server has them. */
+  private follow(agent: Agent, link: AgentLink, dt: number) {
+    const gap = Math.hypot(link.x - agent.position.x, link.z - agent.position.z);
+    if (gap > 8) {
+      agent.position.x = link.x;
+      agent.position.z = link.z;
+    } else {
+      const share = 1 - Math.exp(-dt * 7);
+      agent.position.x += (link.x - agent.position.x) * share;
+      agent.position.z += (link.z - agent.position.z) * share;
+    }
+    // Up the step into the bank and down again; the server only knows the map.
+    const floor = this.city.groundAt(agent.position.x, agent.position.z, STEP_UP);
+    agent.position.y += (floor - agent.position.y) * (1 - Math.exp(-dt * 14));
+    agent.speed = gap > 0.15 ? Math.max(link.speed, 1) : link.speed;
+    agent.angle += angleDelta(agent.angle, link.angle) * Math.min(1, dt * 9);
   }
   private think(
     agent: Agent,
@@ -252,7 +377,11 @@ export class Agents {
       dz = target.z - agent.position.z;
     const distance = Math.hypot(dx, dz);
     const facePlayer = Math.atan2(-dx, -dz);
-    if (character.vitals.dead && (agent.mode === 'fight' || agent.mode === 'arrest')) {
+    if (
+      character.vitals.dead &&
+      (agent.mode === 'fight' || agent.mode === 'arrest' || agent.mode === 'brawl')
+    ) {
+      agent.swing = null;
       agent.mode = agent.role === 'police' ? 'goto' : 'idle';
       agent.goal = agent.home.clone();
     }
@@ -295,6 +424,39 @@ export class Agents {
         else agent.angle += angleDelta(agent.angle, facePlayer) * Math.min(1, dt * 6);
         break;
       }
+      case 'brawl': {
+        agent.timer -= dt;
+        if (distance < ELBOW_ROOM && distance && !vehicle) {
+          const back = Math.min(ELBOW_ROOM - distance, 4 * dt) / distance;
+          agent.position.x -= dx * back;
+          agent.position.z -= dz * back;
+          this.city.resolve(agent.position, 0.4, 0, 0, agent.position.y);
+        }
+        if (agent.swing) {
+          const { move } = agent.swing,
+            before = agent.swing.time;
+          agent.swing.time += dt * move.rate;
+          agent.angle += angleDelta(agent.angle, facePlayer) * Math.min(1, dt * 10);
+          if (before < move.hit && agent.swing.time >= move.hit && distance < 1.55 && !vehicle)
+            this.events.punch?.(agent, move === MOVES.cross ? 11 : 7, move === MOVES.cross);
+          if (agent.swing.time >= move.end) agent.swing = null;
+          break;
+        }
+        // Gave up, or lost them: back to work.
+        if (agent.timer <= 0 || distance > 40 || (vehicle && Math.abs(vehicle.speed) > 4)) {
+          agent.mode = 'idle';
+          break;
+        }
+        agent.fireTimer -= dt;
+        if (distance > 1.15) this.walk(agent, target.x, target.z, distance > 3 ? 5.4 : 3.2, dt, 1);
+        agent.angle += angleDelta(agent.angle, facePlayer) * Math.min(1, dt * 10);
+        if (distance < 1.35 && agent.fireTimer <= 0 && !vehicle) {
+          agent.punches++;
+          agent.swing = { move: agent.punches % 3 ? MOVES.jab : MOVES.cross, time: 0.05 };
+          agent.fireTimer = agent.punches % 3 ? 0.6 : 1.2;
+        }
+        break;
+      }
       case 'fight': {
         eye.set(agent.position.x, agent.position.y + 1.45, agent.position.z);
         const aimPoint = new THREE.Vector3(target.x, target.y + (vehicle ? 0.9 : 1.2), target.z);
@@ -303,8 +465,20 @@ export class Agents {
           // Close in: run straight at the player, sliding along walls.
           this.walk(agent, target.x, target.z, distance > 20 ? 5.6 : 3.6, dt, 6);
         } else {
-          agent.angle += angleDelta(agent.angle, facePlayer) * Math.min(1, dt * 7);
-          if (distance < 5) this.walk(agent, agent.position.x - dx, agent.position.z - dz, 2, dt);
+          // Nobody stands still in a gunfight: they sidestep between shots, giving ground
+          // when crowded and pressing in when far.
+          agent.strafeTime -= dt;
+          if (agent.strafeTime <= 0) {
+            agent.strafeTime = 0.7 + Math.random() * 1.3;
+            agent.strafe = [-1, 0, 1][Math.floor(Math.random() * 3)];
+          }
+          const push = distance < 5 ? -1 : distance > 14 ? 0.7 : 0;
+          const d = Math.max(0.1, distance);
+          const mx = (dx * push - dz * agent.strafe) / d,
+            mz = (dz * push + dx * agent.strafe) / d;
+          if (agent.strafe || push)
+            this.walk(agent, agent.position.x + mx * 3, agent.position.z + mz * 3, 2.3, dt);
+          agent.angle += angleDelta(agent.angle, facePlayer) * Math.min(1, dt * 12);
         }
         agent.fireTimer -= dt;
         if (
@@ -340,18 +514,43 @@ export class Agents {
     if (!avatar) return;
     avatar.root.visible = distance < 220;
     if (!avatar.root.visible) return;
-    avatar.root.position.copy(agent.position);
-    avatar.root.rotation.set(0, agent.angle, 0);
-    if (agent.weapon)
-      agent.weapon.visible =
-        agent.mode === 'fight' ||
-        agent.mode === 'arrest' ||
-        agent.role === 'guard' ||
-        agent.role === 'police';
+    const tumble = agent.tumble;
+    if (tumble) {
+      const ground = agent.position.y;
+      const lift = this.city.drawnGround(agent.position.x, agent.position.z, ground) - ground;
+      const pose = tumble.pose(this.fall);
+      placeBody(
+        avatar.root,
+        agent.position.x,
+        ground + Math.max(0, lift) * tumble.fallen + tumble.height,
+        agent.position.z,
+        agent.angle,
+        pose.pitch,
+        tumble.fallen,
+      );
+    } else {
+      avatar.root.position.copy(agent.position);
+      avatar.root.rotation.set(0, agent.angle, 0);
+    }
     const engaged = agent.mode === 'fight' || agent.mode === 'arrest';
+    if (agent.weapon)
+      // A gun in a dead hand is one to pick up off the ground.
+      agent.weapon.visible =
+        agent.mode !== 'dead' && (engaged || agent.role === 'guard' || agent.role === 'police');
+    if (tumble) {
+      const { clip, time } = this.fall;
+      avatar.pose(0, 0, false, 0, false, dt, { move: { clip, time, body: true } });
+      return;
+    }
+    const swing = agent.swing;
     avatar.pose(0, agent.speed, agent.armed && engaged, agent.attack, false, dt, {
       dead: agent.mode === 'dead',
       aiming: engaged,
+      stance: agent.mode === 'brawl' ? 'fists' : undefined,
+      move: swing
+        ? { clip: swing.move.clip, time: swing.time, body: agent.speed < 0.3 }
+        : undefined,
+      flinch: agent.flinch ?? undefined,
       clip:
         agent.mode === 'cower'
           ? 'Crouch_Idle_Loop'
@@ -360,6 +559,7 @@ export class Agents {
             : undefined,
     });
   }
+  private readonly fall: TumblePose = { clip: '', time: 0, pitch: 0 };
   /** Ray test for bullets: the nearest living agent along a ray, within `range`. */
   raycast(ray: THREE.Ray, range: number, melee: boolean, box: THREE.Box3, point: THREE.Vector3) {
     let best: Agent | null = null,
@@ -371,7 +571,7 @@ export class Agents {
       box.min.set(agent.position.x - radius, agent.position.y + 0.05, agent.position.z - radius);
       box.max.set(
         agent.position.x + radius,
-        agent.position.y + (crouched ? 1.2 : 1.85),
+        agent.position.y + (agent.tumble ? 0.8 + agent.tumble.height : crouched ? 1.2 : 1.85),
         agent.position.z + radius,
       );
       if (ray.intersectBox(box, point)) {

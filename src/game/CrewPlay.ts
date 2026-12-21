@@ -1,7 +1,6 @@
 import * as THREE from 'three';
 import { truckAt, type CrewMission } from '../../shared/protocol.js';
 import { Vehicle } from '../entities/Vehicle.js';
-import type { Agent, Agents } from '../entities/Agents.js';
 import type { Monsters } from '../entities/Monsters.js';
 import type { Multiplayer } from '../net/Multiplayer.js';
 import type { City } from '../world/City.js';
@@ -16,7 +15,6 @@ export interface CrewWorld {
   readonly net: Multiplayer;
   readonly scene: THREE.Scene;
   readonly city: City;
-  readonly agents: Agents;
   readonly monsters: Monsters;
   readonly wanted: Wanted;
   readonly focus: Position2D;
@@ -27,7 +25,6 @@ export interface CrewWorld {
 
 export const CREW_COLOR = '#ff9f43';
 const START_REACH = 12;
-const RIVAL = 'crew-rival:';
 
 /** A tall beam of light that marks a place from far away. */
 function beam(color: number, radius: number, opacity: number) {
@@ -48,14 +45,13 @@ function beam(color: number, radius: number, opacity: number) {
 
 /**
  * The player's side of crew missions: the ★ start markers (only shown to crews), the alarm
- * when a phase trips it, the armored truck on its shared route, the Purple Kings everyone in
- * the crew fights, the siege at Pine Hollow, and the loot lying on the ground. The server
- * decides how the mission goes; this shows it and reports kills.
+ * when a phase trips it, the armored truck on its shared route, the siege at Pine Hollow and
+ * the loot lying on the ground. The server decides how the mission goes; this shows it. The
+ * bank's guards and the Purple Kings are the server's too (see Gunmen).
  */
 export class CrewPlay {
   private readonly starts = new Map<string, THREE.Mesh>();
   private truck: Vehicle | null = null;
-  private readonly rivals = new Map<number, Agent>();
   private readonly loot: THREE.Mesh;
   private alarmed = '';
   private time = 0;
@@ -94,8 +90,14 @@ export class CrewPlay {
   prompt(): Prompt | null {
     const mission = this.startHere();
     if (!mission) return null;
-    if (!this.inCrew)
-      return { text: `${mission.title} is a crew mission · invite a player from the list (P)` };
+    const members = this.net.crew?.members.length ?? 1;
+    if (members < mission.crew)
+      return {
+        text:
+          mission.crew > 2
+            ? `${mission.title} takes a crew of ${mission.crew} · you are ${members} · invite players from the list (P)`
+            : `${mission.title} is a crew mission · invite a player from the list (P)`,
+      };
     return {
       key: 'E',
       text: `Start ${mission.title} with your crew · ${dollars(mission.reward)} each`,
@@ -107,11 +109,6 @@ export class CrewPlay {
     if (!mission || !this.inCrew) return false;
     this.net.send({ type: 'crew-start', mission: mission.id });
     return true;
-  }
-  /** A rival from the mission fell on this player's screen. */
-  rivalDown(agent: Agent) {
-    if (!agent.tag.startsWith(RIVAL)) return;
-    this.net.send({ type: 'coop-kill', target: agent.tag.slice(RIVAL.length) });
   }
   update(dt: number) {
     this.time += dt;
@@ -142,7 +139,6 @@ export class CrewPlay {
     }
     if (!coop) this.alarmed = '';
     this.updateTruck(dt);
-    this.updateRivals();
     this.world.monsters.siege = coop?.siege ?? null;
     const loot = coop?.loot;
     this.loot.visible = !!loot;
@@ -183,42 +179,6 @@ export class CrewPlay {
   get obstacles(): Vehicle[] {
     return this.truck ? [this.truck] : [];
   }
-  private updateRivals() {
-    const enemies = this.net.online ? (this.net.coop?.enemies ?? []) : [];
-    const agents = this.world.agents;
-    for (const enemy of enemies) {
-      const agent = this.rivals.get(enemy.id);
-      if (!agent && !enemy.dead) {
-        const y = this.world.city.groundAt(enemy.x, enemy.z, 2);
-        this.rivals.set(
-          enemy.id,
-          agents.spawn({
-            role: 'gang',
-            name: 'Purple King',
-            x: enemy.x,
-            y,
-            z: enemy.z,
-            angle: Math.random() * Math.PI * 2,
-            tag: `${RIVAL}${enemy.id}`,
-            health: 110,
-          }),
-        );
-      } else if (agent && enemy.dead && agent.mode !== 'dead') {
-        // A crewmate got this one.
-        agent.health = 0;
-        agent.mode = 'dead';
-        agent.deadTime = 0;
-      }
-    }
-    for (const [id, agent] of this.rivals)
-      if (!enemies.some((e) => e.id === id)) {
-        this.rivals.delete(id);
-        if (agent.mode === 'dead') {
-          agent.temporary = true;
-          agent.despawn = true;
-        } else agents.remove(agent);
-      }
-  }
   blips(): Blip[] {
     const net = this.net;
     if (!net.online) return [];
@@ -231,7 +191,7 @@ export class CrewPlay {
           color: CREW_COLOR,
           label: '★',
           title: `${mission.title} · crew mission`,
-          detail: `${mission.tagline} ${dollars(mission.reward)} and ${mission.xp} XP each. Meet here and press E.`,
+          detail: `${mission.tagline} ${dollars(mission.reward)} and ${mission.xp} XP each, for a crew of ${mission.crew} or more. Meet here and press E.`,
         });
     if (!coop) return blips;
     if (coop.target)
@@ -265,16 +225,6 @@ export class CrewPlay {
         title: 'Getaway car',
         detail: 'One drives (E), everyone else rides along (Q).',
       });
-    for (const agent of this.rivals.values())
-      if (agent.mode !== 'dead')
-        blips.push({
-          x: agent.position.x,
-          z: agent.position.z,
-          color: '#c77dd6',
-          dot: true,
-          title: 'Purple King',
-          detail: 'Take them all down.',
-        });
     if (coop.loot)
       blips.push({
         ...coop.loot,
@@ -308,7 +258,5 @@ export class CrewPlay {
       this.truck.mesh.removeFromParent();
       this.truck = null;
     }
-    for (const agent of this.rivals.values()) this.world.agents.remove(agent);
-    this.rivals.clear();
   }
 }

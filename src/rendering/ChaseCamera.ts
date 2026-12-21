@@ -8,6 +8,9 @@ import type { City } from '../world/City.js';
 /** What C cycles through, on foot and behind the wheel. */
 export const CAMERA_MODES = ['Close camera', 'Far camera', 'First person'] as const;
 
+/** Seconds the camera takes to move over between walking and driving. */
+const GLIDE = 0.6;
+
 export class ChaseCamera {
   mode = 0;
   angle = 0;
@@ -66,7 +69,27 @@ export class ChaseCamera {
   }
   snap() {
     this.initialized = false;
+    this.gliding = 0;
   }
+  /** Seconds left of a move from one kind of view to another, and where it began. */
+  private gliding = 0;
+  private readonly glideFrom = new THREE.Quaternion();
+  private carry = false;
+  /** Move over from wherever the camera is now, instead of cutting: in or out of a car. */
+  glide() {
+    this.gliding = GLIDE;
+    this.glideFrom.copy(this.camera.quaternion);
+    this.carry = true;
+  }
+  /** Turn from the old view to the new one while gliding. */
+  private blend(dt: number) {
+    if (this.gliding <= 0) return;
+    this.gliding = Math.max(0, this.gliding - dt);
+    const t = 1 - this.gliding / GLIDE;
+    this.glideTo.copy(this.camera.quaternion);
+    this.camera.quaternion.slerpQuaternions(this.glideFrom, this.glideTo, t * t * (3 - 2 * t));
+  }
+  private readonly glideTo = new THREE.Quaternion();
   private seat(vehicle: Vehicle | null) {
     if (this.seated === vehicle) return;
     this.seated?.setSeatView(false);
@@ -164,6 +187,7 @@ export class ChaseCamera {
       }
       this.target.copy(this.camera.position).addScaledVector(this.forward, 100);
       this.camera.lookAt(this.target);
+      this.blend(dt);
       if (this.trauma > 0) {
         // A jolt that dies away: squared, so small knocks stay small.
         this.trauma = Math.max(0, this.trauma - dt * 1.8);
@@ -181,7 +205,7 @@ export class ChaseCamera {
       );
       this.camera.updateProjectionMatrix();
       // A scope should never show the inside of the player's head.
-      character.mesh.visible = !scoped && !character.vitals.dead;
+      character.mesh.visible = !scoped || character.vitals.dead;
       return;
     }
     // A little extra field of view sells speed; much more makes the car shrink away.
@@ -222,12 +246,18 @@ export class ChaseCamera {
     // Ease the camera's offset from the car, not its world position: a world-space lag grows
     // with speed (v / rate meters behind), which made fast cars look tiny and far away.
     this.desired.sub(focus);
+    if (this.carry) {
+      this.carry = false;
+      this.offset.copy(this.camera.position).sub(focus);
+      this.initialized = true;
+    }
     if (!this.initialized) {
       this.offset.copy(this.desired);
       this.initialized = true;
     } else this.offset.lerp(this.desired, 1 - Math.exp(-dt * 7));
     this.camera.position.copy(focus).add(this.offset);
     this.camera.lookAt(this.target);
+    this.blend(dt);
     this.camera.fov = damp(this.camera.fov, 58 + speedFov, 3, dt);
     this.camera.updateProjectionMatrix();
   }

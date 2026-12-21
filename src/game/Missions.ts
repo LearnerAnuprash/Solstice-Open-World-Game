@@ -5,6 +5,11 @@ import type { Character } from '../entities/Character.js';
 import type { Monsters } from '../entities/Monsters.js';
 import type { City } from '../world/City.js';
 import type { Heists } from './Heists.js';
+import type { Shifts } from './Shifts.js';
+import type { Boarding } from './Boarding.js';
+import type { Multiplayer } from '../net/Multiplayer.js';
+import { KING_TAG } from './Gunmen.js';
+import { SWEEP_SPOTS } from '../../shared/npcs.js';
 import type { Wanted } from './Police.js';
 import type { Dialogue, Speaker } from './Dialogue.js';
 import { VILLAGES } from '../world/Terrain.js';
@@ -18,6 +23,12 @@ export interface MissionWorld {
   readonly agents: Agents;
   readonly wanted: Wanted;
   readonly heists: Heists;
+  readonly shifts: Shifts;
+  /** Playing online, where the bank is a job for a crew. */
+  readonly online: boolean;
+  readonly net: Pick<Multiplayer, 'online' | 'sweep' | 'send'>;
+  /** Getting into or out of a car just now. */
+  readonly boarding: Pick<Boarding, 'active'>;
   readonly monsters: Monsters;
   readonly city: City;
   readonly scene: THREE.Scene;
@@ -108,7 +119,7 @@ class RepoJob extends Mission {
         this.stage = 'leave';
         this.objective = 'Step out and walk away (E)';
       }
-    } else if (world.vehicle !== car) return 'passed';
+    } else if (world.vehicle !== car && !world.boarding.active) return 'passed';
     return 'running';
   }
   override cleanup(world: MissionWorld) {
@@ -223,50 +234,59 @@ class CleanSweep extends Mission {
   private gang: Agent[] = [];
   private alerted = false;
   private readonly lot = { x: 350, z: 350 };
+  /** Online the server posts the Kings, so everyone sees the same ones. */
+  private shared = false;
   constructor() {
     super('clean-sweep', 'Clean Sweep', 1000, 120);
   }
   start(world: MissionWorld) {
-    const spots = [
-      [-10, -6],
-      [-4, 8],
-      [6, -10],
-      [12, 4],
-      [0, 14],
-      [-14, 10],
-    ];
-    this.gang = spots.map(([dx, dz], i) =>
+    this.target = { ...this.lot, radius: 30 };
+    this.shared = world.net.online;
+    if (this.shared) {
+      world.net.sweep = null;
+      world.net.send({ type: 'sweep', on: true });
+      return;
+    }
+    this.gang = SWEEP_SPOTS.map(([x, z, angle]) =>
       world.agents.spawn({
         role: 'gang',
-        x: this.lot.x + dx,
+        x,
         y: 0.3,
-        z: this.lot.z + dz,
-        angle: (i * 1.3) % (Math.PI * 2),
+        z,
+        angle,
         tag: 'gang',
         name: 'PURPLE KING',
         temporary: true,
         health: 90,
       }),
     );
-    this.target = { ...this.lot, radius: 30 };
   }
   update(_dt: number, world: MissionWorld): MissionState {
-    const alive = this.gang.filter((agent) => agent.mode !== 'dead');
-    this.objective = `Clear out the Purple Kings (${this.gang.length - alive.length}/${this.gang.length})`;
+    const alive = this.shared
+      ? world.agents.list.filter((agent) => agent.tag === KING_TAG && agent.mode !== 'dead')
+      : this.gang.filter((agent) => agent.mode !== 'dead');
+    const all = SWEEP_SPOTS.length;
+    const left = this.shared ? (world.net.sweep ?? all) : alive.length;
+    this.objective = `Clear out the Purple Kings (${all - left}/${all})`;
+    if (this.shared && !world.net.online) {
+      this.failReason = 'The connection dropped.';
+      return 'failed';
+    }
     const player = world.character.position;
     if (
       !this.alerted &&
       alive.some((agent) => agent.position.distanceTo(player) < 26 || agent.mode === 'fight')
     ) {
       this.alerted = true;
-      world.agents.alarm('gang');
+      if (!this.shared) world.agents.alarm('gang');
       const shouter = alive[0];
       if (shouter)
         world.dialogue.interrupt(world.speaker(shouter), "This is Kings territory! Get 'em!");
     }
-    return alive.length ? 'running' : 'passed';
+    return left ? 'running' : 'passed';
   }
-  override cleanup() {
+  override cleanup(world: MissionWorld) {
+    if (this.shared) world.net.send({ type: 'sweep', on: false });
     for (const agent of this.gang) agent.despawn = true;
   }
 }
@@ -283,6 +303,8 @@ export interface Contact {
   description: string;
   accept: string;
   decline: string;
+  /** Said instead of the pitch online, for a job only a crew can do there. */
+  crew?: string[];
   make: () => Mission;
   agent: Agent | null;
   cooldown: number;
@@ -423,6 +445,10 @@ export class MissionBoard {
         ],
         title: 'The Big Score',
         description: 'Drill the Solstice Bank vault, escape the police and hide at The Meridian.',
+        crew: [
+          "Solstice Bank hired more guards. Nobody's doing that one alone anymore.",
+          'Get a crew of three together and meet at the star outside the bank. A thousand each, if you all make it out.',
+        ],
         accept: "That's what I like to hear. The bank's downtown, two blocks south-east.",
         decline: "Cold feet. Come find me when you're ready.",
         make: () => new BigScore(),
@@ -463,17 +489,21 @@ export class MissionBoard {
     const done = new Set(completed.map((id) => RENAMED_JOBS[id] ?? id));
     for (const contact of this.contacts) {
       contact.done = done.has(contact.id) && contact.id !== 'courier-dee';
-      contact.agent = world.agents.spawn({
-        role: 'contact',
-        x: contact.x,
-        y: world.city.groundAt(contact.x, contact.z, 0.5),
-        z: contact.z,
-        angle: contact.angle,
-        name: contact.name,
-        tag: `contact:${contact.id}`,
-        appearance: contact.appearance,
-        armed: false,
-      });
+      world.shifts.add(
+        `contact-${contact.id}:0`,
+        () =>
+          (contact.agent = world.agents.spawn({
+            role: 'contact',
+            x: contact.x,
+            y: world.city.groundAt(contact.x, contact.z, 0.5),
+            z: contact.z,
+            angle: contact.angle,
+            name: contact.name,
+            tag: `contact:${contact.id}`,
+            appearance: contact.appearance,
+            armed: false,
+          })),
+      );
     }
     const markerMaterial = new THREE.MeshStandardMaterial({
       color: 0xffd34d,
@@ -511,6 +541,13 @@ export class MissionBoard {
     const world = this.world;
     const agent = contact.agent!;
     const speaker = world.speaker(agent);
+    if (contact.crew && world.online) {
+      // Robbing the bank is for a crew: point the way to it instead.
+      contact.cooldown = 60;
+      agent.talking = 8;
+      for (const line of contact.crew) world.dialogue.say(speaker, line);
+      return;
+    }
     this.talking = contact;
     agent.talking = 30;
     for (const line of contact.pitch) world.dialogue.say(speaker, line);

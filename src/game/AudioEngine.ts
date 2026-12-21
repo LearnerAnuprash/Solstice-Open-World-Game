@@ -266,6 +266,58 @@ export class AudioEngine {
       this.burst(0, 0.06, 900, 0.22, { q: 1.2 });
     }
   }
+  /** A blade biting: a wet slice over a dull thud. */
+  slice(volume = 1) {
+    if (!this.enabled) return;
+    this.burst(0, 0.16, 2600, 0.3 * volume, { q: 1.6, sweep: 0.35 });
+    this.burst(0.02, 0.14, 520, 0.4 * volume, { q: 1.1, sweep: 0.5 });
+    this.burst(0.03, 0.12, 150, 0.45 * volume, { q: 0.9, type: 'lowpass' });
+  }
+  /**
+   * A car hitting a body: a thump of the bonnet, harder and with more metal in it the
+   * faster it was going, and for a fast one the windscreen going.
+   */
+  runOver(speed: number, volume = 1) {
+    if (!this.enabled) return;
+    const force = Math.min(1, Math.abs(speed) / 22);
+    this.burst(0, 0.18 + force * 0.12, 110, (0.55 + force * 0.4) * volume, {
+      q: 0.8,
+      sweep: 0.5,
+      type: 'lowpass',
+    });
+    this.burst(0.01, 0.1, 640, (0.15 + force * 0.35) * volume, { q: 1.1, sweep: 0.6 });
+    this.tone(58, 0.2, 0.3 * volume, 'triangle');
+    if (force > 0.35) this.burst(0.02, 0.22, 1500, 0.3 * force * volume, { q: 2.4, sweep: 0.5 });
+    if (force > 0.65)
+      for (let k = 0; k < 4; k++)
+        this.burst(0.05 + k * 0.045, 0.07, 4200 + k * 700, 0.12 * volume, { q: 9 });
+  }
+  /** A body meeting the ground after a fall or a throw. */
+  bodyFall(speed: number, volume = 1) {
+    if (!this.enabled) return;
+    const force = Math.min(1, speed / 9);
+    this.burst(0, 0.14, 120, (0.3 + force * 0.4) * volume, { q: 0.8, type: 'lowpass' });
+    this.burst(0.03, 0.16, 480, (0.08 + force * 0.14) * volume, { q: 0.8, sweep: 0.6 });
+  }
+  /** A car door: the latch, the hinge, and the clunk of it closing. */
+  door(open: boolean) {
+    if (!this.enabled) return;
+    if (open) {
+      this.burst(0, 0.05, 1900, 0.25, { q: 5 });
+      this.burst(0.06, 0.2, 420, 0.12, { q: 2, sweep: 1.4 });
+    } else {
+      this.burst(0, 0.11, 170, 0.6, { q: 0.9, type: 'lowpass' });
+      this.burst(0.01, 0.05, 1200, 0.2, { q: 2.5 });
+    }
+  }
+  /** Something small picked up off the ground: a magazine's click, or paper and coins. */
+  pickup(gun: boolean) {
+    if (!this.enabled) return;
+    if (gun) {
+      this.burst(0, 0.05, 1700, 0.28, { q: 5 });
+      this.burst(0.09, 0.06, 1200, 0.26, { q: 4 });
+    } else this.cash();
+  }
   /** A dive and roll: cloth rushing, then the shoulder meeting the ground. */
   roll() {
     if (!this.enabled) return;
