@@ -107,7 +107,9 @@ export class GameRenderer {
     );
     this.scene.add(this.sky);
     this.water = new THREE.Mesh(
-      new THREE.PlaneGeometry(14000, 14000),
+      // In 500 m squares: across two triangles 14 km long, depth is rounded so coarsely that
+      // the sea can come out in front of the road above it.
+      new THREE.PlaneGeometry(14000, 14000, 28, 28),
       new THREE.ShaderMaterial({
         uniforms: {
           time: { value: 0 },

@@ -8,6 +8,11 @@ import { impactDamage } from '../game/Vitals.js';
 import type { Vehicle } from './Vehicle.js';
 import type { Position2D } from '../core/types.js';
 import type { PedEvent } from '../../shared/protocol.js';
+import { BRAWL_FIELDS, pocketsOf } from '../../shared/npcs.js';
+import { UNIFORMS, type OutfitStyle } from '../../shared/outfits.js';
+import { ELBOW_ROOM, MOVES, type MeleeMove } from '../game/Melee.js';
+import { angleDelta, clamp } from '../core/math.js';
+import { Tumble, thrownByCar, type TumblePose } from './Tumble.js';
 
 /** One lap around a block's pavement, in meters. */
 const LAP = 424;
@@ -18,7 +23,23 @@ const around = (v: number) => {
   return w > LAP / 2 ? w - LAP : w;
 };
 
-interface Walker {
+/**
+ * calm: on their lap · angry: after whoever hurt them · fleeing: running from them ·
+ * returning: walking back to the pavement they left.
+ */
+export type Mood = 'calm' | 'angry' | 'fleeing' | 'returning';
+
+/** Being dragged out of a car: from the seat, over the sill, onto the road. */
+interface Drag {
+  time: number;
+  from: { x: number; y: number; z: number };
+  to: Position2D;
+  angle: number;
+}
+const GRAB = 0.42,
+  PULL = 0.55;
+
+export interface Walker {
   x: number;
   z: number;
   cx: number;
@@ -30,20 +51,78 @@ interface Walker {
   lag: number;
   /** Seconds since last hurt; hurt people recover, and the dead are replaced. */
   hurtTime: number;
+  /** Their own strolling speed. */
   speed: number;
+  /** How fast they are moving right now, for the legs. */
+  pace: number;
   angle: number;
   phase: number;
   health: number;
+  /** Seconds until back on their feet: 0 when standing. */
   down: number;
   hitCooldown: number;
-  knockX: number;
-  knockZ: number;
   injured: boolean;
   /** Seconds left standing still to talk to the player. */
   talking: number;
   /** Seconds left running from gunfire. */
   fear: number;
+  /** How far they have stepped in off the curb, 0 to 1: eased, never a jump. */
+  aside: number;
+  /** Knocked off their feet, or null. */
+  tumble: Tumble | null;
+  mood: Mood;
+  /** Seconds of fight (or flight) left in them. */
+  anger: number;
+  /** Four in ten carry a pistol under their shirt; everyone has a little cash. */
+  gun: boolean;
+  cash: number;
+  /** The punch being thrown, and the seconds until the next punch or shot. */
+  swing: { move: MeleeMove; time: number } | null;
+  wait: number;
+  /** Seconds of recoil left from a shot just fired. */
+  recoil: number;
+  flinch: { clip: string; time: number } | null;
+  /** Punches and shots so far, counted for other players' screens. */
+  attacks: number;
+  /** This game decides what they do; otherwise another player's does, or the clock. */
+  mine: boolean;
+  /** Where another player's game last said they were. */
+  puppet: { x: number; z: number; angle: number; mode: number; age: number } | null;
+  sight: boolean;
+  drag: Drag | null;
+  /** A driver still in their car (or long gone): not on the street at all. */
+  away: boolean;
+  dress: OutfitStyle | null;
 }
+
+/** Whoever the angry people here are after: this game's own player. */
+export interface Foe {
+  x: number;
+  /** Height of their feet. */
+  y: number;
+  z: number;
+  speed: number;
+  dead: boolean;
+  /** In a car: too late for fists. */
+  driving: boolean;
+}
+/** What the crowd does that the game has to answer: sounds, blood, damage. */
+export interface CrowdEvents {
+  /** A punch reached the player. */
+  punch?: (walker: Walker, damage: number, heavy: boolean) => void;
+  /** Someone fired a pistol; at this game's player, `hit` says whether it connected. */
+  shot?: (walker: Walker, hit: boolean, damage: number, mine: boolean) => void;
+  /** Someone was hurt, here or on another player's screen. */
+  wound?: (walker: Walker, damage: number, dx: number, dz: number, fling: number) => void;
+  /** A thrown body met the ground. */
+  landed?: (walker: Walker, speed: number) => void;
+  /** Someone died; `mine` when this player did it. */
+  died?: (index: number, walker: Walker, mine: boolean) => void;
+}
+/** How long someone stays angry, and how far they will follow. */
+const ANGER = 24,
+  LEASH = 60;
+
 /**
  * Instanced crowds animate with a handful of draw calls, regardless of population. Each
  * person walks a lap of their block on a clock: online, every player runs the same clock,
@@ -63,11 +142,17 @@ export class Pedestrians {
   readonly arms: THREE.InstancedMesh;
   reference: ReferenceCrowd | null = null;
   private readonly transform = new THREE.Object3D();
+  events: CrowdEvents = {};
+  /** Whom the angry are after; null while the player is not in the world. */
+  foe: Foe | null = null;
+  /** How many people walk the streets; past them in `walkers` come the traffic's drivers. */
+  readonly count: number;
   constructor(
     private readonly scene: THREE.Scene,
-    city: City,
+    private readonly city: City,
     count = 112,
   ) {
+    this.count = count;
     const rng = seededRandom(932);
     const make = (geometry: THREE.BufferGeometry, color: number, multiplier = 1) => {
       const mesh = new THREE.InstancedMesh(
@@ -95,27 +180,9 @@ export class Pedestrians {
         i < 20
           ? city.blocks.filter((b) => b.x < -400)[i % 8]
           : city.blocks[Math.floor(rng() * city.blocks.length)];
-      this.walkers.push({
-        health: 100,
-        down: 0,
-        hitCooldown: 0,
-        knockX: 0,
-        knockZ: 0,
-        injured: false,
-        talking: 0,
-        fear: 0,
-        x: 0,
-        z: 0,
-        cx: block.x,
-        cz: block.z,
-        progress: 0,
-        base: rng() * LAP,
-        lag: 0,
-        hurtTime: 0,
-        speed: 1 + rng() * 0.8,
-        angle: 0,
-        phase: rng() * 7,
-      });
+      const base = rng() * LAP,
+        speed = 1 + rng() * 0.8;
+      this.walkers.push(this.person(i, block.x, block.z, base, speed, rng() * 7));
       const color = new THREE.Color(colors[i % colors.length]);
       this.colors.push(color);
       this.body.setColorAt(i, color);
@@ -125,26 +192,193 @@ export class Pedestrians {
     }
     this.update(0, { x: -555, z: 215 }, 0, 0);
   }
+  private person(i: number, cx: number, cz: number, base: number, speed: number, phase: number) {
+    const pockets = pocketsOf(i);
+    return {
+      x: 0,
+      z: 0,
+      cx,
+      cz,
+      progress: 0,
+      base,
+      lag: 0,
+      hurtTime: 0,
+      speed,
+      pace: 0,
+      angle: 0,
+      phase,
+      health: 100,
+      down: 0,
+      hitCooldown: 0,
+      injured: false,
+      talking: 0,
+      fear: 0,
+      aside: 0,
+      tumble: null,
+      mood: 'calm',
+      anger: 0,
+      gun: pockets.gun,
+      cash: pockets.cash,
+      swing: null,
+      wait: 0,
+      recoil: 0,
+      flinch: null,
+      attacks: 0,
+      mine: false,
+      puppet: null,
+      sight: true,
+      drag: null,
+      away: false,
+      dress: null,
+    } satisfies Walker as Walker;
+  }
+  /**
+   * The people at the wheels of the city's traffic: `patrols` says which cars are the
+   * police's. They come to the street only when someone drags them out of their car.
+   */
+  addDrivers(count: number, patrols: readonly number[] = []) {
+    for (let k = 1; k <= count; k++) {
+      const driver = this.person(this.count + k - 1, 0, 0, 0, 1.4, 0);
+      driver.away = true;
+      driver.x = driver.z = 1e6;
+      if (patrols.includes(k)) {
+        driver.dress = UNIFORMS.police;
+        driver.gun = true;
+      }
+      this.walkers.push(driver);
+    }
+  }
+  /** The index of the driver of traffic car `id` (1 and up). */
+  driverOf(id: number) {
+    const index = this.count + id - 1;
+    return index >= this.count && index < this.walkers.length ? index : -1;
+  }
+  /** Is the driver of this traffic car still at the wheel? */
+  atTheWheel(id: number) {
+    const walker = this.walkers[this.driverOf(id)];
+    return !!walker?.away;
+  }
+  /**
+   * A driver is dragged out of their seat (at `from`) onto the road beside the car. The
+   * player who did it then has them to deal with: some fight, some run.
+   */
+  eject(
+    index: number,
+    from: { x: number; y: number; z: number },
+    to: Position2D,
+    angle: number,
+    remote = false,
+  ) {
+    const walker = this.walkers[index];
+    if (!walker) return false;
+    // Thrown out of this car once already: someone else has been driving it since.
+    if (!walker.away) this.renew(walker, index);
+    Object.assign(walker, {
+      away: false,
+      health: 100,
+      injured: false,
+      hurtTime: 0,
+      down: 1,
+      x: from.x,
+      z: from.z,
+      angle,
+      drag: { time: 0, from: { ...from }, to: { x: to.x, z: to.z }, angle },
+      tumble: null,
+      puppet: null,
+      mood: walker.gun || index % 5 < 3 ? 'angry' : 'fleeing',
+      anger: ANGER,
+      wait: 0.6,
+      mine: !remote,
+    } satisfies Partial<Walker>);
+    // Wherever they end up, they belong to the pavement of the nearest block.
+    const near = this.city.blocks.reduce<{ x: number; z: number } | null>(
+      (best, block) =>
+        !best || distance2D(block, walker) < distance2D(best, walker) ? block : best,
+      null,
+    );
+    if (near) {
+      walker.cx = near.x;
+      walker.cz = near.z;
+    }
+    if (!remote)
+      this.onEvent?.({
+        kind: 'eject',
+        i: index,
+        x: from.x,
+        y: from.y,
+        z: from.z,
+        tx: to.x,
+        tz: to.z,
+        angle,
+      });
+    return true;
+  }
   useReference(assets: ReferenceAssets, capacity?: number) {
     for (const mesh of [this.body, this.head, this.hair, this.legs, this.arms])
       mesh.visible = false;
-    this.reference = new ReferenceCrowd(this.scene, assets, capacity);
+    this.reference = new ReferenceCrowd(this.scene, assets, capacity, this.city);
   }
-  hit(index: number, damage: number, dx = 0, dz = 0, remote = false) {
+  /**
+   * Hurt someone. (dx, dz) is the way the blow was travelling; `fling`, for a car or a
+   * blast, is the speed that threw them. Whoever is still standing turns on the player who
+   * did it: on other screens (`remote`) that player's game decides what they do next.
+   */
+  hit(index: number, damage: number, dx = 0, dz = 0, remote = false, fling = 0) {
     const walker = this.walkers[index];
-    if (!walker || walker.health <= 0 || damage <= 0) return false;
+    if (!walker || walker.away || walker.health <= 0 || damage <= 0) return false;
     walker.health = Math.max(0, walker.health - damage);
     walker.injured = true;
     walker.hurtTime = 0;
-    walker.down = walker.health <= 0 ? 999 : damage >= 60 || walker.health < 40 ? 3 : 0;
-    walker.knockX += dx;
-    walker.knockZ += dz;
+    walker.talking = 0;
+    walker.swing = null;
+    const dead = walker.health <= 0;
+    if (walker.drag) {
+      walker.x = walker.drag.to.x;
+      walker.z = walker.drag.to.z;
+      walker.drag = null;
+    }
+    if (fling) walker.tumble = thrownByCar(fling, dx, dz, dead);
+    else if (dead && walker.tumble?.active) walker.tumble.die();
+    else if (dead || damage >= 60 || (walker.health < 25 && !walker.tumble)) {
+      // Knocked over the way the blow went, harder for a heavier one.
+      const push = Math.min(3.2, 0.8 + damage / 45),
+        length = Math.hypot(dx, dz);
+      const ax = length ? dx / length : Math.sin(walker.angle),
+        az = length ? dz / length : Math.cos(walker.angle);
+      walker.tumble = new Tumble({ vx: ax * push, vz: az * push, lie: 1 + damage / 60, dead });
+    } else if (!walker.tumble)
+      walker.flinch = { clip: damage > 30 ? 'Hit_Chest' : 'Hit_Head', time: 0 };
+    walker.down = walker.tumble ? walker.tumble.remaining : 0;
+    if (!dead) {
+      walker.mine = !remote;
+      walker.puppet = null;
+      // On other screens they wait for word from the game of the player who hit them.
+      if (!remote) {
+        walker.mood = 'angry';
+        walker.anger = ANGER;
+        walker.wait = Math.max(walker.wait, 0.35);
+        walker.fear = 0;
+      } else if (walker.mood === 'angry') walker.mood = 'returning';
+    } else {
+      walker.mood = 'calm';
+      walker.mine = false;
+      walker.puppet = null;
+      walker.flinch = null;
+    }
     this.tint(index);
-    if (!remote) this.onEvent?.({ kind: 'hit', i: index, damage, dx, dz });
+    this.events.wound?.(walker, damage, dx, dz, fling);
+    if (!remote)
+      this.onEvent?.(
+        fling
+          ? { kind: 'hit', i: index, damage, dx, dz, fling: Math.round(fling * 10) / 10 }
+          : { kind: 'hit', i: index, damage, dx, dz },
+      );
+    if (dead) this.events.died?.(index, walker, !remote);
     return true;
   }
   private tint(index: number) {
     const walker = this.walkers[index];
+    if (index >= this.count) return;
     this.body.setColorAt(
       index,
       walker.health <= 0
@@ -161,6 +395,11 @@ export class Pedestrians {
     if (!walker) return;
     walker.health = Math.max(0, Math.min(100, health));
     walker.injured = walker.health < 100;
+    walker.tumble = null;
+    if (walker.health <= 0) {
+      walker.tumble = new Tumble({ vx: 0, vz: 0.01, dead: true });
+      walker.tumble.time = 9;
+    }
     walker.down = walker.health <= 0 ? 999 : 0;
     walker.hurtTime = 0;
     this.tint(index);
@@ -168,18 +407,26 @@ export class Pedestrians {
   /** Stop to talk (to the player, or to another player elsewhere). */
   talk(index: number, time: number, remote = false) {
     const walker = this.walkers[index];
-    if (!walker || walker.health <= 0) return;
+    if (!walker || walker.health <= 0 || walker.mood !== 'calm') return;
     walker.talking = Math.max(walker.talking, time);
     if (!remote) this.onEvent?.({ kind: 'talk', i: index, time });
   }
   /** Apply what another player saw happen. */
   apply(event: PedEvent) {
-    if (event.kind === 'hit') this.hit(event.i, event.damage, event.dx, event.dz, true);
+    if (event.kind === 'hit')
+      this.hit(event.i, event.damage, event.dx, event.dz, true, event.fling);
+    else if (event.kind === 'eject')
+      this.eject(event.i, event, { x: event.tx, z: event.tz }, event.angle, true);
     else if (event.kind === 'talk') this.talk(event.i, event.time, true);
     else this.scare({ x: event.x, z: event.z }, event.radius, event.time, true);
   }
-  /** Knock down people in the path of moving cars; returns what the player's car did. */
-  hitVehicles(vehicles: readonly Vehicle[], player: Vehicle | null = null) {
+  /**
+   * Knock down people in the path of moving cars; returns what the player's car did. `mine`
+   * is that car, or every car the player set rolling: only those make anyone angry at them.
+   */
+  hitVehicles(vehicles: readonly Vehicle[], mine: Vehicle | readonly Vehicle[] | null = null) {
+    const guilty = (car: Vehicle) =>
+      Array.isArray(mine) ? (mine as readonly Vehicle[]).includes(car) : car === mine;
     const result = { hurt: 0, killed: 0 };
     const walkers = this.walkers;
     for (const vehicle of vehicles) {
@@ -202,7 +449,9 @@ export class Pedestrians {
       for (let i = 0; i < walkers.length; i++) {
         const walker = walkers[i];
         if (walker.x < minX || walker.x > maxX || walker.z < minZ || walker.z > maxZ) continue;
-        if (walker.health <= 0 || walker.hitCooldown > 0) continue;
+        if (walker.away || walker.drag || walker.health <= 0 || walker.hitCooldown > 0) continue;
+        // Already in the air: the bonnet is under them.
+        if (walker.tumble && walker.tumble.height > 0.9) continue;
         const t = length2
           ? Math.max(
               0,
@@ -220,13 +469,22 @@ export class Pedestrians {
         const struck = this.hit(
           i,
           impactDamage(speed),
-          -sin * speed * 0.4 * Math.sign(vehicle.speed),
-          -cos * speed * 0.4 * Math.sign(vehicle.speed),
+          // Thrown the way the car was going, and off to the side they were standing.
+          -sin * Math.sign(vehicle.speed) * speed + cos * (ox * cos - oz * sin) * 2,
+          -cos * Math.sign(vehicle.speed) * speed - sin * (ox * cos - oz * sin) * 2,
+          false,
+          speed,
         );
         walker.hitCooldown = 1;
-        if (struck && vehicle === player) {
+        if (!struck) continue;
+        if (guilty(vehicle)) {
           result.hurt++;
           if (walker.health <= 0) result.killed++;
+        } else if (walker.health > 0) {
+          // Not the player's doing: they pick themselves up and go on their way.
+          walker.mood = 'returning';
+          walker.anger = 12;
+          walker.mine = false;
         }
       }
     }
@@ -248,7 +506,7 @@ export class Pedestrians {
     const localZ = fallen ? -y : z;
     this.transform.position.set(
       walker.x + c * x + s * localZ,
-      terrainHeight(walker.x, walker.z) + localY + 0.28,
+      terrainHeight(walker.x, walker.z) + localY + 0.28 + (walker.tumble?.height ?? 0),
       walker.z - s * x + c * localZ,
     );
     this.transform.rotation.set(fallen ? Math.PI / 2 : swing, walker.angle, 0, 'YXZ');
@@ -259,7 +517,12 @@ export class Pedestrians {
   scare(center: Position2D, radius: number, time = 8, remote = false) {
     let any = false;
     for (const walker of this.walkers)
-      if (walker.health > 0 && distance2D(walker, center) < radius) {
+      if (
+        walker.health > 0 &&
+        !walker.away &&
+        walker.mood !== 'angry' &&
+        distance2D(walker, center) < radius
+      ) {
         walker.fear = Math.max(walker.fear, time);
         walker.talking = 0;
         any = true;
@@ -285,7 +548,7 @@ export class Pedestrians {
     let best = -1,
       distance = radius;
     this.walkers.forEach((walker, i) => {
-      if (walker.health <= 0 || walker.down > 0) return;
+      if (walker.away || walker.health <= 0 || walker.down > 0 || walker.mood !== 'calm') return;
       if (this.reference && !this.reference.isVisible(i)) return;
       const d = distance2D(walker, center);
       if (d < distance) {
@@ -295,120 +558,391 @@ export class Pedestrians {
     });
     return best;
   }
+  /** The nearest point of the pavement lap, as meters round it. */
+  private nearestLap(walker: Walker) {
+    const choices = [walker.cx - 53, walker.cx + 53, walker.cz - 53, walker.cz + 53];
+    const distances = [
+      Math.abs(walker.x - choices[0]),
+      Math.abs(walker.x - choices[1]),
+      Math.abs(walker.z - choices[2]),
+      Math.abs(walker.z - choices[3]),
+    ];
+    const side = distances.indexOf(Math.min(...distances));
+    const offsetX = clamp(walker.x - walker.cx + 53, 0, 106);
+    const offsetZ = clamp(walker.z - walker.cz + 53, 0, 106);
+    return side === 0
+      ? 424 - offsetZ
+      : side === 1
+        ? 106 + offsetZ
+        : side === 2
+          ? offsetX
+          : 318 - offsetX;
+  }
+  private readonly point = { x: 0, z: 0, angle: 0 };
+  /** Where `progress` meters round the lap is, and which way it runs there. */
+  private lapPoint(walker: Walker, progress: number) {
+    const point = this.point;
+    const segment = Math.floor(progress / 106),
+      offset = progress % 106;
+    if (segment === 0) {
+      point.x = walker.cx - 53 + offset;
+      point.z = walker.cz - 53;
+      point.angle = -Math.PI / 2;
+    } else if (segment === 1) {
+      point.x = walker.cx + 53;
+      point.z = walker.cz - 53 + offset;
+      point.angle = Math.PI;
+    } else if (segment === 2) {
+      point.x = walker.cx + 53 - offset;
+      point.z = walker.cz + 53;
+      point.angle = Math.PI / 2;
+    } else {
+      point.x = walker.cx - 53;
+      point.z = walker.cz + 53 - offset;
+      point.angle = 0;
+    }
+    return point;
+  }
+  private readonly keepOut = (body: Position2D) => this.city.resolve(body, 0.35, 0, 0, 0);
+  /** Off the lap: walk or run toward a point, round what is in the way. */
+  private go(walker: Walker, x: number, z: number, speed: number, dt: number, solid = true) {
+    const dx = x - walker.x,
+      dz = z - walker.z,
+      d = Math.hypot(dx, dz);
+    if (d < 0.02) return d;
+    const step = Math.min(d, speed * dt);
+    walker.x += (dx / d) * step;
+    walker.z += (dz / d) * step;
+    if (solid) this.keepOut(walker);
+    walker.pace = speed;
+    walker.phase += speed * dt * 4;
+    this.face(walker, Math.atan2(-dx, -dz), dt * 9);
+    return d;
+  }
+  private face(walker: Walker, angle: number, share: number) {
+    walker.angle += angleDelta(walker.angle, angle) * Math.min(1, share);
+  }
+  private readonly eye = new THREE.Vector3();
+  private readonly aim = new THREE.Vector3();
+  /** After the player: close in and swing, or draw the pistol and shoot. */
+  private brawl(walker: Walker, dt: number) {
+    const foe = this.foe;
+    walker.anger -= dt * (walker.sight ? 1 : 2);
+    if (!foe || foe.dead) walker.anger = Math.min(walker.anger, 1.2);
+    const dx = (foe?.x ?? walker.x) - walker.x,
+      dz = (foe?.z ?? walker.z) - walker.z,
+      distance = Math.hypot(dx, dz);
+    if (!foe || walker.anger <= 0 || distance > LEASH) {
+      walker.mood = 'returning';
+      walker.anger = 12;
+      walker.swing = null;
+      return;
+    }
+    if (foe.dead) return;
+    // Chest to chest, they give ground rather than stand inside each other.
+    if (distance < ELBOW_ROOM && !foe.driving) {
+      const back = Math.min(ELBOW_ROOM - distance, 4 * dt) / (distance || 1);
+      walker.x -= distance ? dx * back : back;
+      walker.z -= dz * back;
+      this.keepOut(walker);
+    }
+    const toward = Math.atan2(-dx, -dz);
+    const hurt = walker.health < 40 ? 0.65 : 1;
+    walker.wait -= dt;
+    if (walker.swing) {
+      const { move } = walker.swing;
+      const before = walker.swing.time;
+      walker.swing.time += dt * move.rate;
+      this.face(walker, toward, dt * 10);
+      if (before < move.hit && walker.swing.time >= move.hit) {
+        // Close enough, and roughly in front: it lands.
+        if (distance < 1.55 && Math.abs(angleDelta(walker.angle, toward)) < 0.9 && !foe.driving)
+          this.events.punch?.(walker, move === MOVES.cross ? 11 : 7, move === MOVES.cross);
+      }
+      if (walker.swing.time >= move.end) walker.swing = null;
+      return;
+    }
+    if (walker.gun) {
+      this.eye.set(walker.x, foe.y + 1.4, walker.z);
+      this.aim.set(dx, 0, dz).divideScalar(distance || 1);
+      walker.sight =
+        distance < 1 || this.city.rayDistance(this.eye, this.aim, distance) > distance - 0.4;
+      if (!walker.sight || distance > 17) this.go(walker, foe.x, foe.z, 5 * hurt, dt);
+      else if (distance < 4)
+        this.go(walker, walker.x - dx / distance, walker.z - dz / distance, 2.4, dt);
+      this.face(walker, toward, dt * 12);
+      if (walker.sight && walker.wait <= 0 && Math.abs(angleDelta(walker.angle, toward)) < 0.35) {
+        walker.wait = 0.8 + Math.random() * 0.8;
+        walker.recoil = 0.16;
+        walker.attacks++;
+        const moving = Math.min(1, foe.speed / 13);
+        const chance = 0.55 * (1 - distance / 45) * (1 - moving * 0.6);
+        this.events.shot?.(walker, Math.random() < chance, foe.driving ? 5 : 9, true);
+      }
+      return;
+    }
+    walker.sight = true;
+    // Nobody outruns a car on foot: they shout after it for a moment and give up.
+    if (foe.driving && foe.speed > 4) walker.anger -= dt * 6;
+    if (distance > 1.15) this.go(walker, foe.x, foe.z, (distance > 3 ? 5.8 : 3.6) * hurt, dt);
+    this.face(walker, toward, dt * 10);
+    if (distance < 1.35 && walker.wait <= 0 && !foe.driving) {
+      walker.attacks++;
+      walker.swing = { move: walker.attacks % 3 ? MOVES.jab : MOVES.cross, time: 0.05 };
+      walker.wait = walker.attacks % 3 ? 0.55 : 1.15;
+    }
+  }
+  /** What another player's game says someone is doing. */
+  private follow(walker: Walker, dt: number) {
+    const puppet = walker.puppet!;
+    puppet.age += dt;
+    const gap = Math.hypot(puppet.x - walker.x, puppet.z - walker.z);
+    if (gap > 12) {
+      walker.x = puppet.x;
+      walker.z = puppet.z;
+    } else {
+      const share = 1 - Math.exp(-dt * 7);
+      walker.pace = gap > 0.12 ? Math.min(6, (gap * share) / Math.max(dt, 0.001)) : 0;
+      walker.x += (puppet.x - walker.x) * share;
+      walker.z += (puppet.z - walker.z) * share;
+    }
+    walker.phase += walker.pace * dt * 4;
+    this.face(walker, puppet.angle, dt * 10);
+    if (walker.swing) {
+      walker.swing.time += dt * walker.swing.move.rate;
+      if (walker.swing.time >= walker.swing.move.end) walker.swing = null;
+    }
+    if (puppet.age > 2.5) {
+      walker.puppet = null;
+      walker.mood = 'returning';
+      walker.anger = 12;
+    }
+  }
+  /**
+   * Everyone this game is deciding for, as flat numbers for the other players nearby
+   * (BRAWL_FIELDS each). A mode of 0 says they are done and going home.
+   */
+  brawlers(): number[] {
+    const rows: number[] = [];
+    const round = (v: number) => Math.round(v * 100) / 100;
+    this.walkers.forEach((walker, i) => {
+      if (!walker.mine || walker.tumble || walker.drag) return;
+      const mode =
+        walker.mood === 'angry' ? (walker.gun ? 2 : 1) : walker.mood === 'fleeing' ? 3 : 0;
+      rows.push(i, round(walker.x), round(walker.z), round(walker.angle), mode, walker.attacks);
+      if (!mode) walker.mine = false;
+    });
+    return rows;
+  }
+  /** Draw the people another player's game is deciding for. */
+  applyBrawlers(rows: readonly number[]) {
+    for (let k = 0; k + BRAWL_FIELDS <= rows.length; k += BRAWL_FIELDS) {
+      const [i, x, z, angle, mode, attacks] = rows.slice(k, k + BRAWL_FIELDS);
+      const walker = this.walkers[i];
+      if (!walker || walker.away || walker.health <= 0) continue;
+      walker.mine = false;
+      if (!mode) {
+        walker.puppet = null;
+        if (walker.mood !== 'calm') walker.mood = 'returning';
+        walker.anger = 12;
+        continue;
+      }
+      const known = walker.puppet;
+      walker.puppet = { x, z, angle, mode, age: 0 };
+      walker.mood = mode === 3 ? 'fleeing' : 'angry';
+      if (known && attacks !== walker.attacks && !walker.tumble) {
+        if (mode === 2) {
+          walker.recoil = 0.16;
+          this.events.shot?.(walker, false, 0, false);
+        } else if (mode === 1)
+          walker.swing = { move: attacks % 3 ? MOVES.jab : MOVES.cross, time: 0.05 };
+      }
+      walker.attacks = attacks;
+    }
+  }
+  /** Back to how they started: a new face on the same lap (or a new driver in the car). */
+  private renew(walker: Walker, index: number) {
+    Object.assign(walker, {
+      health: 100,
+      injured: false,
+      down: 0,
+      lag: 0,
+      tumble: null,
+      flinch: null,
+      swing: null,
+      mood: 'calm',
+      puppet: null,
+      mine: false,
+      drag: null,
+      aside: 0,
+    } satisfies Partial<Walker>);
+    if (index >= this.count) {
+      walker.away = true;
+      walker.x = walker.z = 1e6;
+    }
+    this.tint(index);
+  }
   /** `clock`: seconds on the shared world clock (the game's own time when playing solo). */
   update(dt: number, player: Position2D, vehicleSpeed: number, clock: number) {
     this.walkers.forEach((walker, i) => {
-      walker.hitCooldown = Math.max(0, walker.hitCooldown - dt);
-      walker.fear = Math.max(0, walker.fear - dt);
-      // Recovery: the hurt heal after a minute, the dead are replaced after two.
-      if (walker.injured) {
-        walker.hurtTime += dt;
-        if (walker.hurtTime > (walker.health > 0 ? 60 : 120)) {
-          walker.health = 100;
-          walker.injured = false;
-          walker.down = 0;
-          walker.knockX = walker.knockZ = 0;
-          walker.lag = 0;
-          this.tint(i);
-        }
-      }
-      if (walker.talking > 0 && walker.health > 0 && walker.down <= 0) {
-        // Stand and face the player while talking; the clock runs on without them.
-        walker.lag -= walker.speed * dt;
-        walker.talking = Math.max(0, walker.talking - dt);
-        walker.angle = Math.atan2(-(player.x - walker.x), -(player.z - walker.z));
-        if (!this.reference) {
-          this.pose(this.body, i, walker, 0, 1.15, 0);
-          this.pose(this.head, i, walker, 0, 1.65, 0);
-        }
-        return;
-      }
-      const fallen = walker.down > 0 || walker.health <= 0;
-      if (fallen) {
-        walker.lag -= walker.speed * dt;
-        walker.down = Math.max(0, walker.down - dt);
-        walker.x += walker.knockX * dt;
-        walker.z += walker.knockZ * dt;
-        walker.knockX *= Math.exp(-4 * dt);
-        walker.knockZ *= Math.exp(-4 * dt);
-        // Rejoin the nearest point on the original pavement route after recovering.
-        if (!walker.down && walker.health > 0) {
-          const choices = [walker.cx - 53, walker.cx + 53, walker.cz - 53, walker.cz + 53];
-          const distances = [
-            Math.abs(walker.x - choices[0]),
-            Math.abs(walker.x - choices[1]),
-            Math.abs(walker.z - choices[2]),
-            Math.abs(walker.z - choices[3]),
-          ];
-          const side = distances.indexOf(Math.min(...distances));
-          const offsetX = Math.max(0, Math.min(106, walker.x - walker.cx + 53));
-          const offsetZ = Math.max(0, Math.min(106, walker.z - walker.cz + 53));
-          const progress =
-            side === 0
-              ? 424 - offsetZ
-              : side === 1
-                ? 106 + offsetZ
-                : side === 2
-                  ? offsetX
-                  : 318 - offsetX;
-          walker.lag = around(progress - walker.base - walker.speed * clock);
-        }
-      }
-      // Dodging a car only steps aside; running from gunfire also gets them ahead.
-      const afraid = walker.fear > 0;
-      const dodging = afraid || (distance2D(walker, player) < 10 && Math.abs(vehicleSpeed) > 5);
-      const pace = fallen ? 0 : walker.injured ? 0.45 : afraid ? 3 : 1;
-      if (!fallen) {
-        walker.lag += walker.speed * (pace - 1) * dt;
-        // Calm again: drift back onto the shared clock at up to half walking pace.
-        if (!afraid && !walker.injured) {
-          const back = around(walker.lag);
-          const step = Math.min(Math.abs(back), walker.speed * 0.5 * dt);
-          walker.lag = back - Math.sign(back) * step;
-        }
-      }
-      const speed = walker.speed * pace;
-      walker.progress = wrap(walker.base + walker.speed * clock + walker.lag);
-      walker.phase += speed * dt * 4;
-      const segment = Math.floor(walker.progress / 106),
-        offset = walker.progress % 106;
-      if (!fallen) {
-        if (segment === 0) {
-          walker.x = walker.cx - 53 + offset;
-          walker.z = walker.cz - 53;
-          walker.angle = -Math.PI / 2;
-        } else if (segment === 1) {
-          walker.x = walker.cx + 53;
-          walker.z = walker.cz - 53 + offset;
-          walker.angle = Math.PI;
-        } else if (segment === 2) {
-          walker.x = walker.cx + 53 - offset;
-          walker.z = walker.cz + 53;
-          walker.angle = Math.PI / 2;
-        } else {
-          walker.x = walker.cx - 53;
-          walker.z = walker.cz + 53 - offset;
-          walker.angle = 0;
-        }
-      }
-      if (dodging && !fallen) {
-        walker.x += Math.sign(walker.cx - walker.x) * 2.6;
-        walker.z += Math.sign(walker.cz - walker.z) * 2.6;
-      }
-      const swing = Math.sin(walker.phase) * (dodging ? 0.8 : 0.4);
-      if (!this.reference) {
-        this.pose(this.body, i, walker, 0, 1.15, 0);
-        this.pose(this.head, i, walker, 0, 1.65, 0);
-        this.pose(this.hair, i, walker, 0, 1.7, 0);
-        this.pose(this.legs, i * 2, walker, -0.12, 0.52, Math.sin(swing) * 0.24, swing);
-        this.pose(this.legs, i * 2 + 1, walker, 0.12, 0.52, -Math.sin(swing) * 0.24, -swing);
-        this.pose(this.arms, i * 2, walker, -0.28, 1.12, -Math.sin(swing) * 0.2, -swing);
-        this.pose(this.arms, i * 2 + 1, walker, 0.28, 1.12, Math.sin(swing) * 0.2, swing);
-      }
+      if (walker.away) return;
+      this.step(walker, i, dt, player, vehicleSpeed, clock);
+      if (!this.reference && i < this.count) this.draw(walker, i, vehicleSpeed);
     });
     if (this.reference) this.reference.update(this.walkers, player, dt);
     else
       for (const mesh of [this.body, this.head, this.hair, this.legs, this.arms])
         mesh.instanceMatrix.needsUpdate = true;
   }
+  private step(
+    walker: Walker,
+    i: number,
+    dt: number,
+    player: Position2D,
+    vehicleSpeed: number,
+    clock: number,
+  ) {
+    walker.hitCooldown = Math.max(0, walker.hitCooldown - dt);
+    walker.fear = Math.max(0, walker.fear - dt);
+    walker.recoil = Math.max(0, walker.recoil - dt);
+    walker.pace = 0;
+    if (walker.flinch) {
+      walker.flinch.time += dt;
+      if (walker.flinch.time > 0.4) walker.flinch = null;
+    }
+    // Recovery: the hurt heal after a minute, the dead are replaced after two.
+    if (walker.injured) {
+      walker.hurtTime += dt;
+      if (walker.health <= 0) {
+        if (walker.hurtTime > 120) this.renew(walker, i);
+      } else if (walker.hurtTime > 60 && walker.mood === 'calm' && !walker.tumble) {
+        walker.health = 100;
+        walker.injured = false;
+        this.tint(i);
+      }
+    }
+    if (walker.drag) {
+      const drag = walker.drag;
+      drag.time += dt;
+      walker.lag -= walker.speed * dt;
+      const out = clamp((drag.time - GRAB) / PULL, 0, 1);
+      walker.x = drag.from.x + (drag.to.x - drag.from.x) * out;
+      walker.z = drag.from.z + (drag.to.z - drag.from.z) * out;
+      const vx = drag.to.x - drag.from.x,
+        vz = drag.to.z - drag.from.z,
+        length = Math.hypot(vx, vz) || 1;
+      walker.angle = drag.angle + angleDelta(drag.angle, Math.atan2(vx, vz)) * out;
+      walker.down = 1;
+      if (out >= 1) {
+        // Thrown clear of the car, onto the road.
+        walker.drag = null;
+        walker.tumble = new Tumble({ vx: (vx / length) * 2.6, vz: (vz / length) * 2.6, lie: 0.9 });
+      }
+      return;
+    }
+    // Off the lap, the clock runs on without them.
+    const strayed = !!walker.tumble || walker.mood !== 'calm' || !!walker.puppet;
+    if (strayed) walker.lag -= walker.speed * dt;
+    if (walker.tumble) {
+      const tumble = walker.tumble;
+      tumble.step(dt, walker, this.keepOut);
+      this.face(walker, tumble.heading, dt * 9);
+      if (tumble.landed > 2) this.events.landed?.(walker, tumble.landed);
+      walker.down = tumble.remaining;
+      if (!tumble.active) {
+        walker.tumble = null;
+        walker.down = 0;
+        if (walker.mood === 'calm') walker.mood = 'returning';
+        walker.anger = walker.mood === 'returning' ? 12 : walker.anger;
+      }
+      return;
+    }
+    walker.down = 0;
+    if (walker.puppet) return this.follow(walker, dt);
+    if (walker.mood === 'angry') return this.brawl(walker, dt);
+    if (walker.mood === 'fleeing') {
+      const from = this.foe ?? player;
+      const dx = walker.x - from.x,
+        dz = walker.z - from.z,
+        d = Math.hypot(dx, dz) || 1;
+      walker.anger -= dt;
+      this.go(walker, walker.x + (dx / d) * 5, walker.z + (dz / d) * 5, 5.4, dt);
+      if (walker.anger <= 0 || d > LEASH) {
+        walker.mood = 'returning';
+        walker.anger = 12;
+      }
+      return;
+    }
+    if (walker.mood === 'returning') {
+      walker.anger -= dt;
+      const progress = this.nearestLap(walker);
+      const point = this.lapPoint(walker, wrap(progress));
+      // After a dozen seconds something is in the way: they go straight there.
+      const d = this.go(walker, point.x, point.z, walker.injured ? 1.2 : 2, dt, walker.anger > 0);
+      if (d > 0.3) return;
+      if (i >= this.count) {
+        // A driver without a car walks off, and is gone once nobody is near.
+        walker.angle = point.angle;
+        if (distance2D(walker, player) > 90) return this.renew(walker, i);
+      }
+      walker.mood = 'calm';
+      walker.lag = around(progress - walker.base - walker.speed * clock);
+      walker.mine = false;
+    }
+    if (walker.talking > 0) {
+      // Stand and face the player while talking; the clock runs on without them.
+      walker.lag -= walker.speed * dt;
+      walker.talking = Math.max(0, walker.talking - dt);
+      this.face(walker, Math.atan2(-(player.x - walker.x), -(player.z - walker.z)), dt * 6);
+      return;
+    }
+    // Dodging a car only steps aside; running from gunfire also gets them ahead.
+    const afraid = walker.fear > 0;
+    const dodging = afraid || (distance2D(walker, player) < 10 && Math.abs(vehicleSpeed) > 5);
+    const pace = walker.injured ? 0.45 : afraid ? 3 : 1;
+    walker.lag += walker.speed * (pace - 1) * dt;
+    // Calm again: drift back onto the shared clock at up to half walking pace.
+    if (!afraid && !walker.injured) {
+      const back = around(walker.lag);
+      const step = Math.min(Math.abs(back), walker.speed * 0.5 * dt);
+      walker.lag = back - Math.sign(back) * step;
+    }
+    // A step in from the curb takes most of a second; it is never a jump.
+    walker.aside = clamp(walker.aside + (dodging ? 1.5 : -0.7) * dt, 0, 1);
+    walker.pace = walker.speed * pace + (dodging && walker.aside < 1 ? 2 : 0);
+    walker.progress = wrap(walker.base + walker.speed * clock + walker.lag);
+    walker.phase += walker.pace * dt * 4;
+    const point = this.lapPoint(walker, walker.progress);
+    const inside = 53 - 2.6 * walker.aside;
+    walker.x = clamp(point.x, walker.cx - inside, walker.cx + inside);
+    walker.z = clamp(point.z, walker.cz - inside, walker.cz + inside);
+    // Turning a corner, or back onto the pavement, takes a moment too.
+    if (dt) this.face(walker, point.angle, dt * 7);
+    else walker.angle = point.angle;
+    if (i >= this.count && walker.mood === 'calm' && distance2D(walker, player) > 120)
+      this.renew(walker, i);
+  }
+  /** The plain instanced figures, for when the detailed people are not loaded. */
+  private draw(walker: Walker, i: number, vehicleSpeed: number) {
+    const swing = Math.sin(walker.phase) * (Math.abs(vehicleSpeed) > 5 ? 0.8 : 0.4);
+    this.pose(this.body, i, walker, 0, 1.15, 0);
+    this.pose(this.head, i, walker, 0, 1.65, 0);
+    this.pose(this.hair, i, walker, 0, 1.7, 0);
+    this.pose(this.legs, i * 2, walker, -0.12, 0.52, Math.sin(swing) * 0.24, swing);
+    this.pose(this.legs, i * 2 + 1, walker, 0.12, 0.52, -Math.sin(swing) * 0.24, -swing);
+    this.pose(this.arms, i * 2, walker, -0.28, 1.12, -Math.sin(swing) * 0.2, -swing);
+    this.pose(this.arms, i * 2 + 1, walker, 0.28, 1.12, Math.sin(swing) * 0.2, swing);
+  }
+}
+
+/** How someone being dragged out of a car is posed: struggling up off the seat. */
+export function dragPose(drag: { time: number; from: { y: number } }, ground: number) {
+  const out = clamp((drag.time - GRAB) / PULL, 0, 1);
+  const pose: TumblePose = {
+    clip: 'Sitting_Exit',
+    // Jerked by the collar first, then up and over the sill.
+    time: 0.12 + 0.05 * Math.sin(drag.time * 26) * (1 - out) + out * 0.5,
+    pitch: 0,
+  };
+  return { ...pose, y: drag.from.y + (ground - drag.from.y) * out };
 }

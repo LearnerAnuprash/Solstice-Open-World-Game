@@ -74,6 +74,9 @@ const material = (
   return result;
 };
 
+/** Height of the city blocks' pavement slab. */
+const PAVEMENT = 0.26;
+
 /** Which photographed surface dresses each world-mapped material once loaded. */
 const SURFACES: Partial<Record<string, [SurfaceName, number, number?]>> = {
   pavement: ['concrete_pavement', 0.6],
@@ -443,7 +446,7 @@ export class City {
           z = -490 + j * 140;
         const park = (i === 2 && j === 4) || (i === 5 && j === 3) || (i === 0 && j === 6);
         this.blocks.push({ x, z, park });
-        this.box(x, 0.13, z, 113, 0.26, 113, this.materials.pavement);
+        this.box(x, PAVEMENT / 2, z, 113, PAVEMENT, 113, this.materials.pavement);
         if (park) {
           this.createPark(x, z);
           continue;
@@ -752,6 +755,21 @@ export class City {
   /** Ground under an actor whose feet are at `y`: terrain, or a floor, stair or roof. */
   groundAt(x: number, z: number, y = 0, step = 0.65) {
     return Math.max(terrainHeight(x, z), this.surfaces.top(x, z, y, step));
+  }
+  /**
+   * Height of the ground as drawn, for things lying on it: the city's pavement is a slab a
+   * quarter of a meter thick laid over the flat ground that everyone walks on.
+   */
+  drawnGround(x: number, z: number, y = 0) {
+    const ground = this.groundAt(x, z, y);
+    if (ground > PAVEMENT) return ground;
+    for (const block of this.blocks) {
+      const reach = Math.max(Math.abs(x - block.x), Math.abs(z - block.z));
+      if (reach > 56.5) continue;
+      const lot = block.x === 350 && block.z === 350 && reach < 35;
+      return Math.max(ground, lot ? 0.34 : PAVEMENT);
+    }
+    return ground;
   }
   /** The interior containing a point, if any. */
   roomAt(x: number, y: number, z: number) {

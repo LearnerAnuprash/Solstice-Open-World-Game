@@ -162,9 +162,9 @@ export class Combat {
     let distance = range,
       index = -1;
     crowd.walkers.forEach((walker, i) => {
-      if (walker.health <= 0) return;
+      if (walker.health <= 0 || walker.away) return;
       if (crowd.reference && !crowd.reference.isVisible(i)) return;
-      const y = terrainHeight(walker.x, walker.z);
+      const y = terrainHeight(walker.x, walker.z) + (walker.tumble?.height ?? 0);
       const fallen = walker.down > 0;
       const radius = melee ? 0.8 : fallen ? 0.7 : 0.38;
       this.box.min.set(walker.x - radius, y + 0.1, walker.z - radius);
@@ -423,7 +423,10 @@ export class Combat {
       const damage = damageAt(
         new THREE.Vector3(walker.x, terrainHeight(walker.x, walker.z) + 0.9, walker.z),
       );
-      if (damage && crowd.hit(i, damage, 2, 2)) {
+      if (
+        damage &&
+        crowd.hit(i, damage, walker.x - center.x, walker.z - center.z, false, damage / 9)
+      ) {
         this.hitMarker = 0.3;
         this.lastHit = walker.health <= 0 ? 'DOWN' : 'HIT';
         this.onHit?.('pedestrian', walker.health <= 0);
@@ -431,7 +434,11 @@ export class Combat {
     });
     for (const agent of [...(this.agents?.list ?? [])]) {
       const damage = damageAt(agent.position.clone().add(new THREE.Vector3(0, 0.9, 0)));
-      if (damage && this.agents!.hit(agent, damage, 2, 2)) {
+      const away = agent.position;
+      if (
+        damage &&
+        this.agents!.hit(agent, damage, away.x - center.x, away.z - center.z, damage / 9)
+      ) {
         this.hitMarker = 0.3;
         this.lastHit = agent.mode === 'dead' ? 'DOWN' : 'HIT';
         this.onHit?.('agent', agent.mode === 'dead', agent);

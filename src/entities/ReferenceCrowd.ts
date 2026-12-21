@@ -3,20 +3,18 @@ import type { ReferenceAssets } from '../assets/ReferenceAssets.js';
 import { crowdAppearance } from '../core/Appearance.js';
 import type { Position2D } from '../core/types.js';
 import { terrainHeight } from '../world/Terrain.js';
+import type { City } from '../world/City.js';
+import { WEAPONS } from '../game/Weapons.js';
 import { Avatar } from './Avatar.js';
+import { dragPose, type Walker } from './Pedestrians.js';
+import { placeBody, type TumblePose } from './Tumble.js';
+import { weaponModel } from './WeaponModel.js';
 
-interface CrowdPose extends Position2D {
-  angle: number;
-  phase: number;
-  speed: number;
-  down: number;
-  health: number;
-  injured: boolean;
-  talking?: number;
-}
 interface Slot {
   index: number;
   avatar: Avatar;
+  /** The pistol this person drew, made the first time one is needed. */
+  gun: THREE.Group | null;
   /** Frames since this walker was last posed, and the time they add up to. */
   skipped: number;
   owed: number;
@@ -38,10 +36,12 @@ export class ReferenceCrowd {
   // Reused every update, so walking the crowd makes no garbage to collect.
   private readonly near: { index: number; distance: number }[] = [];
   private readonly wanted = new Set<number>();
+  private readonly fall: TumblePose = { clip: '', time: 0, pitch: 0 };
   constructor(
     private readonly scene: THREE.Scene,
     private readonly assets: ReferenceAssets,
     capacity = 28,
+    private readonly city: City | null = null,
   ) {
     this.limit = 0;
     this.setLimit(capacity);
@@ -52,14 +52,15 @@ export class ReferenceCrowd {
       const avatar = new Avatar(this.assets, crowdAppearance(i));
       avatar.root.visible = false;
       this.scene.add(avatar.root);
-      this.slots.push({ index: -1, avatar, skipped: 0, owed: 0 });
+      this.slots.push({ index: -1, avatar, gun: null, skipped: 0, owed: 0 });
     }
     this.limit = limit;
   }
-  update(walkers: readonly CrowdPose[], focus: Position2D, dt = 1 / 60) {
+  update(walkers: readonly Walker[], focus: Position2D, dt = 1 / 60) {
     let count = 0;
     for (let index = 0; index < walkers.length; index++) {
       const walker = walkers[index];
+      if (walker.away) continue;
       const distance = (walker.x - focus.x) ** 2 + (walker.z - focus.z) ** 2;
       if (distance >= 220 ** 2) continue;
       const item = (this.near[count] ??= { index: 0, distance: 0 });
@@ -89,39 +90,75 @@ export class ReferenceCrowd {
         slot.index = index;
         slot.skipped = slot.owed = 0;
         slot.avatar.setAppearance(looks);
+        slot.avatar.setOutfit(walkers[index].dress);
+        if (slot.gun) slot.avatar.mountWeapon(slot.gun);
       }
       slot.avatar.setShadows(distance < 30 ** 2);
-      const walker = walkers[index],
-        fallen = walker.down > 0 || walker.health <= 0;
+      const walker = walkers[index];
       slot.avatar.root.visible = true;
-      slot.avatar.root.position.set(
-        walker.x,
-        terrainHeight(walker.x, walker.z) + (fallen ? 0.2 : 0.02),
-        walker.z,
-      );
-      slot.avatar.root.rotation.set(
-        fallen && !slot.avatar.animator ? Math.PI / 2 : 0,
-        walker.angle,
-        0,
-        'YXZ',
-      );
+      this.place(slot.avatar, walker);
+      const armed = walker.gun && walker.mood === 'angry' && !walker.tumble && !walker.drag;
+      if (armed && !slot.gun) {
+        slot.gun = new THREE.Group();
+        slot.gun.add(weaponModel(WEAPONS[1], this.assets));
+        slot.avatar.mountWeapon(slot.gun);
+      }
+      if (slot.gun) slot.gun.visible = armed;
       // Far away, a pose every second or third frame is indistinguishable.
       slot.owed += dt;
-      const every = distance > 100 ** 2 ? 3 : distance > 55 ** 2 ? 2 : 1;
+      const busy = !!walker.tumble || !!walker.drag;
+      const every = busy ? 1 : distance > 100 ** 2 ? 3 : distance > 55 ** 2 ? 2 : 1;
       if (++slot.skipped < every) continue;
       slot.skipped = 0;
       const step = slot.owed;
       slot.owed = 0;
-      slot.avatar.pose(
-        walker.phase,
-        fallen ? 0 : walker.speed * (walker.injured ? 0.45 : 1),
-        false,
-        0,
-        false,
-        step,
-        { dead: fallen, clip: walker.talking ? 'Idle_Talking_Loop' : undefined },
-      );
+      this.pose(slot.avatar, walker, armed, step);
     }
+  }
+  private place(avatar: Avatar, walker: Walker) {
+    const ground = terrainHeight(walker.x, walker.z);
+    if (walker.drag) {
+      avatar.root.rotation.set(0, walker.angle, 0);
+      avatar.root.position.set(walker.x, dragPose(walker.drag, ground).y, walker.z);
+      return;
+    }
+    const tumble = walker.tumble;
+    if (!tumble) {
+      avatar.root.rotation.set(0, walker.angle, 0);
+      avatar.root.position.set(walker.x, ground + 0.02, walker.z);
+      return;
+    }
+    // Flat out, a body lies on the pavement as drawn, not on the ground under it.
+    const lift = (this.city?.drawnGround(walker.x, walker.z, ground) ?? ground) - ground;
+    const { pitch } = tumble.pose(this.fall);
+    placeBody(
+      avatar.root,
+      walker.x,
+      ground + 0.02 + lift * tumble.fallen + tumble.height,
+      walker.z,
+      walker.angle,
+      pitch,
+      tumble.fallen,
+    );
+  }
+  private pose(avatar: Avatar, walker: Walker, armed: boolean, dt: number) {
+    const body = walker.drag ? dragPose(walker.drag, 0) : walker.tumble?.pose(this.fall);
+    if (body) {
+      avatar.pose(walker.phase, 0, false, 0, false, dt, {
+        move: { clip: body.clip, time: body.time, body: true },
+      });
+      return;
+    }
+    const swing = walker.swing;
+    avatar.pose(walker.phase, walker.pace, armed, armed ? walker.recoil : 0, false, dt, {
+      aiming: armed,
+      stance: walker.mood === 'angry' && !armed ? 'fists' : undefined,
+      move: swing
+        ? { clip: swing.move.clip, time: swing.time, body: walker.pace < 0.3 }
+        : undefined,
+      flinch: walker.flinch ?? undefined,
+      clip: walker.talking ? 'Idle_Talking_Loop' : undefined,
+    });
   }
   /**
    * Show every hidden person for a moment, so the renderer can prepare their shaders while

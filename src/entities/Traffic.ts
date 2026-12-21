@@ -117,7 +117,14 @@ export class Traffic {
   get patrols() {
     return this.drivers
       .map((driver) => driver.vehicle)
-      .filter((car) => car.kind === 'police' && car.mesh.parent && !car.controlled && !car.netId);
+      .filter(
+        (car) =>
+          car.kind === 'police' &&
+          car.mesh.parent &&
+          !car.controlled &&
+          !car.coasting &&
+          !car.netId,
+      );
   }
   /** Online: the server is driving, and reported within the last few seconds. */
   get remote() {
@@ -144,7 +151,7 @@ export class Traffic {
     for (const driver of this.drivers) {
       const car = driver.vehicle;
       const seen = this.sightings.get(car);
-      if (!seen || car.controlled || car.netId || !car.mesh.parent) continue;
+      if (!seen || car.controlled || car.coasting || car.netId || !car.mesh.parent) continue;
       car.previousPosition.copy(car.position);
       // Carry on along its heading for the moments since the report, but not for long.
       const ahead = Math.min(0.6, (now - seen.at) / 1000) * seen.speed;
@@ -185,7 +192,8 @@ export class Traffic {
     }
     for (const driver of this.drivers) {
       const car = driver.vehicle;
-      if (car.controlled || car.netId || !car.mesh.parent) continue;
+      // Its driver jumped out: it only has its momentum left.
+      if (car.controlled || car.coasting || car.netId || !car.mesh.parent) continue;
       if (car.parked) {
         car.previousPosition.copy(car.position);
         car.animate(dt);

@@ -511,8 +511,20 @@ export class Vehicle {
     }
     this.rider.visible = false;
     this.body.add(model);
+    this.model = model;
     this.referenceModel = true;
   }
+  private model: THREE.Object3D | null = null;
+  /** Part of the imported body itself, rather than something added to the car or in it. */
+  isBodywork(part: THREE.Object3D) {
+    for (let node: THREE.Object3D | null = part; node; node = node.parent) {
+      if (node === this.steeringWheel) return false;
+      if (node === this.model) return true;
+    }
+    return false;
+  }
+  /** Rolling on with nobody at the wheel, after its driver jumped out. */
+  coasting = false;
   update(dt: number, input: Controls, city: VehicleWorld): boolean {
     this.landingImpact = 0;
     this.collisionCooldown = Math.max(0, this.collisionCooldown - dt);

@@ -3,12 +3,23 @@
 import { randomBytes } from 'node:crypto';
 import type { Socket } from './websocket.ts';
 import type { Store, ProfileRow } from './db.ts';
-import { CoopMission, MISSIONS, missionCards, type Member } from './coop.ts';
+import { BANK_GROUP, CoopMission, MISSIONS, PLACES, missionCards, type Member } from './coop.ts';
+import { GunmenSim, type Gunman, type Mark } from './gunmen.ts';
 import { CreatureSim, TrafficSim, type Siege, type Walker } from './npcs.ts';
 import { HOME_PRICE, SUBURB, homeById } from '../shared/homes.ts';
-import { NPC_RANGE, TRAFFIC_CARS } from '../shared/npcs.ts';
+import {
+  BRAWL_FIELDS,
+  GUNMAN_GUARD,
+  GUNMAN_KING,
+  NPC_RANGE,
+  SWEEP_SPOTS,
+  TRAFFIC_CARS,
+  isPatrolman,
+  pocketsOf,
+} from '../shared/npcs.ts';
 import { DEFAULT_OUTFIT, canWear, outfitPrice } from '../shared/outfits.ts';
 import {
+  DROPPED_ROUNDS,
   ECONOMY,
   LIMITS,
   PROTOCOL_VERSION,
@@ -19,11 +30,13 @@ import {
   parseClientMessage,
   passengerSeats,
   type Appearance,
+  type BankView,
   type CarInfo,
   type CarPose,
   type ChatLine,
   type ClientMessage,
   type CrewInfo,
+  type Drop,
   type PedEvent,
   type PlayerInfo,
   type PlayerState,
@@ -51,6 +64,11 @@ export class Player {
   readonly eventTimes: number[] = [];
   readonly pedTimes: number[] = [];
   readonly hitTimes: number[] = [];
+  readonly lootTimes: number[] = [];
+  readonly staffTimes: number[] = [];
+  readonly sweepTimes: number[] = [];
+  /** Weapons picked up off the street: a save need not have paid for them. */
+  readonly found = new Set<number>();
   /** Server-granted money and xp since the last save, so saves can be checked. */
   granted = { cash: 0, xp: 0 };
   paid = 0;
@@ -120,6 +138,7 @@ export class Player {
       driving: this.state.vehicle?.id ?? null,
       riding: this.state.ride ?? null,
       dead: this.state.dead,
+      drilling: !!this.state.drill,
     };
   }
 }
@@ -133,8 +152,34 @@ interface Car extends CarInfo {
   /** The player who last drove it; their cars go when they leave. */
   owner: string | null;
   touched: number;
+  /** Who jumped out of it last: their game rolls it to a stop. */
+  roller?: string;
 }
-const publicCar = ({ owner: _owner, touched: _touched, ...car }: Car): CarInfo => car;
+const publicCar = ({ owner: _owner, touched: _touched, roller: _roller, ...car }: Car): CarInfo =>
+  car;
+
+/**
+ * What a crew earned together, kept until the police have lost every one of them: then
+ * everyone is paid. If anyone goes down first, it is gone for all of them.
+ */
+interface Pot {
+  members: Player[];
+  cash: number;
+  xp: number;
+  reason: string;
+  /** The members the pot has been announced to. */
+  told: boolean;
+}
+
+/** The dead come back to work after this long, and drops lie about for a while (ms). */
+const STAFF_RETURN = 90_000,
+  DROP_LIFE = 120_000,
+  MAX_DROPS = 80;
+/** The Kings of one player's Clean Sweep, and how near the lot they notice who came (m). */
+const sweepOf = (player: Player) => `sweep:${player.id}`;
+const SWEEP_REACH = 60;
+/** The vault is closed up again this long after a robbery, once the bank is empty (ms). */
+const VAULT_RESET = 60_000;
 
 class Crew {
   readonly id = randomBytes(6).toString('base64url');
@@ -153,6 +198,15 @@ class Crew {
       members: this.members.map((m) => ({ id: m.id, name: m.name })),
     };
   }
+}
+
+/** Is there room for another within `max` in the last `window` ms? Notes it if so. */
+function within(times: number[], max: number, window: number, now: number) {
+  const recent = times.filter((t) => now - t < window);
+  const room = recent.length < max;
+  if (room) recent.push(now);
+  times.splice(0, times.length, ...recent);
+  return room;
 }
 
 /** Milliseconds without any message or pong before a connection is dropped. */
@@ -174,6 +228,27 @@ export class World {
   /** The traffic and creatures everyone here sees, moved by the server. */
   readonly traffic = new TrafficSim();
   readonly creatures = new CreatureSim();
+  /** The bank's guards and the Purple Kings, moved and aimed by the server. */
+  readonly gunmen = new GunmenSim();
+  readonly bank: BankView = {
+    heist: false,
+    drill: 0,
+    driller: null,
+    open: false,
+    alarm: false,
+    taken: 0,
+  };
+  private bankSent = '';
+  private robbedAt = 0;
+  private guardGone = 0;
+  /** Cash and pistols on the ground, by id. */
+  readonly drops = new Map<number, Drop & { at: number }>();
+  private dropCount = 0;
+  /** Street people who died and have dropped what they had. */
+  private readonly searched = new Set<number>();
+  /** Shop and bank staff who are dead, and when they died. */
+  readonly staff = new Map<string, number>();
+  readonly pots: Pot[] = [];
   private simBeat = 0;
   private readonly store: Store;
   private readonly ice: IceProvider;
@@ -184,6 +259,8 @@ export class World {
     this.store = store;
     this.ice = ice;
     this.homesChanged = homesChanged;
+    this.gunmen.spawn(GUNMAN_GUARD, BANK_GROUP, PLACES.guards.slice(0, 1));
+    this.bankSent = JSON.stringify(this.bank);
   }
   /** Tell everyone here who owns which house. */
   sendHomes(homes = this.store.homes()) {
@@ -240,6 +317,9 @@ export class World {
       cars: [...this.cars.values()].map(publicCar),
       peds: [...this.peds].map(([i, ped]) => ({ i, health: ped.health })),
       homes: this.store.homes(),
+      bank: this.bank,
+      drops: [...this.drops.values()].map(({ at: _at, ...drop }) => drop),
+      staff: [...this.staff.keys()],
     });
     this.broadcast({ type: 'join', player: player.info() }, player);
     this.system(`${player.name} arrived in Bay City.`);
@@ -255,6 +335,9 @@ export class World {
       else this.dropCar(car.id);
     }
     this.leaveCrew(player, false);
+    this.endSweep(player);
+    // Whoever leaves gives up their cut; the others' money still depends on the others.
+    for (const pot of this.pots) pot.members = pot.members.filter((m) => m !== player);
     for (const other of this.players.values()) {
       other.invites.delete(player.id);
       other.voicePeers.delete(player.id);
@@ -287,7 +370,12 @@ export class World {
         const { type: _type, ...state } = m;
         player.state = state;
         this.settleHeld(player);
+        if (this.pots.length) this.settlePots();
         this.followSeat(player, now);
+        if (player.crew?.mission?.grab(player.member())) {
+          this.sendBank();
+          this.sendCoop(player.crew, now);
+        }
         this.sendState(player);
         return;
       }
@@ -297,10 +385,30 @@ export class World {
         return this.enterCar(player, m.id, m.seat, now);
       case 'car-exit':
         return this.exitCar(player, m.id, m.pose, now);
+      case 'car-roll':
+        return this.rollCar(player, m.id, m.pose, m.speed, now);
       case 'ped':
         return this.pedEvent(player, m.event, now);
+      case 'brawl':
+        if (m.list.length % BRAWL_FIELDS) return;
+        return this.nearby(player.state, LIMITS.newsRange, { ...m, id: player.id }, player);
       case 'creature-hit':
         return this.hitCreature(player, m.i, m.damage, now);
+      case 'gunman-hit':
+        return this.hitGunman(player, m.i, m.damage, now);
+      case 'cop-hit': {
+        // The chase runs on the wanted player's game: it hears who was hit.
+        const owner = this.players.get(m.owner);
+        if (!owner || owner === player || distance(owner.state, player.state) > 300) return;
+        if (!within(player.hitTimes, LIMITS.creatureHits, 1000, now)) return;
+        return owner.send({ type: 'cop-hit', x: m.x, z: m.z, damage: m.damage });
+      }
+      case 'staff-down':
+        return this.staffDown(player, m.id, now);
+      case 'loot':
+        return this.loot(player, m, now);
+      case 'pickup':
+        return this.pickUp(player, m.id);
       case 'shot':
         for (const other of this.players.values())
           if (other !== player && distance(other.state, player.state) < 450)
@@ -369,10 +477,13 @@ export class World {
         const job = MISSIONS.find((mission) => mission.id === m.mission);
         if (!job) return;
         const crew = player.crew;
-        if (!crew || crew.members.length < 2)
+        if (!crew || crew.members.length < job.crew)
           return player.send({
             type: 'notice',
-            text: 'Crew missions need a crew of two or more. Invite someone from the player list (P).',
+            text:
+              job.crew > 2
+                ? `${job.title} takes a crew of ${job.crew} or more: you are ${crew?.members.length ?? 1}. Invite players from the list (P).`
+                : 'Crew missions need a crew of two or more. Invite someone from the player list (P).',
           });
         if (crew.mission)
           return player.send({ type: 'notice', text: 'Your crew is already on a mission.' });
@@ -380,6 +491,19 @@ export class World {
           return player.send({
             type: 'notice',
             text: `Go to the ${job.title} marker to start it.`,
+          });
+        // One vault and one lot: two crews cannot have them at once.
+        if (job.kind === 'getaway' || job.kind === 'turf')
+          for (const other of this.players.values())
+            if (other.crew && other.crew !== crew && other.crew.mission?.kind === job.kind)
+              return player.send({
+                type: 'notice',
+                text: `Another crew is on ${job.title} right now. Try again when they are done.`,
+              });
+        if (job.kind === 'getaway' && this.bank.open && !this.closeVault())
+          return player.send({
+            type: 'notice',
+            text: 'The vault is still open from the last job. Clear everyone out of the bank first.',
           });
         crew.mission = new CoopMission(job.id, this.missionWorld(crew), now);
         for (const member of crew.members)
@@ -390,15 +514,11 @@ export class World {
         this.sendCoop(crew, now);
         return;
       }
+      case 'sweep':
+        return m.on ? this.startSweep(player, now) : this.endSweep(player);
       case 'coop-quit':
         if (player.crew?.mission && player.crew.leader === player)
           player.crew.mission.quit(`${player.name} called off the mission.`);
-        return;
-      case 'coop-kill':
-        // Creatures are the server's own now: their kills are counted where they fall.
-        if (m.target === 'creature') return;
-        if (player.crew?.mission?.reportKill(player.member(), m.target, now))
-          this.sendCoop(player.crew, now);
         return;
       case 'pay': {
         const target = this.players.get(m.to);
@@ -502,11 +622,11 @@ export class World {
     let outfits = claimed.outfits.filter((id) => outfitPrice(id) > 0);
     let bought =
       weapons
-        .filter((slot) => !before.has(slot))
+        .filter((slot) => !before.has(slot) && !player.found.has(slot))
         .reduce((sum, slot) => sum + WEAPON_PRICES[slot], 0) +
       outfits.filter((id) => !wardrobe.has(id)).reduce((sum, id) => sum + outfitPrice(id), 0);
     if (bought > base + allowance) {
-      weapons = weapons.filter((slot) => before.has(slot));
+      weapons = weapons.filter((slot) => before.has(slot) || player.found.has(slot));
       outfits = outfits.filter((id) => wardrobe.has(id));
       bought = 0;
     }
@@ -615,6 +735,24 @@ export class World {
           car.owner = car.driver ?? car.passengers[0];
           this.broadcast({ type: 'car', car: publicCar(car) });
         }
+      },
+      bank: this.bank,
+      post: (
+        kind: Gunman['kind'],
+        group: string,
+        spots: readonly { x: number; z: number; angle: number }[],
+      ) => {
+        this.gunmen.spawn(kind, group, spots);
+      },
+      sic: (group: string, foes: string[], alerted = false) =>
+        this.gunmen.sic(group, foes, alerted),
+      standing: (group: string) => this.gunmen.alive(group),
+      dismiss: (group: string) => {
+        // The bank keeps the one guard who works there.
+        const [keep] =
+          group === BANK_GROUP ? this.gunmen.of(group).filter((m) => m.health > 0) : [];
+        if (keep) keep.home = { ...PLACES.guards[0] };
+        this.gunmen.standDown(group, (man) => man !== keep);
       },
     };
   }
@@ -745,8 +883,18 @@ export class World {
     } else if (car.passengers.includes(player.id))
       car.passengers = car.passengers.filter((p) => p !== player.id);
     else return;
+    if (car.driver === null && !car.passengers.includes(player.id)) car.roller = player.id;
     car.touched = now;
     this.broadcast({ type: 'car', car: publicCar(car) });
+  }
+  /** A car its driver jumped out of rolls on, where their game says, until it stops. */
+  private rollCar(player: Player, id: string, pose: CarPose, speed: number, now: number) {
+    const car = this.cars.get(id);
+    if (!car || car.driver || car.roller !== player.id) return;
+    if (Math.hypot(pose.x - car.x, pose.z - car.z) > 40) return;
+    Object.assign(car, pose);
+    car.touched = now;
+    this.nearby(car, LIMITS.newsRange, { type: 'car-roll', id, ...pose, speed }, player);
   }
   /** Leave whatever seat the player is in (leaving, entering another car, dying…). */
   private leaveSeat(player: Player) {
@@ -807,6 +955,26 @@ export class World {
       this.players
         .get(bite.player)
         ?.send({ type: 'bitten', i: bite.creature, damage: bite.damage });
+    const marks: Mark[] = [...this.players.values()].map((p) => ({
+      id: p.id,
+      x: p.state.x,
+      y: p.state.y,
+      z: p.state.z,
+      speed: Math.abs(p.state.speed),
+      dead: p.state.dead,
+      driving: !!p.state.vehicle || !!p.state.ride,
+    }));
+    this.stepSweeps();
+    for (const shot of this.gunmen.step(dt, marks)) {
+      const man = this.gunmen.men.get(shot.i)!;
+      this.nearby(man, LIMITS.newsRange, {
+        type: 'gunfire',
+        i: shot.i,
+        to: shot.to,
+        target: shot.target,
+        damage: shot.hit ? shot.damage : 0,
+      });
+    }
     if (++this.simBeat % 2) return;
     for (const player of this.players.values()) {
       if (player.socket.backlog >= 256 * 1024) continue;
@@ -814,6 +982,7 @@ export class World {
         type: 'npcs',
         traffic: this.traffic.snapshot(player.state, NPC_RANGE.traffic),
         creatures: this.creatures.snapshot(player.state, NPC_RANGE.creatures),
+        gunmen: this.gunmen.snapshot(player.state, NPC_RANGE.gunmen),
       });
     }
   }
@@ -821,42 +990,183 @@ export class World {
   private hitCreature(player: Player, index: number, damage: number, now: number) {
     const creature = this.creatures.creatures[index];
     if (!creature || player.state.dead) return;
-    const recent = player.hitTimes.filter((t) => now - t < 1000);
-    if (recent.length >= LIMITS.creatureHits) return;
-    player.hitTimes.splice(0, player.hitTimes.length, ...recent, now);
+    if (!within(player.hitTimes, LIMITS.creatureHits, 1000, now)) return;
     if (Math.hypot(creature.x - player.state.x, creature.z - player.state.z) > 260) return;
     const kill = this.creatures.hit(index, damage, player.id, this.siege());
     if (!kill) return;
-    const text = JSON.stringify({ type: 'creature-down', i: index, by: player.id });
+    this.nearby(creature, NPC_RANGE.creatures, { type: 'creature-down', i: index, by: player.id });
+    if (player.crew?.mission?.creatureDown(player.member(), now)) this.sendCoop(player.crew, now);
+  }
+  /** Send something to everyone within `range` of a point. */
+  private nearby(
+    at: { x: number; z: number },
+    range: number,
+    message: ServerMessage,
+    except?: Player,
+  ) {
+    const text = JSON.stringify(message);
     for (const other of this.players.values())
-      if (Math.hypot(other.state.x - creature.x, other.state.z - creature.z) < NPC_RANGE.creatures)
+      if (
+        other !== except &&
+        other.socket.backlog < 256 * 1024 &&
+        Math.hypot(other.state.x - at.x, other.state.z - at.z) < range
+      )
         other.socket.send(text);
-    if (player.crew?.mission?.reportKill(player.member(), 'creature', now))
-      this.sendCoop(player.crew, now);
+  }
+
+  // ----- the bank, its guards and the Kings ---------------------------------------------
+
+  /** A player hurt a guard or a King; the dead leave a pistol and what was in their pocket. */
+  private hitGunman(player: Player, i: number, damage: number, now: number) {
+    const man = this.gunmen.men.get(i);
+    if (!man || man.health <= 0 || player.state.dead) return;
+    if (!within(player.hitTimes, LIMITS.creatureHits, 1000, now)) return;
+    if (Math.hypot(man.x - player.state.x, man.z - player.state.z) > 260) return;
+    if (!this.gunmen.hit(i, damage, player.id)) return;
+    this.nearby(man, LIMITS.newsRange, { type: 'gunman-down', i, by: player.id });
+    // The bank's floor stands a step above the street.
+    const y = man.kind === GUNMAN_GUARD ? 0.9 : 0;
+    this.drop('gun', man.x, y, man.z, DROPPED_ROUNDS, now);
+    this.drop('cash', man.x + 0.5, y, man.z + 0.3, 10 + (i % 3), now);
+  }
+  private sendBank() {
+    const text = JSON.stringify(this.bank);
+    if (text === this.bankSent) return;
+    this.bankSent = text;
+    this.broadcast({ type: 'bank', bank: this.bank });
+  }
+  /** Shut the vault with its cash back in place, unless someone is in the bank. */
+  private closeVault() {
+    const bank = PLACES.bank;
+    for (const { state } of this.players.values())
+      if (state.x > bank.minX && state.x < bank.maxX && state.z > bank.minZ && state.z < bank.maxZ)
+        return false;
+    Object.assign(this.bank, { drill: 0, driller: null, open: false, alarm: false, taken: 0 });
+    return true;
+  }
+  /** Twice a second: the vault after a robbery, the guard's shift, and shared news of it. */
+  private watchBank(now: number) {
+    const bank = this.bank;
+    if (bank.heist) this.robbedAt = now;
+    else if ((bank.alarm || bank.drill > 0) && now - this.robbedAt > VAULT_RESET) this.closeVault();
+    if (this.gunmen.alive(BANK_GROUP) || bank.heist) this.guardGone = now;
+    else if (now - this.guardGone > STAFF_RETURN)
+      this.gunmen.spawn(GUNMAN_GUARD, BANK_GROUP, PLACES.guards.slice(0, 1));
+    this.sendBank();
+  }
+  /** Someone behind a counter died: for everyone, until they are back at work. */
+  private staffDown(player: Player, id: string, now: number) {
+    if (this.staff.has(id) || this.staff.size >= 40) return;
+    if (!within(player.staffTimes, 8, 10_000, now)) return;
+    this.staff.set(id, now);
+    this.broadcast({ type: 'staff', down: [...this.staff.keys()] });
+  }
+  private staffReturn(now: number) {
+    let back = false;
+    for (const [id, at] of this.staff)
+      if (now - at > STAFF_RETURN) back = this.staff.delete(id) || back;
+    if (back) this.broadcast({ type: 'staff', down: [...this.staff.keys()] });
+  }
+
+  // ----- Clean Sweep: one player's job, but the Kings are there for everyone -------------
+
+  /** Whose Kings are on the lot, and how many of them their owner was last told of. */
+  private readonly sweeps = new Map<Player, number>();
+  private startSweep(player: Player, now: number) {
+    if (this.sweeps.has(player) || !within(player.sweepTimes, 4, 60_000, now)) return;
+    this.gunmen.spawn(
+      GUNMAN_KING,
+      sweepOf(player),
+      SWEEP_SPOTS.map(([x, z, angle]) => ({ x, z, angle })),
+    );
+    this.sweeps.set(player, -1);
+  }
+  private endSweep(player: Player) {
+    if (this.sweeps.delete(player)) this.gunmen.standDown(sweepOf(player), () => true);
+  }
+  /** They go for whoever came to clear them out, and for the crew that came along. */
+  private stepSweeps() {
+    for (const [player, told] of this.sweeps) {
+      const group = sweepOf(player);
+      const near = (p: Player) =>
+        Math.hypot(p.state.x - PLACES.lot.x, p.state.z - PLACES.lot.z) < SWEEP_REACH;
+      const foes = [player, ...(player.crew?.members ?? [])].filter(near).map((p) => p.id);
+      if (foes.length) this.gunmen.sic(group, foes);
+      const left = this.gunmen.alive(group);
+      if (left === told) continue;
+      this.sweeps.set(player, left);
+      player.send({ type: 'sweep', left });
+    }
+  }
+
+  // ----- cash and pistols on the ground ---------------------------------------------------
+
+  private drop(kind: Drop['kind'], x: number, y: number, z: number, amount: number, now: number) {
+    const drop: Drop = { id: ++this.dropCount, kind, x, y, z, amount };
+    this.drops.set(drop.id, { ...drop, at: now });
+    this.broadcast({ type: 'drop', drop });
+    if (this.drops.size > MAX_DROPS) this.dropGone(this.drops.keys().next().value!, null);
+  }
+  private dropGone(id: number, by: string | null) {
+    if (this.drops.delete(id)) this.broadcast({ type: 'drop-gone', id, by });
+  }
+  /**
+   * What someone had on them falls where they died. The server knows who on the street is
+   * dead and what each of them carries, so nobody is searched twice.
+   */
+  private loot(player: Player, m: Extract<ClientMessage, { type: 'loot' }>, now: number) {
+    if (Math.hypot(m.x - player.state.x, m.z - player.state.z) > 260) return;
+    if (m.ped === null) {
+      // An officer after this player: only those who are wanted meet any.
+      if (player.state.wanted && within(player.lootTimes, 10, 60_000, now))
+        this.drop('gun', m.x, m.y, m.z, DROPPED_ROUNDS, now);
+      return;
+    }
+    if (this.peds.get(m.ped)?.health !== 0 || this.searched.has(m.ped)) return;
+    this.searched.add(m.ped);
+    const pockets = pocketsOf(m.ped, isPatrolman(m.ped));
+    this.drop('cash', m.x, m.y, m.z, pockets.cash, now);
+    if (pockets.gun) this.drop('gun', m.x + 0.5, m.y, m.z + 0.35, DROPPED_ROUNDS, now);
+  }
+  private pickUp(player: Player, id: number) {
+    const drop = this.drops.get(id);
+    if (!drop || player.state.dead || player.state.vehicle || player.state.ride) return;
+    // A little further than the game's own reach: positions arrive late.
+    if (Math.hypot(drop.x - player.state.x, drop.z - player.state.z) > LIMITS.pickupReach + 3)
+      return;
+    this.dropGone(id, player.id);
+    if (drop.kind === 'gun') player.found.add(1);
+    else {
+      player.granted.cash += drop.amount;
+      player.send({ type: 'reward', cash: drop.amount, xp: 0, reason: 'Picked up' });
+    }
   }
 
   // ----- the street crowd -------------------------------------------------------------
 
   /** Relay what happened to pedestrians to players near enough to see it. */
   private pedEvent(player: Player, event: PedEvent, now: number) {
-    const recent = player.pedTimes.filter((t) => now - t < 1000);
-    if (recent.length >= 12) return;
-    player.pedTimes.splice(0, player.pedTimes.length, ...recent, now);
+    if (!within(player.pedTimes, 16, 1000, now)) return;
     if (event.kind === 'hit') {
       const ped = this.peds.get(event.i) ?? { health: 100, at: now };
       ped.health = Math.max(0, ped.health - event.damage);
       ped.at = now;
       this.peds.set(event.i, ped);
     }
-    const text = JSON.stringify({ type: 'ped', id: player.id, event });
-    for (const other of this.players.values())
-      if (other !== player && distance(other.state, player.state) < LIMITS.newsRange)
-        other.socket.send(text);
+    // Someone new at the wheel of the traffic, dragged out in their turn.
+    if (event.kind === 'eject') {
+      this.peds.delete(event.i);
+      this.searched.delete(event.i);
+    }
+    this.nearby(player.state, LIMITS.newsRange, { type: 'ped', id: player.id, event }, player);
   }
   /** Hurt people recover after a minute; the dead are replaced after two. */
   private healPeds(now: number) {
     for (const [i, ped] of this.peds)
-      if (now - ped.at > (ped.health > 0 ? 60_000 : 120_000)) this.peds.delete(i);
+      if (now - ped.at > (ped.health > 0 ? 60_000 : 120_000)) {
+        this.peds.delete(i);
+        this.searched.delete(i);
+      }
   }
   /** Runs twice a second: co-op progress and voice neighbors. */
   tick(now = Date.now()) {
@@ -871,7 +1181,6 @@ export class World {
         crew.mission = null;
         mission.cleanup();
         for (const member of crew.members) {
-          const pay = result.pay.get(member.id);
           member.send({ type: 'coop', mission: null });
           member.send({
             type: 'coop-result',
@@ -879,10 +1188,21 @@ export class World {
             passed: result.passed,
             detail: result.detail,
           });
-          if (pay) {
-            member.progress.stats.coop++;
-            this.reward(member, pay.cash, pay.xp, mission.job.title);
-          }
+          const pay = result.pay.get(member.id);
+          if (!pay) continue;
+          member.progress.stats.coop++;
+          if (mission.kind !== 'getaway') this.reward(member, pay.cash, pay.xp, mission.job.title);
+        }
+        // The bank's money is one pot: nobody is paid until everyone has got away.
+        if (result.passed && mission.kind === 'getaway') {
+          this.pots.push({
+            members: [...crew.members],
+            cash: mission.job.reward,
+            xp: mission.job.xp,
+            reason: mission.job.title,
+            told: false,
+          });
+          this.settlePots();
         }
         if (result.passed)
           this.system(
@@ -890,10 +1210,42 @@ export class World {
           );
       } else if (changed || now - crew.lastBroadcast > 1000) this.sendCoop(crew, now);
     }
+    this.settlePots();
+    this.watchBank(now);
+    this.staffReturn(now);
+    for (const [id, drop] of this.drops) if (now - drop.at > DROP_LIFE) this.dropGone(id, null);
     this.healPeds(now);
     this.updateVoice();
   }
-  /** Voice connects between nearby players, with hysteresis so the edge does not flicker. */
+  /** Pay out, or write off, what crews are still running from the police with. */
+  private settlePots() {
+    for (const pot of [...this.pots]) {
+      const { members, cash, xp, reason } = pot;
+      const down = members.find((m) => m.state.dead);
+      if (!down && members.some((m) => m.state.wanted)) {
+        if (!pot.told) for (const m of members) m.send({ type: 'held', cash, reason });
+        pot.told = true;
+        continue;
+      }
+      this.pots.splice(this.pots.indexOf(pot), 1);
+      for (const member of members) {
+        if (pot.told) member.send({ type: 'held', cash: 0, reason });
+        if (!down) {
+          member.granted.cash += cash;
+          member.granted.xp += xp;
+          member.send({ type: 'reward', cash, xp, reason });
+        } else
+          member.send({
+            type: 'notice',
+            text: `${down === member ? 'You' : down.name} went down before the police lost the crew. Nobody gets paid for ${reason}.`,
+          });
+      }
+    }
+  }
+  /**
+   * Voice connects crewmates wherever they are, and anyone else nearby, with hysteresis so
+   * the edge does not flicker.
+   */
   private updateVoice() {
     for (const player of this.players.values()) {
       const peers = new Set<string>();
@@ -902,7 +1254,9 @@ export class World {
           if (other === player || !other.voice) continue;
           const d = distance(player.state, other.state);
           const connected = player.voicePeers.has(other.id);
-          if (d < LIMITS.voiceRange || (connected && d < LIMITS.voiceDrop)) peers.add(other.id);
+          const crewmates = !!player.crew && player.crew === other.crew;
+          if (crewmates || d < LIMITS.voiceRange || (connected && d < LIMITS.voiceDrop))
+            peers.add(other.id);
         }
       const changed =
         peers.size !== player.voicePeers.size ||

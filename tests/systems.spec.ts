@@ -303,6 +303,7 @@ test('death stops the car, then respawns at the nearest hospital with restored v
     missions: { abort() {} },
     net: { broadcast() {} },
     climb: new Climb(),
+    boarding: { car: null },
   });
   character.vitals.health = 0;
   character.vitals.stamina = 10;

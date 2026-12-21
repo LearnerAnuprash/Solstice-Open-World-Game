@@ -8,7 +8,18 @@ import { createServer as createTcpServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startServer } from '../index.ts';
-import { CREATURE_DENS, CREATURE_FIELDS, TRAFFIC_FIELDS } from '../../shared/npcs.ts';
+import {
+  BRAWL_FIELDS,
+  CREATURE_DENS,
+  CREATURE_FIELDS,
+  GUNMAN_FIELDS,
+  GUNMAN_KING,
+  STREET_PEOPLE,
+  SWEEP_SPOTS,
+  TRAFFIC_FIELDS,
+  pocketsOf,
+} from '../../shared/npcs.ts';
+import { PLACES } from '../coop.ts';
 import { DAY, SPAWN, hourAt, type ServerMessage } from '../../shared/protocol.ts';
 import { CodeThrottle, hashPassword } from '../auth.ts';
 import { allowedProvider, emailKey, maskEmail } from '../../shared/email.ts';
@@ -109,6 +120,16 @@ async function account(email: string, name: string) {
   const profile = await post('/api/profile', { appearance }, registered.cookie);
   assert.equal(profile.status, 200, JSON.stringify(profile.body));
   return registered.cookie;
+}
+
+const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
+/** Wait for something to become true on the server. */
+async function until(ready: () => boolean, longest = 3000) {
+  const end = Date.now() + longest;
+  while (!ready()) {
+    if (Date.now() > end) throw new Error('timed out waiting');
+    await sleep(25);
+  }
 }
 
 class Client {
@@ -607,7 +628,7 @@ describe('email delivery', () => {
 });
 
 describe('shared world', () => {
-  let maya: Client, leo: Client, mayaCookie: string;
+  let maya: Client, leo: Client, nia: Client, mayaCookie: string;
   before(async () => {
     mayaCookie = await account('maya@example.com', 'Maya');
     const leoCookie = await account('leo@example.com', 'Leo');
@@ -757,10 +778,34 @@ describe('shared world', () => {
     assert.ok(!leo.messages.some((m) => m.type === 'rtc'));
   });
 
+  test('a crew stays in voice across the whole map, until someone leaves it', async () => {
+    const world = instance.hub.worlds[0];
+    const idOf = (name: string) => [...world.players.values()].find((p) => p.name === name)!.id;
+    for (const c of [maya, leo]) c.messages.length = 0;
+    maya.move(-1900, -2800);
+    leo.move(1900, 2800);
+    maya.send({ type: 'invite', to: idOf('Leo') });
+    leo.send({ type: 'crew-accept', from: (await leo.next('invite')).from });
+    assert.deepEqual((await maya.next('voice-peers')).peers, [idOf('Leo')]);
+    assert.deepEqual((await leo.next('voice-peers')).peers, [idOf('Maya')]);
+    maya.send({ type: 'rtc', to: idOf('Leo'), data: { kind: 'offer', sdp: 'v=0' } });
+    assert.equal((await leo.next('rtc')).from, idOf('Maya'));
+    // Voice off is still off, crew or not.
+    leo.send({ type: 'voice', enabled: false });
+    assert.deepEqual((await maya.next('voice-peers')).peers, []);
+    leo.send({ type: 'voice', enabled: true });
+    assert.deepEqual((await maya.next('voice-peers')).peers, [idOf('Leo')]);
+    leo.send({ type: 'crew-leave' });
+    assert.deepEqual((await maya.next('voice-peers')).peers, []);
+    assert.deepEqual((await leo.next('voice-peers', (m) => !m.peers.length)).peers, []);
+    maya.move(100, 100);
+    leo.move(400, 100);
+    for (const c of [maya, leo]) c.messages.length = 0;
+  });
+
   test('crews form by invitation and run a crew mission from its marker', async () => {
     const world = instance.hub.worlds[0];
     const leoId = [...world.players.values()].find((p) => p.name === 'Leo')!.id;
-    const mayaId = [...world.players.values()].find((p) => p.name === 'Maya')!.id;
     maya.send({ type: 'invite', to: leoId });
     const invite = await leo.next('invite');
     leo.send({ type: 'crew-accept', from: invite.from });
@@ -770,46 +815,288 @@ describe('shared world', () => {
     // Missions start at their marker, not from across town.
     maya.move(500, 500);
     await new Promise((r) => setTimeout(r, 50));
-    maya.send({ type: 'crew-start', mission: 'getaway' });
+    maya.send({ type: 'crew-start', mission: 'siege' });
     await maya.next('notice', (m) => /marker/.test(m.text));
+    // Two is not enough for a bank.
     maya.move(-210, -150);
     leo.move(-205, -150);
-    await new Promise((r) => setTimeout(r, 50));
+    await sleep(50);
     maya.send({ type: 'crew-start', mission: 'getaway' });
-    await leo.next('coop', (m) => m.mission?.id === 'getaway' && m.mission.phase === 0);
-    // Assembled: the alarm trips and the bank has to be held.
-    const hold = await leo.next('coop', (m) => m.mission?.phase === 1);
-    assert.equal(hold.mission!.alarm, 3);
-    maya.move(-210, -200);
-    leo.move(-205, -200);
-    const mission = world.players.get(mayaId)!.crew!.mission!;
-    // Skip the 25 s hold.
-    (mission as unknown as { bar: number }).bar = 0.99;
-    const board = await maya.next('coop', (m) => m.mission?.phase === 2 && !!m.mission.car);
+    await maya.next('notice', (m) => /crew of 3 or more/.test(m.text));
+  });
+
+  test('three rob the bank: one vault, one drill and the same guards for everybody', async () => {
+    const world = instance.hub.worlds[0];
+    const idOf = (name: string) => [...world.players.values()].find((p) => p.name === name)!.id;
+    nia = await Client.open(await account('nia@example.com', 'Nia'));
+    const crew = [maya, leo, nia];
+    const mayaId = idOf('Maya');
+    assert.equal(nia.welcome.bank.open, false);
+    maya.send({ type: 'invite', to: idOf('Nia') });
+    nia.send({ type: 'crew-accept', from: (await nia.next('invite')).from });
+    await maya.next('crew', (m) => m.crew?.members.length === 3);
+    crew.forEach((c, i) => c.move(-210 + i * 3, -150));
+    await sleep(50);
+    maya.send({ type: 'crew-start', mission: 'getaway' });
+    const drill = await leo.next('coop', (m) => m.mission?.phase === 1);
+    assert.equal(drill.mission!.alarm, 3);
+    for (const c of crew) await c.next('bank', (m) => m.bank.heist && m.bank.alarm);
+    // One guard more than there are robbers.
+    assert.equal(world.gunmen.of('bank').length, 4);
+    // Maya drills while the others cover her; everybody sees who holds the drill.
+    maya.move(-207.4, -204.6, { drill: true });
+    leo.move(-210, -192);
+    nia.move(-204, -190);
+    for (const c of crew)
+      await c.next('bank', (m) => m.bank.driller === mayaId && m.bank.drill > 0);
+    const men = (list: number[]) =>
+      list.filter((_, k) => k % GUNMAN_FIELDS === 0).sort((a, b) => a - b);
+    const seen = [];
+    for (const c of crew) {
+      c.messages.length = 0;
+      seen.push(men((await c.next('npcs', (m) => m.gunmen.length > 0)).gunmen));
+    }
+    assert.equal(seen[0].length, 4);
+    assert.deepEqual(seen[1], seen[0]);
+    assert.deepEqual(seen[2], seen[0]);
+    // They shoot at the robbers, and everyone there hears it.
+    const shot = await nia.next('gunfire');
+    assert.ok(crew.some((_, i) => shot.target === idOf(['Maya', 'Leo', 'Nia'][i])));
+    // One of them goes down for Leo: down for all three.
+    const guard = world.gunmen.of('bank')[0].i;
+    leo.send({ type: 'gunman-hit', i: guard, damage: 250 });
+    for (const c of crew)
+      assert.equal((await c.next('gunman-down', (m) => m.i === guard)).by, idOf('Leo'));
+    // A third of the way in, more come running: one fewer than there are robbers.
+    const before = world.gunmen.of('bank').length;
+    world.bank.drill = 0.34;
+    await until(() => world.gunmen.of('bank').length === before + 2);
+    world.bank.drill = 0.99;
+    for (const c of crew) await c.next('bank', (m) => m.bank.open);
+    // The cash is gone for everyone once one of them has it.
+    for (const [k, stack] of PLACES.stacks.entries()) {
+      crew[k % 3].move(stack.x, stack.z);
+      await nia.next('bank', (m) => !!(m.bank.taken & (1 << k)));
+    }
+    const board = await maya.next('coop', (m) => m.mission?.phase === 3 && !!m.mission.car);
     const carId = board.mission!.car!;
-    const car = await leo.next('car', (m) => m.car.id === carId);
-    assert.equal(car.car.mission, true);
-    maya.move(car.car.x, car.car.z + 2);
-    leo.move(car.car.x + 2, car.car.z);
-    await new Promise((r) => setTimeout(r, 50));
+    const { car } = await leo.next('car', (m) => m.car.id === carId);
+    assert.equal(car.mission, true);
+    for (const c of crew) c.move(car.x, car.z + 2);
+    await sleep(50);
     maya.send({ type: 'car-enter', id: carId, seat: 'driver' });
     leo.send({ type: 'car-enter', id: carId, seat: 'passenger' });
-    await maya.next('car', (m) => m.car.id === carId && m.car.passengers.length === 1);
+    nia.send({ type: 'car-enter', id: carId, seat: 'passenger' });
+    await maya.next('car', (m) => m.car.id === carId && m.car.passengers.length === 2);
     const ride = { vehicle: { id: carId, kind: 'suv', color: 0x1d252c } };
-    maya.move(car.car.x, car.car.z, ride);
-    leo.move(car.car.x, car.car.z, { ride: carId });
-    await maya.next('coop', (m) => m.mission?.phase === 3);
+    maya.move(car.x, car.z, ride);
+    leo.move(car.x, car.z, { ride: carId });
+    nia.move(car.x, car.z, { ride: carId });
+    await maya.next('coop', (m) => m.mission?.phase === 4);
+    // At the pier, with the police still after Leo: nobody is paid yet.
+    for (const c of crew) c.messages.length = 0;
     maya.move(-575, -545, ride);
-    leo.move(-575, -545, { ride: carId });
+    leo.move(-575, -545, { ride: carId, wanted: 3 });
+    nia.move(-575, -545, { ride: carId });
     const result = await leo.next('coop-result');
     assert.ok(result.passed, result.detail);
-    const reward = await leo.next('reward');
-    assert.equal(reward.cash, 3000);
+    for (const c of crew) await c.next('held', (m) => m.cash === 1000);
+    await sleep(700);
+    assert.ok(!crew.some((c) => c.messages.some((m) => m.type === 'reward')));
+    leo.move(-575, -545, { ride: carId });
+    for (const c of crew) assert.equal((await c.next('reward')).cash, 1000);
     // The getaway car stays: someone is still in it.
     assert.ok(world.cars.has(carId));
     maya.send({ type: 'car-exit', id: carId, pose: { x: -575, y: 1, z: -545, angle: 0 } });
     leo.move(-575, -540);
+    nia.move(-570, -540);
     maya.move(-572, -545);
+  });
+
+  test('bank money is one pot: if anyone goes down before the police are lost, nobody is paid', async () => {
+    const world = instance.hub.worlds[0];
+    const crew = [maya, leo, nia];
+    const members = [...world.players.values()].filter((p) =>
+      ['Maya', 'Leo', 'Nia'].includes(p.name),
+    );
+    assert.equal(members.length, 3);
+    for (const c of crew) c.messages.length = 0;
+    maya.move(-572, -545, { wanted: 2 });
+    await sleep(50);
+    (world as unknown as { pots: unknown[] }).pots.push({
+      members,
+      cash: 1000,
+      xp: 400,
+      reason: 'The Getaway',
+      told: false,
+    });
+    for (const c of crew) await c.next('held', (m) => m.cash === 1000);
+    // Leo is shot; Maya loses the police. It does not save the money.
+    leo.move(-575, -540, { dead: true });
+    for (const c of crew) await c.next('notice', (m) => /Nobody gets paid/.test(m.text));
+    maya.move(-572, -545);
+    leo.move(-575, -540);
+    await sleep(700);
+    assert.ok(!crew.some((c) => c.messages.some((m) => m.type === 'reward')));
+    nia.send({ type: 'crew-leave' });
+    await maya.next('crew', (m) => m.crew?.members.length === 2);
+  });
+
+  test("Kings' Ransom: the same armed Kings for everyone, and they shoot back", async () => {
+    const crew = [maya, leo];
+    for (const c of crew) c.messages.length = 0;
+    maya.move(300, 300);
+    leo.move(303, 300);
+    await sleep(50);
+    maya.send({ type: 'crew-start', mission: 'turf' });
+    await leo.next('coop', (m) => m.mission?.phase === 1);
+    const rows = [];
+    for (const c of crew) rows.push((await c.next('npcs', (m) => m.gunmen.length > 0)).gunmen);
+    const kings = (list: number[]) => {
+      const out = new Map<number, number>();
+      for (let k = 0; k < list.length; k += GUNMAN_FIELDS)
+        if (list[k + 1] === GUNMAN_KING) out.set(list[k], list[k + 7]);
+      return out;
+    };
+    // Six and two more for each of the crew, every one of them with a gun.
+    assert.equal(kings(rows[0]).size, 10);
+    assert.deepEqual([...kings(rows[1]).keys()], [...kings(rows[0]).keys()]);
+    assert.ok([...kings(rows[0]).values()].every((gun) => gun > 0));
+    maya.move(345, 340);
+    leo.move(355, 340);
+    const targets = new Set<string>();
+    await until(() => {
+      for (const m of maya.messages) if (m.type === 'gunfire') targets.add(m.target);
+      return targets.size === 2;
+    }, 8000);
+    // Down for one is down for both, and the last one opens the way to the stash.
+    for (const id of kings(rows[0]).keys()) {
+      leo.send({ type: 'gunman-hit', i: id, damage: 250 });
+      await maya.next('gunman-down', (m) => m.i === id);
+    }
+    await maya.next('coop', (m) => m.mission?.phase === 2);
+    maya.send({ type: 'coop-quit' });
+    await maya.next('coop-result');
+    maya.move(0, 0);
+    leo.move(3, 0);
+  });
+
+  test("Clean Sweep: one player's job, but its Kings are there for everyone", async () => {
+    for (const c of [maya, leo]) c.messages.length = 0;
+    maya.move(345, 335);
+    leo.move(300, 340);
+    await sleep(50);
+    maya.send({ type: 'sweep', on: true });
+    assert.equal((await maya.next('sweep')).left, SWEEP_SPOTS.length);
+    const kings = (list: number[]) =>
+      list.filter(
+        (_, k) => k % GUNMAN_FIELDS === 0 && list[k + 1] === GUNMAN_KING && list[k + 6] > 0,
+      );
+    const hers = kings((await maya.next('npcs', (m) => kings(m.gunmen).length === 6)).gunmen);
+    const his = kings((await leo.next('npcs', (m) => kings(m.gunmen).length === 6)).gunmen);
+    assert.deepEqual(his, hers);
+    await leo.next('gunfire');
+    for (const i of hers) maya.send({ type: 'gunman-hit', i, damage: 250 });
+    await maya.next('sweep', (m) => m.left === 0);
+    for (const i of hers) await leo.next('gunman-down', (m) => m.i === i);
+    maya.send({ type: 'sweep', on: false });
+    // Called off halfway, the Kings go home.
+    maya.send({ type: 'sweep', on: true });
+    await maya.next('sweep', (m) => m.left === 6);
+    maya.send({ type: 'sweep', on: false });
+    const world = instance.hub.worlds[0];
+    await until(() =>
+      [...world.gunmen.men.values()].every((m) => m.kind !== GUNMAN_KING || m.leaving !== null),
+    );
+  });
+
+  test('what the dead drop is there for everybody, and goes to whoever gets to it first', async () => {
+    const world = instance.hub.worlds[0];
+    const crew = [maya, leo, nia];
+    // What the guards and the Kings left behind is not part of this.
+    world.drops.clear();
+    maya.move(0, 0);
+    leo.move(3, 0);
+    nia.move(8, 0);
+    await sleep(50);
+    for (const c of crew) c.messages.length = 0;
+    const armed = Array.from({ length: STREET_PEOPLE }, (_, i) => i).filter(
+      (i) => pocketsOf(i, false).gun,
+    );
+    const share = armed.length / STREET_PEOPLE;
+    assert.ok(share > 0.33 && share < 0.47, `${share} of people carry a pistol`);
+    const ped = armed[0];
+    const at = { x: 1, y: 0, z: 1 };
+    // Nobody can search someone who is still on their feet.
+    maya.send({ type: 'loot', ped, ...at });
+    await sleep(100);
+    assert.equal(world.drops.size, 0);
+    maya.send({ type: 'ped', event: { kind: 'hit', i: ped, damage: 200, dx: 0, dz: 1 } });
+    maya.send({ type: 'loot', ped, ...at });
+    maya.send({ type: 'loot', ped, ...at });
+    const { drop: cash } = await nia.next('drop', (m) => m.drop.kind === 'cash');
+    const { drop: gun } = await nia.next('drop', (m) => m.drop.kind === 'gun');
+    assert.ok(cash.amount >= 10 && cash.amount <= 12);
+    assert.equal(world.drops.size, 2, 'one person, one pocketful');
+    leo.send({ type: 'pickup', id: cash.id });
+    nia.send({ type: 'pickup', id: cash.id });
+    const gone = await maya.next('drop-gone', (m) => m.id === cash.id);
+    assert.equal(world.players.get(gone.by!)!.name, 'Leo');
+    assert.equal((await leo.next('reward')).cash, cash.amount);
+    // Out of reach, it stays where it is.
+    nia.send({ type: 'pickup', id: gun.id });
+    await sleep(100);
+    assert.ok(world.drops.has(gun.id));
+    nia.move(3, 2);
+    nia.send({ type: 'pickup', id: gun.id });
+    await maya.next('drop-gone', (m) => m.id === gun.id);
+    assert.ok(!nia.messages.some((m) => m.type === 'reward'));
+    // An officer's pistol, for someone the police are really after.
+    leo.send({ type: 'loot', ped: null, ...at });
+    maya.move(0, 0, { wanted: 2 });
+    maya.send({ type: 'loot', ped: null, ...at });
+    await nia.next('drop', (m) => m.drop.kind === 'gun');
+    await sleep(100);
+    assert.equal(world.drops.size, 1);
+    maya.move(0, 0);
+  });
+
+  test('shopkeepers, brawls, jumps from cars and shot officers are the same for everyone', async () => {
+    const world = instance.hub.worlds[0];
+    const idOf = (name: string) => [...world.players.values()].find((p) => p.name === name)!.id;
+    for (const c of [maya, leo, nia]) c.messages.length = 0;
+    // A gunsmith dies: the counter is empty in every game until someone takes over.
+    maya.send({ type: 'staff-down', id: 'gunshop:0' });
+    await leo.next('staff', (m) => m.down.includes('gunshop:0'));
+    const staff = (world as unknown as { staff: Map<string, number> }).staff;
+    staff.set('gunshop:0', Date.now() - 600_000);
+    await leo.next('staff', (m) => !m.down.includes('gunshop:0'));
+    // Who Maya is fighting, and what they are doing.
+    const list = [4, 2, 3, 0, 1, 0];
+    assert.equal(list.length, BRAWL_FIELDS);
+    maya.send({ type: 'brawl', list });
+    assert.deepEqual(await leo.next('brawl'), { type: 'brawl', id: idOf('Maya'), list });
+    // Nobody at the wheel: the car rolls on in front of everybody and stops in one place.
+    const id = `${idOf('Maya')}.40`;
+    const pose = { x: 2, y: 0, z: 0, angle: 0 };
+    maya.send({
+      type: 'car-claim',
+      car: { id, kind: 'sedan', color: 1, ...pose },
+      seat: 'driver',
+    });
+    await leo.next('car', (m) => m.car.id === id && !!m.car.driver);
+    maya.send({ type: 'car-exit', id, pose });
+    await leo.next('car', (m) => m.car.id === id && !m.car.driver);
+    maya.send({ type: 'car-roll', id, pose: { ...pose, z: -6 }, speed: 12 });
+    const roll = await leo.next('car-roll', (m) => m.id === id);
+    assert.deepEqual([roll.z, roll.speed], [-6, 12]);
+    maya.send({ type: 'car-roll', id, pose: { ...pose, z: -30 }, speed: 0 });
+    await until(() => world.cars.get(id)?.z === -30);
+    // Shooting an officer who is after Leo reaches Leo's game, which runs that chase.
+    maya.send({ type: 'cop-hit', owner: idOf('Leo'), x: 5, z: 5, damage: 40 });
+    assert.deepEqual(await leo.next('cop-hit'), { type: 'cop-hit', x: 5, z: 5, damage: 40 });
+    nia.close();
+    await maya.next('leave');
   });
 
   test('a crew mission fails the moment anyone in the crew goes down', async () => {
@@ -923,7 +1210,6 @@ describe('shared world', () => {
 
   test('traffic and creatures are the server’s: everyone nearby sees the same ones', async () => {
     const world = instance.hub.worlds[0];
-    const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
     const mayaId = [...world.players.values()].find((p) => p.name === 'Maya')!.id;
     maya.move(0, 0);
     leo.move(20, 0);
