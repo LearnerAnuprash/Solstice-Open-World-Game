@@ -625,8 +625,8 @@ describe('shared world', () => {
     for (const player of world.players.values())
       assert.ok(Math.hypot(player.state.x - SPAWN.x, player.state.z - SPAWN.z) < 5, player.name);
     await maya.next('join', (m) => m.player.name === 'Leo');
-    // Nothing about houses is sent any more.
-    assert.ok(!('homes' in maya.welcome));
+    // No house is anyone's until it is bought.
+    assert.deepEqual(maya.welcome.homes, []);
   });
 
   test('chat reaches everyone; whispers only reach their target', async () => {
@@ -706,6 +706,40 @@ describe('shared world', () => {
     await new Promise((r) => setTimeout(r, 100));
     assert.equal(instance.store.profile(mayaPlayer.userId)!.appearance.hair, appearance.hair);
     maya.move(0, 0);
+  });
+
+  test('a house in Solstice Heights costs $50,000, one each, and everyone hears who bought it', async () => {
+    const world = instance.hub.worlds[0];
+    const find = (name: string) => [...world.players.values()].find((p) => p.name === name)!;
+    const mayaPlayer = find('Maya'),
+      leoPlayer = find('Leo');
+    mayaPlayer.progress = { ...mayaPlayer.progress, cash: 1_000 };
+    // Not enough money: nothing is bought.
+    maya.send({ type: 'buy-home', lot: 'heights-3' });
+    await maya.next('notice', (m) => m.text.includes('$50,000'));
+    assert.deepEqual(instance.store.homes(), []);
+    // With it (paid by the server since the last save), the house is hers, paid and saved.
+    mayaPlayer.granted.cash += 60_000;
+    maya.send({ type: 'buy-home', lot: 'heights-3' });
+    const paid = await maya.next('reward', (m) => m.cash === -50_000);
+    assert.match(paid.reason, /Solstice Heights/);
+    const heard = await leo.next('homes');
+    assert.deepEqual(heard.homes, [{ lot: 'heights-3', owner: 'Maya' }]);
+    assert.equal(instance.store.profile(mayaPlayer.userId)!.progress.cash, 11_000);
+    assert.equal(mayaPlayer.progress.cash + mayaPlayer.granted.cash - mayaPlayer.paid, 11_000);
+    // One house each, and a sold house cannot be bought again.
+    mayaPlayer.granted.cash += 100_000;
+    maya.send({ type: 'buy-home', lot: 'heights-4' });
+    await maya.next('notice', (m) => m.text.includes('sold'));
+    leoPlayer.granted.cash += 100_000;
+    leo.send({ type: 'buy-home', lot: 'heights-3' });
+    await leo.next('notice', (m) => m.text.includes('sold'));
+    // A lot that does not exist is ignored.
+    leo.send({ type: 'buy-home', lot: 'heights-99' });
+    await new Promise((r) => setTimeout(r, 100));
+    assert.deepEqual(instance.store.homes(), [{ lot: 'heights-3', owner: 'Maya' }]);
+    leoPlayer.granted.cash -= 100_000;
+    mayaPlayer.granted.cash -= 100_000;
   });
 
   test('voice connects nearby players and drops far ones', async () => {

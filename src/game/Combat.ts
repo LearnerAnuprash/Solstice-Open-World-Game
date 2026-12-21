@@ -5,6 +5,7 @@ import type { Monsters } from '../entities/Monsters.js';
 import type { City } from '../world/City.js';
 import { terrainHeight } from '../world/Terrain.js';
 import type { Agent, Agents } from '../entities/Agents.js';
+import type { MeleeMove } from './Melee.js';
 
 /** Target indices at or above this refer to agents, by id. */
 const AGENT_BASE = 1_000_000;
@@ -125,9 +126,20 @@ export class Combat {
       line.mesh.visible = line.ttl > 0;
     }
   }
-  private wallDistance(origin: THREE.Vector3, direction: THREE.Vector3, range: number, city: City) {
+  /**
+   * How far a shot or a blow goes before a wall or the ground stops it. Gunfire pads
+   * whole buildings by a meter; a blow at arm's length asks for exact walls (`pad` 0), so a
+   * thin wall a step away still stands between the blade and whoever is behind it.
+   */
+  private wallDistance(
+    origin: THREE.Vector3,
+    direction: THREE.Vector3,
+    range: number,
+    city: City,
+    pad = 1,
+  ) {
     this.ray.set(origin, direction);
-    let closest = city.rayDistance(origin, direction, range, 1);
+    let closest = city.rayDistance(origin, direction, range, pad);
     // Terrain also blocks fire when the aim intersects a nearby slope.
     for (let d = 0.5; d < closest; d += 0.5) {
       this.ray.at(d, this.point);
@@ -248,7 +260,6 @@ export class Combat {
       }
       return 0;
     }
-    let hits = 0;
     this.lastShot = null;
     this.remoteIds.length = 0;
     const impacts = new Map<number, { damage: number; x: number; z: number }>();
@@ -304,6 +315,54 @@ export class Combat {
       }
     }
     // Apply a shotgun volley together so a falling pose cannot hide later pellets.
+    return this.land(impacts, crowd, monsters);
+  }
+  private readonly sweep = new THREE.Vector3();
+  /**
+   * A melee blow landing, at its impact frame: rays at chest height fanned across the
+   * move's arc, each stopped by walls. A slash catches everyone in its arc; a thrust or
+   * a punch only the nearest, straight ahead first. Returns the number of hits.
+   */
+  strike(
+    character: Character,
+    move: MeleeMove,
+    power: number,
+    crowd: Pedestrians,
+    city: City,
+    monsters?: Monsters,
+  ) {
+    const weapon = character.arsenal.weapon;
+    const range = weapon.range + move.reach;
+    const origin = this.point.copy(character.position);
+    origin.y += 0.95;
+    const from = origin.clone();
+    this.remoteIds.length = 0;
+    this.lastShot = null;
+    const fan = move.sweep ? [0, -0.5, 0.5, -1, 1] : [0, -1, 1];
+    const impacts = new Map<number, { damage: number; x: number; z: number }>();
+    const shove = move.heavy ? 7 : 4;
+    for (const share of fan) {
+      const angle = character.angle + share * move.arc;
+      const direction = this.sweep.set(-Math.sin(angle), 0, -Math.cos(angle));
+      const wall = this.wallDistance(from, direction, range, city, 0);
+      const target = this.target(from, direction, wall, crowd, true, monsters);
+      if (target.index < 0 || impacts.has(target.index)) continue;
+      impacts.set(target.index, {
+        damage: weapon.damage * move.damage * power,
+        x: direction.x * shove,
+        z: direction.z * shove,
+      });
+      if (!move.sweep) break;
+    }
+    return this.land(impacts, crowd, monsters);
+  }
+  /** Deal a volley's damage to everyone it reached. */
+  private land(
+    impacts: Map<number, { damage: number; x: number; z: number }>,
+    crowd: Pedestrians,
+    monsters?: Monsters,
+  ) {
+    let hits = 0;
     for (const [index, impact] of impacts) {
       if (index >= REMOTE_BASE) {
         const id = this.remoteIds[index - REMOTE_BASE];

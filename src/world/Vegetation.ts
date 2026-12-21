@@ -476,6 +476,20 @@ export class Vegetation {
       variant: Math.floor(this.random() * VARIANTS),
     });
   }
+  /** Take out every tree within `radius` of a point (before `build`); where they stood. */
+  clearAround(x: number, z: number, radius: number) {
+    const removed: Position2D[] = [];
+    for (const [species, list] of this.placements) {
+      const kept = list.filter((p) => {
+        const near = Math.hypot(p.x - x, p.z - z) < radius;
+        if (near) removed.push({ x: p.x, z: p.z });
+        return !near;
+      });
+      this.placements.set(species, kept);
+    }
+    if (removed.length) this.climbIndex = null;
+    return removed;
+  }
   get count() {
     let total = 0;
     for (const list of this.placements.values()) total += list.length;

@@ -25,6 +25,37 @@ export class ChaseCamera {
   /** The vehicle whose interior is currently shown. */
   private seated: Vehicle | null = null;
   private initialized = false;
+  /**
+   * A scoped rifle drifts with the shooter's breathing, a slow figure of eight. Holding
+   * Shift holds the breath and steadies it for a few seconds; after that the lungs give
+   * out and the drift is worse until they recover. `breath` is what is left, 0 to 1.
+   */
+  breath = 1;
+  holdingBreath = false;
+  private swayTime = 0;
+  private readonly sway = { x: 0, y: 0 };
+  private updateSway(dt: number, scoped: boolean, hold: boolean) {
+    this.swayTime += dt;
+    this.holdingBreath = scoped && hold && this.breath > 0;
+    this.breath = this.holdingBreath
+      ? Math.max(0, this.breath - dt / 4)
+      : Math.min(1, this.breath + dt / (this.breath < 0.05 ? 5 : 2.5));
+    const strength = !scoped ? 0 : this.holdingBreath ? 0.12 : this.breath < 0.3 ? 1.8 : 1;
+    const t = this.swayTime * 0.85;
+    const amplitude = 0.0055 * strength;
+    this.sway.x = damp(
+      this.sway.x,
+      Math.sin(t) * amplitude + Math.sin(t * 2.7 + 1) * amplitude * 0.2,
+      6,
+      dt,
+    );
+    this.sway.y = damp(this.sway.y, Math.sin(t * 2) * amplitude * 0.5, 6, dt);
+  }
+  /** Shake from blows landed and taken, 0 to 1, dying away by itself. */
+  private trauma = 0;
+  shake(amount: number) {
+    this.trauma = Math.min(1, this.trauma + amount);
+  }
   constructor(readonly camera: THREE.PerspectiveCamera) {}
   get firstPerson() {
     return this.mode === 2;
@@ -75,11 +106,13 @@ export class ChaseCamera {
       const scoped = aiming && character.arsenal.slot === 5;
       const firstPerson = this.firstPerson && !character.vitals.dead;
       character.setFirstPerson(firstPerson);
-      const pitch = input.pitch - character.recoil;
+      this.updateSway(dt, scoped && !character.vitals.dead, input.boost);
+      const pitch = input.pitch - character.recoil + this.sway.y;
+      const aimAngle = viewAngle + this.sway.x;
       this.forward.set(
-        -Math.sin(viewAngle) * Math.cos(pitch),
+        -Math.sin(aimAngle) * Math.cos(pitch),
         -Math.sin(pitch),
-        -Math.cos(viewAngle) * Math.cos(pitch),
+        -Math.cos(aimAngle) * Math.cos(pitch),
       );
       if (firstPerson) {
         // Follow the posed head, smoothed a little so footsteps don't shake the view.
@@ -131,6 +164,15 @@ export class ChaseCamera {
       }
       this.target.copy(this.camera.position).addScaledVector(this.forward, 100);
       this.camera.lookAt(this.target);
+      if (this.trauma > 0) {
+        // A jolt that dies away: squared, so small knocks stay small.
+        this.trauma = Math.max(0, this.trauma - dt * 1.8);
+        const k = this.trauma * this.trauma,
+          t = this.swayTime * 37;
+        this.camera.rotateX(Math.sin(t) * 0.014 * k);
+        this.camera.rotateY(Math.sin(t * 1.3 + 1) * 0.014 * k);
+        this.camera.rotateZ(Math.sin(t * 0.7 + 2) * 0.022 * k);
+      }
       this.camera.fov = damp(
         this.camera.fov,
         aiming ? character.arsenal.weapon.aimFov : firstPerson ? 72 : 60,

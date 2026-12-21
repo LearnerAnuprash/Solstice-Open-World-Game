@@ -6,6 +6,8 @@ import { isVehicleKind } from '../entities/VehicleTypes.js';
 import { EMOTES, isEmote } from '../entities/Emotes.js';
 import { weaponModel, releaseWeapon } from '../entities/WeaponModel.js';
 import { FISTS, WEAPONS } from '../game/Weapons.js';
+import { MeleeReplay, meleeWeapon } from '../game/Melee.js';
+import type { DamageSource } from '../game/Vitals.js';
 import { normalizeAppearance, type Appearance } from '../core/Appearance.js';
 import { angleDelta, clamp, damp } from '../core/math.js';
 import type { ReferenceAssets } from '../assets/ReferenceAssets.js';
@@ -49,6 +51,8 @@ class RemotePlayer {
   avatar: Avatar | null = null;
   weapon = new THREE.Group();
   weaponSlot = -1;
+  /** Their blows and rolls, replayed here from what they send. */
+  readonly melee = new MeleeReplay();
   readonly samples: Sample[] = [];
   readonly position = new THREE.Vector3();
   /** Sender clock to this clock: the quickest delivery seen, drifting slowly. */
@@ -205,7 +209,8 @@ export class Multiplayer {
   onStatus: ((status: NetStatus, detail?: string) => void) | null = null;
   onWelcome: ((first: boolean, progress: Progress, savedAt: number | null) => void) | null = null;
   onShot: ((from: THREE.Vector3, to: THREE.Vector3) => void) | null = null;
-  onHit: ((damage: number, from: string) => void) | null = null;
+  /** A player hit this one: how hard, their name, and where they stood if it was a blow. */
+  onHit: ((damage: number, from: string, blow: DamageSource | null) => void) | null = null;
   onNotice: ((text: string) => void) | null = null;
   onChat: ((line: ChatLine) => void) | null = null;
   onRoster: (() => void) | null = null;
@@ -217,6 +222,8 @@ export class Multiplayer {
   /** A crew reward kept back until the police are lost (0 once it is paid or lost). */
   onHeld: ((cash: number, reason: string) => void) | null = null;
   onSaved: ((at: number) => void) | null = null;
+  /** Who owns which house; `fresh` when someone has just bought one. */
+  onHomes: ((homes: { lot: string; owner: string }[], fresh: boolean) => void) | null = null;
   /** A shared car appeared that this game did not have; add it to the drivable cars. */
   onCarAdded: ((vehicle: Vehicle, info: CarInfo) => void) | null = null;
   onCarRemoved: ((vehicle: Vehicle) => void) | null = null;
@@ -373,6 +380,7 @@ export class Multiplayer {
         this.setStatus('online');
         this.onWelcome?.(first, message.progress, message.savedAt);
         this.onPeds?.(message.peds);
+        this.onHomes?.(message.homes ?? [], false);
         this.onRoster?.();
         if (this.voice.active) this.send({ type: 'voice', enabled: true });
         return;
@@ -441,12 +449,23 @@ export class Multiplayer {
       case 'clock':
         this.syncClock(message.clock);
         return;
+      case 'homes':
+        this.onHomes?.(message.homes, true);
+        return;
       case 'shot':
         this.onShot?.(new THREE.Vector3(...message.from), new THREE.Vector3(...message.to));
         return;
-      case 'hit':
-        this.onHit?.(message.damage, this.roster.get(message.id)?.name ?? 'Someone');
+      case 'hit': {
+        // A blade or fist in their hand: a blow the guard may turn, from where they stand.
+        const remote = this.remotes.get(message.id);
+        const weapon = WEAPONS[remote?.weaponSlot ?? -1];
+        const blow =
+          remote && weapon && meleeWeapon(weapon)
+            ? { x: remote.position.x, z: remote.position.z }
+            : null;
+        this.onHit?.(message.damage, this.roster.get(message.id)?.name ?? 'Someone', blow);
         return;
+      }
       case 'emote':
         return;
       case 'chat':
@@ -730,13 +749,30 @@ export class Multiplayer {
           });
         else if (climb.ladder) avatar.ladder(remote.climbPhase, dt);
         else avatar.climb(remote.climbPhase, dt);
-      } else if (!inside)
-        avatar.pose(0, b.dead ? 0 : Math.abs(remote.speed), armed && b.aiming, 0, false, dt, {
-          dead: b.dead,
-          aiming: b.aiming,
-          sword: WEAPONS[b.weapon]?.kind === 'sword',
-          clip: isEmote(remote.emote) ? EMOTES[remote.emote] : undefined,
-        });
+      } else if (!inside) {
+        const sword = WEAPONS[b.weapon]?.kind === 'sword';
+        remote.melee.update(dt, b.dead ? undefined : b.move);
+        const move = remote.melee.move;
+        avatar.pose(
+          0,
+          b.dead || move ? 0 : Math.abs(remote.speed),
+          armed && b.aiming,
+          0,
+          false,
+          dt,
+          {
+            dead: b.dead,
+            aiming: b.aiming,
+            sword,
+            clip: isEmote(remote.emote) ? EMOTES[remote.emote] : undefined,
+            move: move
+              ? { clip: move.clip, time: remote.melee.time, body: move.body, point: move.point }
+              : undefined,
+            stance: b.ready && !armed ? (sword ? 'sword' : 'fists') : undefined,
+            block: !!b.guard,
+          },
+        );
+      }
     }
     const crewmate = !!this.crew?.members.some((m) => m.id === remote.info.id);
     remote.label(this.voice.speaking(remote.info.id), crewmate);

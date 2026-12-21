@@ -5,7 +5,6 @@ import * as THREE from 'three';
 import { CITY, ROADS } from '../core/config.js';
 import { seededRandom } from '../core/math.js';
 import { StaticBatch, type WorldUV, type ShadowCaster } from './StaticBatch.js';
-import type { Shop } from './Shops.js';
 import type { Ladder, Lift } from './Ladders.js';
 import type { PictogramName } from '../ui/Pictograms.js';
 import { StreetProps } from './StreetProps.js';
@@ -18,6 +17,16 @@ import { SurfaceWorld } from './Surfaces.js';
 import { Vegetation, TRUNK_RADIUS, type Species } from './Vegetation.js';
 import { PropPlacer, type WorldAssets, type SurfaceName } from '../assets/WorldAssets.js';
 import { buildArchetype, type Archetype } from './Architecture.js';
+import {
+  ROW_HOUSES,
+  ROW_HOUSE_TYPES,
+  PIZZERIA_SIZE,
+  placeRowHouse,
+  buildPizzeria,
+  type SceneryLot,
+} from './Scenery.js';
+import type { HomeSite } from './Homes.js';
+import type { WildPiece, WildPlants, WildSite } from './Backcountry.js';
 import {
   buildBank,
   buildStore,
@@ -32,15 +41,17 @@ import {
   type FacadeName,
   paintFacade,
   paintCurtainWall,
-  paintStorefront,
   paintAwning,
   paintFoliage,
   paintProducts,
   paintSign,
-  paintChecker,
-  paintBooks,
-  paintBarberPole,
 } from './FacadeTextures.js';
+
+/**
+ * How many draws the city blocks took from the city's sequence before they were thinned
+ * out (see City.createBlocks).
+ */
+const LEGACY_BLOCK_DRAWS = 4456;
 
 /** An interior volume: cameras stay under its ceiling while the player is inside. */
 export interface Room {
@@ -97,9 +108,6 @@ export class City {
   materials: Record<string, THREE.MeshStandardMaterial>;
   readonly facades: Record<FacadeName, THREE.MeshStandardMaterial>;
   readonly curtainWalls: THREE.MeshStandardMaterial[];
-  readonly awnings: THREE.MeshStandardMaterial[];
-  /** Painted timber and steel for shop frontages. */
-  readonly shopfronts: THREE.MeshStandardMaterial[];
   /** Signs are painted after load; geometry is generated without a canvas. */
   private readonly signs: {
     material: THREE.MeshStandardMaterial;
@@ -119,8 +127,7 @@ export class City {
   readonly ironwork = new StaticBatch({ chunk: 140, origin: -560, range: 200, shadows: true });
   /** Rocks of the far ranges, in big cells: lost in the haze well before the cell ends. */
   readonly distant = new StaticBatch({ chunk: 800, origin: -800, range: 1500, shadows: true });
-  /** Every street-level shop, ladder and roof stairwell. */
-  readonly shops: Shop[] = [];
+  /** Every ladder and roof stairwell. */
   readonly ladders: Ladder[] = [];
   readonly lifts: Lift[] = [];
   readonly collision: CollisionWorld;
@@ -128,6 +135,17 @@ export class City {
   readonly furniture = new PropPlacer();
   readonly vegetation = new Vegetation();
   readonly villageLots: VillageLot[] = [];
+  /** Converted city models (brownstones, the pizzeria, houses), put in once loaded. */
+  readonly sceneryLots: SceneryLot[] = [];
+  /** The houses for sale in Solstice Heights. */
+  readonly homes: HomeSite[] = [];
+  /** The backcountry's scattered trees, rocks and logs, and its cabin and lookout. */
+  readonly wildPieces: WildPiece[] = [];
+  readonly wildSites: WildSite[] = [];
+  /** Draws the scattered pieces once their models load (see world/Backcountry). */
+  wilds: WildPlants | null = null;
+  /** Detailed things drawn only within `range` of the player (the pizzeria's fittings). */
+  readonly nearby: { object: THREE.Object3D; x: number; z: number; range: number }[] = [];
   /** Floors, stairs and roofs that can be stood on above the terrain. */
   readonly surfaces = new SurfaceWorld();
   /** Walls and slabs of hollow buildings, for bullets, cameras and sight lines. */
@@ -208,37 +226,8 @@ export class City {
       cooler: material(0xd6ecf5, { emissive: 0xbfe6ff, emissiveIntensity: 0.9, roughness: 0.1 }),
       products: material(0xffffff, { roughness: 0.6 }),
       awning: material(0xb4443c, { roughness: 0.9 }),
-      storefront: material(
-        0xffffff,
-        { roughness: 0.35, emissive: 0xffffff, emissiveIntensity: 0.12 },
-        {
-          u: 12.8,
-          v: 4.6,
-          align: true,
-        },
-      ),
-      // Shop fittings.
-      checker: material(0xffffff, { roughness: 0.4 }, { u: 1.2, v: 1.2 }),
       carpet: material(0x6a3346, { roughness: 1 }, { u: 2, v: 2 }),
-      leather: material(0x5a2f22, { roughness: 0.55 }),
-      books: material(0xffffff, { roughness: 0.8 }, { u: 1.2, v: 0.42 }),
-      accentRed: material(0xb8322b, { roughness: 0.6 }),
-      accentBlue: material(0x2f5f9e, { roughness: 0.6 }),
-      accentGreen: material(0x3c8a52, { roughness: 0.6 }),
-      accentYellow: material(0xe2b23a, { roughness: 0.6 }),
-      accentOrange: material(0xd8702c, { roughness: 0.6 }),
       screen: material(0x6fd3ff, { emissive: 0x3aaee8, emissiveIntensity: 1.6 }),
-      screenPink: material(0xff8ad8, { emissive: 0xf060c0, emissiveIntensity: 1.6 }),
-      screenGreen: material(0x9af08a, { emissive: 0x5ad060, emissiveIntensity: 1.6 }),
-      bottle: material(0xffc36a, { emissive: 0xd88a2a, emissiveIntensity: 0.9, roughness: 0.2 }),
-      lantern: material(0xff6a4a, { emissive: 0xff4a2a, emissiveIntensity: 1.7 }),
-      washerDoor: material(0x30414e, { metalness: 0.6, roughness: 0.15 }),
-      greenCross: material(0x39d36a, { emissive: 0x22c55e, emissiveIntensity: 2.2 }),
-      barberPole: material(0xffffff, {
-        roughness: 0.3,
-        emissive: 0xffffff,
-        emissiveIntensity: 0.25,
-      }),
     };
     for (const key of [
       'white',
@@ -250,16 +239,8 @@ export class City {
       'glass',
       'cooler',
       'screen',
-      'screenPink',
-      'screenGreen',
-      'bottle',
-      'lantern',
-      'greenCross',
     ])
       this.materials[key].userData.noShadow = true;
-    this.shopfronts = [0x22392f, 0x4a1f22, 0x1f2a44, 0x1c1d20, 0x5b4632].map((color) =>
-      material(color, { roughness: 0.5, metalness: 0.15 }),
-    );
     this.facades = Object.fromEntries(
       (Object.keys(FACADE_STYLES) as FacadeName[]).map((name) => [
         name,
@@ -291,9 +272,6 @@ export class City {
           align: true,
         },
       ),
-    );
-    this.awnings = [0, 1, 2, 3].map(() =>
-      material(0xffffff, { roughness: 0.9, side: THREE.DoubleSide }),
     );
     this.createGround();
     this.createBlocks();
@@ -360,6 +338,17 @@ export class City {
     const r = TRUNK_RADIUS[species] * scale;
     if (r > 0) this.colliders.push({ minX: x - r, maxX: x + r, minZ: z - r, maxZ: z + r });
   }
+  /** Take out the trees (and their trunks' colliders) within `radius` of a point. */
+  clearPlants(x: number, z: number, radius: number) {
+    const gone = this.vegetation.clearAround(x, z, radius);
+    if (!gone.length) return;
+    const at = new Set(gone.map((p) => `${p.x},${p.z}`));
+    for (let i = this.colliders.length - 1; i >= 0; i--) {
+      const c = this.colliders[i]!;
+      if (c.minY === undefined && at.has(`${(c.minX + c.maxX) / 2},${(c.minZ + c.maxZ) / 2}`))
+        this.colliders.splice(i, 1);
+    }
+  }
   /** Compatibility helper used by the region builder: a broadleaf tree of a given height. */
   tree(x: number, z: number, height: number) {
     this.plant('broadleaf', x, z, height / 10);
@@ -415,7 +404,26 @@ export class City {
     if (z > 150) return r > 0.25 ? 'walkup' : 'deco';
     return r > 0.4 ? 'walkup' : 'office';
   }
+  /** Which streets a block is in, which decides what stands on it. */
+  private blockDistrict(i: number, j: number, x: number, z: number) {
+    if (i === 0) return 'ocean';
+    if (i >= 6 && j <= 4) return 'industrial';
+    if (Math.hypot(x + 120, z + 180) < 260) return 'downtown';
+    return 'residential';
+  }
+  /**
+   * The city blocks. Downtown has two towers a block with a plaza between them, Ocean
+   * Drive two stucco blocks facing the sea and a palm garden, the Eastside two warehouses
+   * and a car park; everywhere else rows of brownstones face the streets with gardens
+   * behind them, and some blocks are left green.
+   *
+   * The blocks draw from their own sequence. The city's goes on to lay out the villages and
+   * the forests, which the server knows too, so it is moved on by exactly as many draws as
+   * the old, denser blocks took: everything beyond the city stays where it was.
+   */
   createBlocks() {
+    const shared = this.random;
+    this.random = seededRandom(CITY.seed + 7919);
     const special: Record<string, string> = {
       '0,5': 'hospital',
       '2,2': 'bank',
@@ -461,50 +469,187 @@ export class City {
           this.streetTrees(x, z, i);
           continue;
         }
-        const reserved = new Set<string>();
         if (kind === 'bank') {
           this.venues.push(buildBank(this, x, z + 18));
-          reserved.add('-1,1').add('1,1');
-          for (const ox of [-29, 29]) this.normalBuilding(i, j, x + ox, z - 35, 40, 24);
+          this.normalBuilding(i, j, x - 29, z - 35, 40, 24);
+          this.plaza(x + 29, z - 35, 40, 24);
           this.streetTrees(x, z, i);
           continue;
         }
+        // Quadrants (in x, in z) a venue already takes.
+        const taken = new Set<string>();
         const store = stores[`${i},${j}`];
         if (store) {
           this.venues.push(buildStore(this, x - 29, z + 40, store[0], store[1]));
-          reserved.add('-1,1');
+          taken.add('-1,1');
         }
         if (i === 1 && j === 5) {
           this.venues.push(buildApartment(this, x + 29, z + 36));
-          reserved.add('1,1');
+          taken.add('1,1');
         }
         if (i === 3 && j === 3) {
           this.venues.push(buildClothesShop(this, x + 29, z + 40, 'THREADS & CO.', 'clothes-city'));
-          reserved.add('1,1');
+          taken.add('1,1');
         }
         if (i === 6 && j === 2) {
           this.venues.push(buildLab(this, x - 29, z + 39, 'KROSTO LABS', 'lab-krosto'));
-          reserved.add('-1,1');
+          taken.add('-1,1');
         }
+        const free = (sx: number, sz: number) => !taken.has(`${sx},${sz}`);
+        const district = this.blockDistrict(i, j, x, z);
+        if (district === 'residential') {
+          this.residential(x, z, taken, i === 1 && j === 5);
+          this.streetTrees(x, z, i);
+          continue;
+        }
+        // Two buildings, on a diagonal (Ocean Drive: both on the sea side), and open
+        // ground in the other quadrants.
+        const flip = this.random() > 0.5 ? 1 : -1;
+        const built =
+          district === 'ocean'
+            ? [
+                [-1, -1],
+                [-1, 1],
+              ]
+            : [
+                [-1, -flip],
+                [1, flip],
+              ];
         for (const sx of [-1, 1])
           for (const sz of [-1, 1]) {
-            if (reserved.has(`${sx},${sz}`)) continue;
-            this.normalBuilding(
-              i,
-              j,
-              x + sx * 29,
-              z + sz * 29,
-              28 + this.random() * 15,
-              30 + this.random() * 13,
-            );
+            if (!free(sx, sz)) continue;
+            const qx = x + sx * 29,
+              qz = z + sz * 29;
+            if (built.some(([bx, bz]) => bx === sx && bz === sz))
+              this.normalBuilding(i, j, qx, qz, 28 + this.random() * 15, 30 + this.random() * 13);
+            else if (district === 'industrial') this.carPark(qx, qz, sz as 1 | -1);
+            else if (district === 'ocean') this.garden(qx, qz, 50, 50, true);
+            else this.plaza(qx, qz, 44, 44);
           }
-        if (!reserved.size && this.random() > 0.4) {
-          this.box(x, 0.5, z, 8, 0.8, 8, this.materials.curb);
-          this.box(x, 0.92, z, 7.4, 0.05, 7.4, this.materials.dirt);
-          this.plant('broadleaf', x, z, 0.75);
-        }
         this.streetTrees(x, z, i);
       }
+    this.random = shared;
+    for (let n = 0; n < LEGACY_BLOCK_DRAWS; n++) shared();
+  }
+  /**
+   * Brownstones in rows along the block's streets in z, gardens behind them. Most blocks
+   * have both rows, some one row and a garden, and a few are left green with a court.
+   * Rows skip a half a venue already stands in; the safehouse block's north row starts
+   * with the pizzeria.
+   */
+  private residential(x: number, z: number, taken: Set<string>, pizzeria: boolean) {
+    const r = this.random();
+    const sides: (1 | -1)[] = [];
+    for (const facing of [-1, 1] as const) {
+      const half = [-1, 1].every((sx) => !taken.has(`${sx},${facing}`));
+      if (!half) continue;
+      if (r < 0.45 || pizzeria) sides.push(facing);
+      else if (r < 0.8 && sides.length === 0 && (facing === 1 || this.random() > 0.5))
+        sides.push(facing);
+    }
+    if (!sides.length && !taken.size) {
+      this.court(x, z);
+      return;
+    }
+    for (const facing of sides) this.row(x, z, facing, pizzeria && facing === -1);
+    // Back gardens between the rows, or a garden where a row is missing.
+    for (const facing of [-1, 1] as const) {
+      if (sides.includes(facing)) continue;
+      for (const sx of [-1, 1])
+        if (!taken.has(`${sx},${facing}`)) this.garden(x + sx * 28, z + facing * 28, 50, 50);
+    }
+    this.box(x, 0.29, z, 100, 0.06, 26, this.materials.grass);
+    for (let k = 0; k < 5; k++)
+      this.plant(
+        'broadleaf',
+        x - 40 + k * 20 + (this.random() - 0.5) * 6,
+        z + (this.random() - 0.5) * 12,
+        0.6 + this.random() * 0.2,
+      );
+  }
+  /** A row of brownstones facing the street on the `facing` side, with a gap for a path. */
+  private row(x: number, z: number, facing: 1 | -1, pizzeria: boolean) {
+    const front = z + facing * 50.5;
+    const end = x + 50;
+    let at = x - 50;
+    if (pizzeria) {
+      const [w, , d] = PIZZERIA_SIZE;
+      this.venues.push(buildPizzeria(this, at + w / 2, front - (facing * d) / 2, facing));
+      at += w;
+    }
+    const gap = x - 15 + this.random() * 30;
+    let gapped = false;
+    for (;;) {
+      if (!gapped && at > gap) {
+        // A gated path through to the gardens.
+        this.box(at + 3.5, 0.3, front - facing * 9, 5, 0.06, 18, this.materials.stone);
+        at += 7;
+        gapped = true;
+      }
+      const fits = ROW_HOUSE_TYPES.filter((type) => ROW_HOUSES[type][0] <= end - at);
+      if (!fits.length) break;
+      const type = fits[Math.floor(this.random() * fits.length)];
+      const [w, , d] = ROW_HOUSES[type];
+      placeRowHouse(this, type, at + w / 2, front - (facing * d) / 2, facing);
+      at += w;
+    }
+  }
+  /** Lawn with trees and a path; by the sea, palms on sand-colored paving. */
+  private garden(x: number, z: number, w: number, d: number, seaside = false) {
+    const m = this.materials;
+    this.box(x, 0.3, z, w, 0.06, d, m.grass);
+    this.box(x, 0.34, z, 3.2, 0.04, d, m.stone);
+    for (let k = 0; k < 4; k++) {
+      const tx = x + (k % 2 ? 1 : -1) * (w / 4 + (this.random() - 0.5) * 6),
+        tz = z + (k < 2 ? -1 : 1) * (d / 4 + (this.random() - 0.5) * 6);
+      if (seaside) this.palm(tx, tz, 9 + this.random() * 4);
+      else
+        this.plant(
+          this.random() > 0.3 ? 'broadleaf' : 'shrub',
+          tx,
+          tz,
+          0.65 + this.random() * 0.25,
+        );
+    }
+    this.bench(x - 3, z);
+  }
+  /** A paved plaza with tree planters and benches. */
+  private plaza(x: number, z: number, w: number, d: number) {
+    const m = this.materials;
+    this.box(x, 0.29, z, w, 0.06, d, m.stone);
+    for (const sx of [-1, 1])
+      for (const sz of [-1, 1]) {
+        const px = x + (sx * w) / 4,
+          pz = z + (sz * d) / 4;
+        this.box(px, 0.6, pz, 4.2, 0.6, 4.2, m.curb);
+        this.box(px, 0.92, pz, 3.8, 0.05, 3.8, m.dirt);
+        this.plant('broadleaf', px, pz, 0.6 + this.random() * 0.15);
+        this.bench(px + sx * 4, pz);
+      }
+  }
+  /** A car park: asphalt with painted bays, the entrance on the street side in z. */
+  private carPark(x: number, z: number, face: 1 | -1) {
+    const m = this.materials;
+    this.box(x, 0.28, z, 48, 0.05, 48, m.road);
+    for (let k = -4; k <= 4; k++) {
+      this.box(x + k * 5, 0.31, z - face * 14, 0.12, 0.02, 10, m.white);
+      this.box(x + k * 5, 0.31, z + face * 6, 0.12, 0.02, 10, m.white);
+    }
+  }
+  /** A green block: lawns and trees round a basketball court. */
+  private court(x: number, z: number) {
+    const m = this.materials;
+    this.box(x, 0.3, z, 100, 0.06, 100, m.grass);
+    this.box(x, 0.34, z, 28, 0.05, 45, m.coral);
+    for (const side of [-1, 1]) this.box(x + side * 13, 0.37, z, 0.13, 0.02, 43, m.white);
+    this.box(x, 0.37, z, 26, 0.02, 0.13, m.white);
+    for (let k = 0; k < 14; k++) {
+      const tx = x + (this.random() - 0.5) * 92,
+        tz = z + (this.random() - 0.5) * 92;
+      if (Math.abs(tx - x) < 18 && Math.abs(tz - z) < 27) continue;
+      this.plant(this.random() > 0.25 ? 'broadleaf' : 'conifer', tx, tz, 0.6 + this.random() * 0.3);
+    }
+    for (const dz of [-30, 30]) this.bench(x - 18, z + dz);
   }
   private normalBuilding(i: number, j: number, x: number, z: number, width: number, depth: number) {
     const central = 1 - Math.min(1, Math.hypot(x + 120, z + 180) / 700);
@@ -949,10 +1094,13 @@ export class City {
   updateVisibility(focus: Position2D) {
     if (Math.hypot(focus.x - this.shownAround.x, focus.z - this.shownAround.z) < 12) return;
     this.shownAround = { x: focus.x, z: focus.z };
-    // Shop fittings, ironwork, furniture, the far ranges' rocks and trees: only the cells in sight.
+    // Venue fittings, ironwork, furniture, the far ranges' rocks and trees: only the cells in sight.
     for (const batch of [this.detail, this.ironwork, this.distant]) batch.show(focus);
     this.furniture.show(focus);
     this.vegetation.show(focus);
+    this.wilds?.show(focus);
+    for (const entry of this.nearby)
+      entry.object.visible = Math.hypot(entry.x - focus.x, entry.z - focus.z) < entry.range;
     // The sun's shadow box is 230 m wide; low sunset light reaches a little further.
     for (const caster of this.shadowCasters)
       caster.mesh.visible =
@@ -961,11 +1109,8 @@ export class City {
   /** Animated scenery. */
   update(dt: number) {
     for (const rotor of this.turbines) rotor.rotation.z -= dt * 0.9;
-    // The barbers' poles turn.
-    const pole = this.materials.barberPole.map;
-    if (pole) pole.offset.y = (pole.offset.y + dt * 0.35) % 1;
   }
-  /** Lit windows and shopfronts, as much as it is night (0 to 1). */
+  /** Lit windows, as much as it is night (0 to 1). */
   setNight(night: number) {
     for (const mat of [
       ...Object.values(this.facades),
@@ -974,7 +1119,6 @@ export class City {
       ...this.curtainWalls,
     ])
       mat.emissiveIntensity = 1.1 * night;
-    this.materials.storefront.emissiveIntensity = 0.12 + 1.08 * night;
   }
   /**
    * Browser-side dressing once photographs have loaded: paint facades, signs, foliage and
@@ -1020,28 +1164,9 @@ export class City {
       Object.assign(mat, paintCurtainWall(tints[i], 300 + i));
       mat.needsUpdate = true;
     });
-    Object.assign(this.materials.storefront, paintStorefront(7));
-    this.materials.storefront.needsUpdate = true;
-    const stripes: [string, string][] = [
-      ['#a8322c', '#f0e6d2'],
-      ['#245a52', '#e9e3cf'],
-      ['#2b3f6b', '#efe9da'],
-      ['#7a4a2a', '#e8c98e'],
-    ];
-    this.awnings.forEach((mat, i) => {
-      mat.map = paintAwning(stripes[i]);
-      mat.needsUpdate = true;
-    });
     this.materials.awning.map = paintAwning(['#c0392b', '#f5efe0']);
     this.materials.awning.color.setHex(0xffffff);
     this.materials.products.map = paintProducts(42);
-    this.materials.checker.map = paintChecker();
-    this.materials.books.map = paintBooks(77);
-    this.materials.barberPole.map = paintBarberPole();
-    for (const key of ['checker', 'books', 'barberPole']) {
-      this.materials[key].color.setHex(0xffffff);
-      this.materials[key].needsUpdate = true;
-    }
     assets.apply(this.materials.carpet, 'dirty_carpet', 0);
     this.materials.carpet.color.setHex(0x8a4a5e);
     for (const sign of this.signs) {

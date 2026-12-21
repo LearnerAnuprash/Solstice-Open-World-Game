@@ -59,6 +59,7 @@ export class HUD {
   };
   private readonly interaction = element('interaction');
   private readonly driveInfo = element('drive-info');
+  private readonly breath = element('scope-breath');
   private shownWanted = '';
   private weaponTimer: ReturnType<typeof setTimeout> | undefined;
   private shownSlots = '';
@@ -95,6 +96,11 @@ export class HUD {
       tab.classList.toggle('current', tab.dataset.tab === page);
     for (const section of document.querySelectorAll<HTMLElement>('.pause-page'))
       section.classList.toggle('hidden', section.dataset.page !== page);
+  }
+  /** How much breath the scoped shooter has left to hold, 0 to 1. */
+  scopeBreath(breath: number, holding: boolean) {
+    setStyle(this.breath, 'width', percent(breath * 100));
+    this.breath.parentElement!.parentElement!.classList.toggle('holding', holding);
   }
   /** The map is shown while Tab is held and fades out when it is let go. */
   map(show: boolean) {

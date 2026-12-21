@@ -5,12 +5,12 @@ import { Character } from '../src/entities/Character.js';
 import { Input } from '../src/core/Input.js';
 import { Climb, type ClimbEvent } from '../src/game/Climbing.js';
 import { onLadder, type Ladder } from '../src/world/Ladders.js';
-import { SHOP_KINDS, SHOP_FLOOR } from '../src/world/Shops.js';
+import { HOMES } from '../shared/homes.js';
 import { CORE, WORLD, PASSES, SNOW_LINE, terrainHeight } from '../src/world/Terrain.js';
 import { biomeAt } from '../src/world/Terrain.js';
 
 /**
- * The buildings of Bay City: shops and venues are walked into, roofs are climbed to, and
+ * The buildings of Bay City: venues and homes are walked into, roofs are climbed to, and
  * the land around the city runs on into the mountains. One city is generated for all.
  */
 let city: City;
@@ -72,29 +72,28 @@ const inside = (
 ) =>
   p.x > r.minX + margin && p.x < r.maxX - margin && p.z > r.minZ + margin && p.z < r.maxZ - margin;
 
-test('every street shop is a walk-in room: through the door from the pavement without a jump', () => {
-  expect(city.shops.length).toBeGreaterThan(300);
-  // Every kind is somewhere in the city, under a name of its own.
-  const kinds = new Set(city.shops.map((shop) => shop.kind));
-  for (const kind of Object.keys(SHOP_KINDS)) expect(kinds.has(kind as never), kind).toBe(true);
-  expect(new Set(city.shops.map((shop) => shop.name)).size).toBeGreaterThan(20);
-  const stuck: string[] = [];
-  for (const shop of city.shops) {
-    const r = shop.interior;
-    const face = shop.door.z > (r.minZ + r.maxZ) / 2 ? 1 : -1;
-    const front = face > 0 ? r.maxZ : r.minZ;
-    const target = { x: shop.door.x, z: front - face * 2.4 };
-    const walker = standAt({
-      x: shop.door.x,
-      y: terrainHeight(shop.door.x, shop.door.z),
-      z: shop.door.z,
-    });
-    const missed = walkTo(walker, target, 5);
-    const feet = walker.position.y - 0.3;
-    if (missed > 0.5 || !inside(walker.position, r) || Math.abs(feet - SHOP_FLOOR) > 0.05)
-      stuck.push(`${shop.name} at ${Math.round(shop.door.x)},${Math.round(shop.door.z)}`);
+test('the houses of Solstice Heights stay shut to strangers and let their owner walk in', () => {
+  expect(city.homes.map((home) => home.lot.id)).toEqual(HOMES.map((lot) => lot.id));
+  const outside: string[] = [],
+    shut: string[] = [];
+  for (const home of city.homes) {
+    // The door point is 1.2 m out from the door leaf: walk 2.5 m past the leaf.
+    const ground = home.rooms[0];
+    const inward = Math.sign((ground.minZ + ground.maxZ) / 2 - home.door.z);
+    const target = { x: home.door.x, z: home.door.z + inward * 3.7 };
+    for (const locked of [true, false]) {
+      home.doorway.enabled = locked;
+      const walker = standAt(home.door);
+      walkTo(walker, target, 5);
+      const through = (walker.position.z - home.door.z) * inward;
+      if (locked && through > 1.2) shut.push(home.lot.id);
+      if (!locked && (through < 3 || !inside(walker.position, ground, 0.3)))
+        outside.push(home.lot.id);
+    }
+    home.doorway.enabled = true;
   }
-  expect(stuck, 'shops whose door could not be walked through').toEqual([]);
+  expect(shut, 'houses a stranger walked into').toEqual([]);
+  expect(outside, 'houses whose owner could not get in').toEqual([]);
 });
 
 test('the bank, stores, gun shops, boutique, lab and safehouse are walked into without jumping', () => {
@@ -123,8 +122,9 @@ test('the bank, stores, gun shops, boutique, lab and safehouse are walked into w
 });
 
 test('every roof can be reached: each ladder and stair lets out on something to stand on', () => {
-  expect(city.ladders.length).toBeGreaterThan(150);
-  expect(city.lifts.length).toBeGreaterThan(20);
+  // Fewer, taller towers since the city was thinned out: one ladder or stair each.
+  expect(city.ladders.length).toBeGreaterThan(40);
+  expect(city.lifts.length).toBeGreaterThan(15);
   const ground = (p: { x: number; y: number; z: number }) => city.groundAt(p.x, p.z, p.y);
   const clear = (p: { x: number; y: number; z: number }) =>
     !city.collision.resolve({ x: p.x, z: p.z }, 0.35, p.y);

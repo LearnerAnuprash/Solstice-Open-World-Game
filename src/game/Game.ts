@@ -1,8 +1,18 @@
 import { pushCircle, separation } from '../core/Footprint.js';
 import { buildMedievalVillages } from '../world/MedievalVillage.js';
+import { dressScenery } from '../world/Scenery.js';
+import { WildPlants } from '../world/Backcountry.js';
 import { Monsters } from '../entities/Monsters.js';
 import { Progression } from './Progression.js';
-import { WEAPONS, kitPrice, packRounds, packSale, type AmmoPack, type Weapon } from './Weapons.js';
+import {
+  SNIPER,
+  WEAPONS,
+  kitPrice,
+  packRounds,
+  packSale,
+  type AmmoPack,
+  type Weapon,
+} from './Weapons.js';
 import { ReferenceAssets } from '../assets/ReferenceAssets.js';
 import { WorldAssets } from '../assets/WorldAssets.js';
 import { AppearancePicker } from '../ui/AppearancePicker.js';
@@ -21,7 +31,7 @@ import { Input } from '../core/Input.js';
 import { SaveStore, ownedOutfits } from '../core/SaveStore.js';
 import { HUD } from '../ui/HUD.js';
 import { element, setText } from '../ui/dom.js';
-import { dollars, titleCase } from '../core/format.js';
+import { dollars } from '../core/format.js';
 import { Settings } from '../ui/Settings.js';
 import { GunShop } from '../ui/GunShop.js';
 import { ClothesRack } from '../ui/ClothesRack.js';
@@ -33,8 +43,11 @@ import { Minimap, LEGEND, type Blip } from '../ui/Minimap.js';
 import { AudioEngine } from './AudioEngine.js';
 import { Combat, type HitKind } from './Combat.js';
 import { impactDamage } from './Vitals.js';
+import { meleeWeapon, STRIKE, WHOOSH } from './Melee.js';
 import { Wanted, Police } from './Police.js';
-import { Heists, type HeistContext, type Prompt } from './Heists.js';
+import { Heists, SLICE_HEALTH, type HeistContext, type Prompt } from './Heists.js';
+import { HomeSales } from './HomeSales.js';
+import { HOME_PRICE } from '../../shared/homes.js';
 import { Voice, type VoiceMode } from './Voice.js';
 import { Dialogue, LINES, pick, type Speaker } from './Dialogue.js';
 import { MissionBoard, type MissionWorld } from './Missions.js';
@@ -60,7 +73,6 @@ import { WORLD } from '../world/Terrain.js';
 import { Climb, GRIP, REACH, LADDER_REACH, type ClimbEvent } from './Climbing.js';
 import type { Tree } from '../world/Vegetation.js';
 import { onLadder, type Ladder, type Lift } from '../world/Ladders.js';
-import { SHOP_KINDS, type Shop } from '../world/Shops.js';
 import { drawPictogram } from '../ui/Pictograms.js';
 import { SPAWN } from '../core/config.js';
 import { PHASE_HOURS, clockText, daylight } from '../core/Daylight.js';
@@ -208,9 +220,13 @@ export class Game implements MissionWorld {
   /** Krosto Labs and Dr. Krosto, and the clothes shops' mannequins. */
   readonly lab: Lab | null;
   readonly boutique: Boutique;
+  /** The houses for sale in Solstice Heights. */
+  readonly homes: HomeSales;
   private lastDryFire = -Infinity;
   private prompt: Prompt | null = null;
   private lastShot = -Infinity;
+  /** Looking down the sniper's scope last frame. */
+  private scoped = false;
   private ambientTimer = 0;
   private favorCooldown = 40;
   private readonly talkedTo = new Map<number, number>();
@@ -322,6 +338,10 @@ export class Game implements MissionWorld {
       this.graphics.scene,
       this.city.venues.filter((venue) => venue.kind === 'clothes'),
     );
+    this.homes = new HomeSales(this.city, () =>
+      this.session ? (this.net.self?.name ?? '') : this.save.data.playerName,
+    );
+    this.wireHomes();
     this.graphics.setQuality(this.save.data.quality);
     this.showTime(this.hour);
     this.audio.enabled = this.save.data.sound;
@@ -490,8 +510,14 @@ export class Game implements MissionWorld {
   /** Connect crime, combat and network callbacks between systems. */
   private wireSystems() {
     this.combat.agents = this.agents;
+    this.character.arsenal.onReload = (weapon) => this.audio.reload(weapon);
     this.combat.remotes = this.net;
     this.combat.onHit = (kind, killed, agent) => this.crime(kind, killed, agent);
+    this.character.onBlock = (sword, broken) => {
+      this.audio.block(sword, broken);
+      this.camera.shake(broken ? 0.5 : 0.2);
+    };
+    this.character.onBlow = (amount) => this.camera.shake(Math.min(0.6, amount / 50));
     this.agents.events.shot = (agent, from, to) => {
       this.combat.tracer(from, to);
       this.audio.gunshot(1 - Math.min(1, agent.position.distanceTo(this.focus) / 140));
@@ -523,7 +549,7 @@ export class Game implements MissionWorld {
       if (!creature || this.character.vitals.dead) return;
       if (Math.hypot(creature.position.x - this.focus.x, creature.position.z - this.focus.z) > 6)
         return;
-      this.character.vitals.damage(damage);
+      this.character.vitals.damage(damage, 'melee', creature.position);
     };
     this.net.onCarAdded = (vehicle, info) => {
       this.addVehicle(vehicle);
@@ -598,10 +624,10 @@ export class Game implements MissionWorld {
       this.combat.tracer(from, to);
       this.audio.gunshot(1 - Math.min(1, from.distanceTo(this.focus) / 140));
     };
-    this.net.onHit = (damage, from) => {
+    this.net.onHit = (damage, from, blow) => {
       if (this.character.vitals.dead) return;
-      this.character.vitals.damage(damage, 'attack');
-      this.hud.toast(`${from} hit you`);
+      if (this.character.vitals.damage(damage, blow ? 'melee' : 'attack', blow ?? undefined))
+        this.hud.toast(`${from} hit you`);
     };
   }
   /** From the main menu into the character creator; PLAY there enters the world. */
@@ -889,6 +915,13 @@ export class Game implements MissionWorld {
     this.lab?.useReference(this.referenceAssets);
     this.boutique.useReference(this.referenceAssets);
     buildMedievalVillages(this.city, this.referenceAssets);
+    this.homes.useDoors(dressScenery(this.city, this.referenceAssets.scenery));
+    this.city.wilds = new WildPlants(
+      this.graphics.scene,
+      this.city.wildPieces,
+      this.referenceAssets.scenery,
+    );
+    this.city.wilds.show(this.character.position);
     this.monsters.populate(this.referenceAssets);
     for (const car of this.vehicles) this.referenceAssets.dressVehicle(car);
     if (this.choosesLook)
@@ -1070,6 +1103,36 @@ export class Game implements MissionWorld {
       }
     } else if (action === 'reload' && !this.vehicle) this.character.arsenal.reload();
     else if (action === 'jump' && !this.vehicle) this.jump();
+    else if (action === 'dodge' && !this.vehicle && !this.riding && !this.climb.active) {
+      if (this.character.dodge(this.input, this.camera.angle + this.input.orbit)) this.audio.roll();
+    }
+  }
+  /** The player's blow swinging through and landing, at its moment in the animation. */
+  private melee() {
+    const character = this.character,
+      move = character.meleeMove;
+    const events = character.meleeEvents;
+    if (!move || !events) return;
+    const weapon = character.arsenal.weapon;
+    if (events & WHOOSH) {
+      if (move.heavy) this.audio.swing(true);
+      else this.audio.attack(weapon);
+    }
+    if (!(events & STRIKE)) return;
+    const hits = this.combat.strike(
+      character,
+      move,
+      character.melee.power,
+      this.crowd,
+      this.city,
+      this.monsters,
+    );
+    if (!hits) return;
+    const sword = weapon.kind === 'sword';
+    this.audio.impact('body');
+    // The blow bites: a beat of stillness and a jolt, more for a heavy one.
+    character.melee.hitStop = move.heavy ? 0.11 : sword ? 0.075 : 0.05;
+    this.camera.shake(move.heavy ? 0.55 : sword ? 0.32 : 0.2);
   }
   /** Space: jump, leap at a trunk in front to catch hold of it, or push off a tree. */
   private jump() {
@@ -1196,7 +1259,16 @@ export class Game implements MissionWorld {
     this.input.orbit = 0;
     this.camera.snap();
     this.audio.checkpoint();
-    this.hud.toast(spot.up ? 'Up the stairs to the roof' : 'Down the stairs to the street');
+    const { prompts } = spot.lift;
+    this.hud.toast(
+      prompts
+        ? spot.up
+          ? 'Up the stairs'
+          : 'Down the stairs'
+        : spot.up
+          ? 'Up the stairs to the roof'
+          : 'Down the stairs to the street',
+    );
     this.input.clear();
   }
   private ladderPrompt(): Prompt | null {
@@ -1204,7 +1276,13 @@ export class Game implements MissionWorld {
     if (lift)
       return {
         key: 'E',
-        text: lift.up ? 'Take the stairs up to the roof' : 'Take the stairs down to the street',
+        text: lift.lift.prompts
+          ? lift.up
+            ? lift.lift.prompts.up
+            : lift.lift.prompts.down
+          : lift.up
+            ? 'Take the stairs up to the roof'
+            : 'Take the stairs down to the street',
       };
     const spot = this.ladderSpot();
     if (!spot) return null;
@@ -1214,32 +1292,6 @@ export class Game implements MissionWorld {
         ? `Climb down the ${spot.ladder.name}`
         : `Climb the ${spot.ladder.name}${spot.ladder.caged ? ' · caged, all the way up' : ''}`,
     };
-  }
-  /** The shop the player is standing in, if any; its name is shown on the way in. */
-  private shopAt(): Shop | null {
-    const c = this.character;
-    if (this.vehicle || this.riding) return null;
-    const feet = c.position.y - 0.3;
-    for (const shop of this.city.shops ?? []) {
-      const r = shop.interior;
-      if (
-        c.position.x > r.minX &&
-        c.position.x < r.maxX &&
-        c.position.z > r.minZ &&
-        c.position.z < r.maxZ &&
-        feet > r.floor - 0.6 &&
-        feet < r.ceiling
-      )
-        return shop;
-    }
-    return null;
-  }
-  private inShop: Shop | null = null;
-  private noteShop() {
-    const shop = this.shopAt();
-    if (shop === this.inShop) return;
-    this.inShop = shop;
-    if (shop) this.hud.toast(`${titleCase(shop.name)} · ${SHOP_KINDS[shop.kind].detail}`);
   }
   /** Up in a crown, the leaves between the camera and the climber make way. */
   revealClimber() {
@@ -1598,6 +1650,17 @@ export class Game implements MissionWorld {
       return;
     }
     if (!this.vehicle && this.crewPlay.interact()) return;
+    if (
+      !this.vehicle &&
+      this.homes.interact(this.character.position, this.elapsed, this.cash, (text) =>
+        this.hud.toast(text),
+      )
+    )
+      return;
+    if (!this.vehicle && this.wildBed()) {
+      this.rest();
+      return;
+    }
     const context = this.heistContext();
     if (
       !this.vehicle &&
@@ -1608,6 +1671,12 @@ export class Game implements MissionWorld {
           this.character.vitals.health = 100;
           this.character.vitals.armor = 100;
           this.hud.toast('Body armor on · Health restored');
+          this.audio.cash();
+        },
+        () => {
+          const vitals = this.character.vitals;
+          vitals.health = Math.min(100, vitals.health + SLICE_HEALTH);
+          this.hud.toast(`A hot slice · +${SLICE_HEALTH} health`);
           this.audio.cash();
         },
         (venue) =>
@@ -1827,6 +1896,43 @@ export class Game implements MissionWorld {
    * The safehouse bed: rest and heal. Solo the player sleeps until morning; online the
    * clock is everyone's, so it runs on.
    */
+  /** The cabin's or the lookout's bed, if the player is at one. */
+  private wildBed() {
+    const p = this.character.position;
+    return this.city.wildSites.find(
+      (site) =>
+        Math.hypot(site.bed.x - p.x, site.bed.z - p.z) < 2.2 && Math.abs(site.bed.y - p.y) < 1.5,
+    );
+  }
+  /** Houses: buying one (solo here, online through the server), the map, resting. */
+  private wireHomes() {
+    const homes = this.homes;
+    homes.buildSigns(this.graphics.scene);
+    homes.onRest = () => this.rest();
+    homes.onHome = (site, bought) => {
+      this.minimap.setHome(
+        site ? site.door : null,
+        site ? `No. ${site.lot.number} Solstice Heights` : undefined,
+      );
+      if (site && bought) {
+        this.hud.banner('HOME OWNER', `No. ${site.lot.number} Solstice Heights is yours`, 'good');
+        this.audio.cash();
+      }
+    };
+    homes.onBuy = (site) => {
+      if (this.session) {
+        this.net.send({ type: 'buy-home', lot: site.lot.id });
+        return;
+      }
+      if (!this.spend(HOME_PRICE)) return;
+      this.save.write({ home: site.lot.id });
+      this.saveSolo();
+      homes.setOwners([{ lot: site.lot.id, owner: this.save.data.playerName }], true);
+    };
+    this.net.onHomes = (owners, fresh) => homes.setOwners(owners, fresh);
+    if (!this.session && this.save.data.home)
+      homes.setOwners([{ lot: this.save.data.home, owner: this.save.data.playerName }]);
+  }
   private rest() {
     this.character.vitals.health = 100;
     if (this.session) {
@@ -2085,6 +2191,7 @@ export class Game implements MissionWorld {
     this.prompt = null;
     if (this.started && !recovering) {
       if (this.vehicle) {
+        this.character.melee.reset();
         this.character.vitals.update(dt, false);
         this.character.arsenal.update(dt, false);
         const hitBuilding = this.vehicle.update(dt, this.input, this.city);
@@ -2111,6 +2218,7 @@ export class Game implements MissionWorld {
         );
       } else if (this.riding) {
         // A passenger goes where the driver takes them.
+        this.character.melee.reset();
         this.character.vitals.update(dt, false);
         this.character.arsenal.update(dt, false);
         const car = this.riding;
@@ -2123,12 +2231,15 @@ export class Game implements MissionWorld {
         else this.character.update(dt, this.input, this.city, look);
         // Both hands are on the tree while climbing; sitting on a branch frees them.
         const free = !this.climb.active || this.climb.perched;
-        if (
-          this.character.arsenal.update(
-            dt,
-            free && !this.character.vitals.dead && (this.input.firing || this.input.has('KeyF')),
-          )
-        ) {
+        const trigger =
+          free && !this.character.vitals.dead && (this.input.firing || this.input.has('KeyF'));
+        // On the ground, blades and fists fight in timed blows; up a tree, a plain jab.
+        const fighting = meleeWeapon(this.character.arsenal.weapon) && !this.climb.active;
+        if (fighting) {
+          this.character.arsenal.update(dt, false);
+          if (trigger) this.character.attack();
+          this.melee();
+        } else if (this.character.arsenal.update(dt, trigger)) {
           this.combat.fire(
             this.character,
             this.graphics.camera,
@@ -2167,6 +2278,12 @@ export class Game implements MissionWorld {
         this.findNearby();
       }
       const heist = this.heists.update(dt, this.heistContext());
+      const home = this.homes.update(
+        dt,
+        this.character.position,
+        !this.vehicle && !this.riding,
+        this.elapsed,
+      );
       this.lab?.update(dt, this.labContext());
       this.boutique.update(this.position);
       const crew = !this.vehicle && !this.riding ? this.crewPlay.prompt() : null;
@@ -2176,10 +2293,13 @@ export class Game implements MissionWorld {
         this.climb.prompt(this.character.vitals.stamina, this.character.vitals.exhausted) ??
         crew ??
         heist ??
+        home ??
+        (!this.vehicle && !this.riding && this.wildBed()
+          ? { text: 'Rest · restore health', key: 'E' }
+          : null) ??
         labPrompt ??
         (this.vehicle || this.riding ? null : this.ladderPrompt()) ??
         this.treePrompt();
-      this.noteShop();
       if (this.monsters.defeated > this.defeatedSeen) {
         // Online the server counts siege kills itself, where the creatures fall.
         this.stats.kills += this.monsters.defeated - this.defeatedSeen;
@@ -2393,6 +2513,16 @@ export class Game implements MissionWorld {
         !this.vehicle && !!this.riding,
       );
       this.updateOccupant(dt);
+      // The scope brought to the eye and taken away, and the shooter's held breath.
+      const scoped =
+        !this.vehicle &&
+        !this.riding &&
+        !this.character.vitals.dead &&
+        this.character.aiming &&
+        this.character.arsenal.slot === SNIPER;
+      if (scoped !== this.scoped) this.audio.scope(scoped);
+      this.scoped = scoped;
+      if (scoped) this.hud.scopeBreath(this.camera.breath, this.camera.holdingBreath);
     }
     this.revealClimber();
     if (this.session) this.updateOnline(dt);
@@ -2641,8 +2771,6 @@ export class Game implements MissionWorld {
             top: this.climb.ladder.top,
           }
         : null,
-      inShop: this.inShop ? { name: this.inShop.name, kind: this.inShop.kind } : null,
-      shops: this.city.shops.length,
       ladders: this.city.ladders.length,
       lifts: this.city.lifts.length,
       climb: this.climb.tree

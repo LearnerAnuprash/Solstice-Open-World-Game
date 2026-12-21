@@ -1,0 +1,3 @@
+Gunshots cut by scripts/prepare-sounds.mjs from "The Free Firearm Sound Library"
+(Prepared SFX Library), recorded by freefirearmsfx.com.
+License: CC0 1.0 (public domain): https://opengameart.org/content/the-free-firearm-sound-library

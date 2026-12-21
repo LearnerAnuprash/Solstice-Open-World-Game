@@ -18,6 +18,10 @@ declare global {
   }
 }
 
+/** Built by `npm run build:itch`: a solo edition hosted on itch.io, with no game server behind it. */
+const ITCH = import.meta.env.MODE === 'itch';
+const ONLINE_SITE = 'https://solstice.social';
+
 /** Flags left by leaving the world: they last for the one reload that follows. */
 function takeFlag(key: string) {
   try {
@@ -36,7 +40,7 @@ async function bootstrap() {
   try {
     // With a game server behind this page, sign in first; without one, play solo.
     // Someone who left a solo game returns to the menu without signing in.
-    const config = await api.config();
+    const config = ITCH ? null : await api.config();
     // Only a game server counts visitors (anything else would answer 404).
     if (config) void showVisitors();
     const session = config ? await signIn(config, solo) : null;
@@ -93,7 +97,19 @@ async function bootstrap() {
 /** Without a reachable game server there is no sign-in; say so instead of skipping it silently. */
 function showOfflineNote() {
   const note = element('offline-note');
-  if (import.meta.env.DEV) {
+  if (ITCH) {
+    note.append(
+      'Solo edition: your progress is saved in this browser. Play online with friends at ',
+      Object.assign(document.createElement('a'), {
+        className: 'menu-link',
+        href: ONLINE_SITE,
+        target: '_blank',
+        rel: 'noopener',
+        textContent: 'solstice.social',
+      }),
+      '.',
+    );
+  } else if (import.meta.env.DEV) {
     note.append(
       'Solo mode: no game server is running, so sign-in and multiplayer are off. Run ',
       Object.assign(document.createElement('code'), { textContent: 'npm run dev:online' }),

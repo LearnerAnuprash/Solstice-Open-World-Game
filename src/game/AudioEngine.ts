@@ -1,5 +1,33 @@
 import type { Weapon } from './Weapons.js';
-/** Synthesized audio keeps the entire game self-contained and license-free. */
+
+/**
+ * Recorded gunshots (CC0, the Free Firearm Sound Library: see scripts/prepare-sounds.mjs),
+ * two takes of each gun so repeated fire does not sound cloned. Everything else is
+ * synthesized. Until the recordings arrive, or if they cannot be fetched, shots fall back
+ * to synthesized cracks.
+ */
+const SAMPLES = {
+  pistol: ['pistol-1', 'pistol-2'],
+  rifle: ['rifle-1', 'rifle-2'],
+  smg: ['smg-1', 'smg-2'],
+  shotgun: ['shotgun-1', 'shotgun-2'],
+  pump: ['shotgun-pump'],
+  sniper: ['sniper-1', 'sniper-2'],
+  distantRifle: ['distant-rifle'],
+  distantPistol: ['distant-pistol'],
+} as const;
+type Sample = keyof typeof SAMPLES;
+/** Which recording each gun fires, by weapon name. */
+const GUN_SOUNDS: Record<string, Sample> = {
+  PISTOL: 'pistol',
+  'ASSAULT RIFLE': 'rifle',
+  SHOTGUN: 'shotgun',
+  SMG: 'smg',
+  'SNIPER RIFLE': 'sniper',
+};
+/** Recorded shots ring for a second or two: past this many at once, new ones are skipped. */
+const MAX_VOICES = 18;
+
 export class AudioEngine {
   private context: AudioContext | null = null;
   private master: GainNode | null = null;
@@ -51,7 +79,106 @@ export class AudioEngine {
     wind.connect(this.windGain);
     this.windGain.connect(this.master);
     wind.start();
+    this.loadSamples(context);
     await context.resume();
+  }
+  private readonly samples = new Map<Sample, AudioBuffer[]>();
+  private voices = 0;
+  private loadSamples(context: AudioContext) {
+    const base = `${import.meta.env?.BASE_URL ?? '/'}assets/sounds/`;
+    for (const [name, files] of Object.entries(SAMPLES) as [Sample, readonly string[]][])
+      Promise.all(
+        files.map((file) =>
+          fetch(`${base}${file}.mp3`)
+            .then((response) => {
+              if (!response.ok) throw new Error(`${response.status}`);
+              return response.arrayBuffer();
+            })
+            .then((bytes) => context.decodeAudioData(bytes)),
+        ),
+      )
+        .then((buffers) => this.samples.set(name, buffers))
+        .catch(() => {
+          // Synthesized shots stand in.
+        });
+  }
+  /** Play one take of a recording; false if it has not loaded (or too much is playing). */
+  private play(
+    name: Sample,
+    volume: number,
+    options: { rate?: number; cutoff?: number; delay?: number } = {},
+  ) {
+    const buffers = this.samples.get(name);
+    if (!this.context || !this.master || !buffers?.length || this.voices >= MAX_VOICES)
+      return false;
+    const context = this.context;
+    const source = context.createBufferSource();
+    source.buffer = buffers[Math.floor(Math.random() * buffers.length)]!;
+    source.playbackRate.value = (options.rate ?? 1) * (0.96 + Math.random() * 0.08);
+    const gain = context.createGain();
+    gain.gain.value = volume;
+    let filter: BiquadFilterNode | null = null;
+    if (options.cutoff) {
+      filter = context.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.value = options.cutoff;
+      source.connect(filter);
+      filter.connect(gain);
+    } else source.connect(gain);
+    gain.connect(this.master);
+    this.voices++;
+    source.start(context.currentTime + (options.delay ?? 0));
+    source.onended = () => {
+      this.voices--;
+      source.disconnect();
+      filter?.disconnect();
+      gain.disconnect();
+    };
+    return true;
+  }
+  /**
+   * A short burst of band-passed noise: the clicks and clacks of a gun's action, a sword's
+   * swish (with `sweep`, the band slides up as the blade passes), a blow landing.
+   */
+  private burst(
+    at: number,
+    duration: number,
+    frequency: number,
+    volume: number,
+    { q = 4, sweep = 1, type = 'bandpass' as BiquadFilterType } = {},
+  ) {
+    if (!this.context || !this.master || !this.enabled) return;
+    const context = this.context;
+    if (!this.noise) this.noise = this.makeNoise(context);
+    const start = context.currentTime + at;
+    const source = context.createBufferSource();
+    source.buffer = this.noise;
+    const filter = context.createBiquadFilter();
+    filter.type = type;
+    filter.Q.value = q;
+    filter.frequency.setValueAtTime(frequency, start);
+    if (sweep !== 1)
+      filter.frequency.exponentialRampToValueAtTime(frequency * sweep, start + duration);
+    const gain = context.createGain();
+    gain.gain.setValueAtTime(0.0001, start);
+    gain.gain.exponentialRampToValueAtTime(volume, start + Math.min(0.012, duration / 3));
+    gain.gain.exponentialRampToValueAtTime(0.0001, start + duration);
+    source.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.master);
+    source.start(start, Math.random() * 0.3, duration + 0.02);
+    source.onended = () => {
+      source.disconnect();
+      filter.disconnect();
+      gain.disconnect();
+    };
+  }
+  private makeNoise(context: AudioContext) {
+    const noise = context.createBuffer(1, context.sampleRate * 0.4, context.sampleRate);
+    const data = noise.getChannelData(0);
+    for (let i = 0; i < data.length; i++)
+      data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (context.sampleRate * 0.05));
+    return noise;
   }
   update(speed: number, throttle: boolean, inCar: boolean, paused: boolean) {
     if (
@@ -98,19 +225,89 @@ export class AudioEngine {
     this.tone(660, 0.25);
     setTimeout(() => this.tone(880, 0.4), 100);
   }
+  /** The player's own weapon going off: a recorded shot, or a swing through the air. */
   attack(weapon: Weapon) {
-    const hands = weapon.kind === 'fists' || weapon.kind === 'melee';
+    if (!this.enabled) return;
+    const sample = GUN_SOUNDS[weapon.name];
+    if (sample && this.play(sample, 0.95)) {
+      // The pump racked and the bolt worked between shots.
+      if (sample === 'shotgun') this.play('pump', 0.5, { delay: 0.32 });
+      if (sample === 'sniper') this.cycleBolt(0.55);
+      return;
+    }
+    if (weapon.kind === 'sword') {
+      this.swing(weapon.damage > 100);
+      return;
+    }
+    if (weapon.kind === 'fists' || weapon.kind === 'melee') {
+      this.burst(0, 0.14, 700, 0.18, { q: 0.8, sweep: 1.8 });
+      return;
+    }
     const heavy = weapon.pellets > 1;
-    this.tone(
-      hands ? 100 : heavy ? 55 : 145,
-      heavy ? 0.2 : 0.08,
-      0.18,
-      hands ? 'triangle' : 'sawtooth',
-    );
+    this.tone(heavy ? 55 : 145, heavy ? 0.2 : 0.08, 0.18, 'sawtooth');
+    if (weapon.kind === 'rocket')
+      this.burst(0, 0.9, 380, 0.5, { q: 0.6, sweep: 0.4, type: 'lowpass' });
+  }
+  /** A blade cutting the air: a breathy swish whose pitch rises as it passes. */
+  swing(heavy = false) {
+    this.burst(0, heavy ? 0.32 : 0.24, heavy ? 420 : 560, heavy ? 0.42 : 0.32, {
+      q: 1.4,
+      sweep: 3.2,
+    });
+  }
+  /** A blow landing: a dull thud on a body, a ring of steel on a parried blade. */
+  impact(kind: 'body' | 'steel') {
+    if (kind === 'steel') {
+      this.burst(0, 0.32, 2900, 0.35, { q: 18 });
+      this.burst(0, 0.18, 5200, 0.16, { q: 22 });
+      this.tone(1180, 0.25, 0.05, 'triangle');
+    } else {
+      this.burst(0, 0.12, 160, 0.6, { q: 0.9, type: 'lowpass' });
+      this.burst(0, 0.06, 900, 0.22, { q: 1.2 });
+    }
+  }
+  /** A dive and roll: cloth rushing, then the shoulder meeting the ground. */
+  roll() {
+    if (!this.enabled) return;
+    this.burst(0, 0.3, 380, 0.22, { q: 0.9, sweep: 0.6 });
+    this.burst(0.3, 0.12, 140, 0.4, { q: 0.8, type: 'lowpass' });
+  }
+  /** A blow turned by the guard: steel on steel, or a thump on raised forearms. */
+  block(sword: boolean, broken: boolean) {
+    if (!this.enabled) return;
+    this.impact(sword ? 'steel' : 'body');
+    if (broken) this.burst(0.05, 0.2, 240, 0.4, { q: 0.7, type: 'lowpass' });
+  }
+  /** A bolt worked back and forward. */
+  private cycleBolt(at: number) {
+    this.burst(at, 0.05, 2400, 0.22, { q: 6 });
+    this.burst(at + 0.16, 0.06, 1700, 0.26, { q: 5 });
+  }
+  /** A reload: magazine out, magazine in, the slide or bolt let go; a shotgun is pumped. */
+  reload(weapon: Weapon) {
+    if (!this.enabled || weapon.kind !== 'gun') return;
+    const time = weapon.reload;
+    if (GUN_SOUNDS[weapon.name] === 'shotgun') {
+      // Shells pushed in one by one, then the pump.
+      for (let k = 0; k < 4; k++) this.burst(0.25 + k * time * 0.15, 0.05, 1500, 0.2, { q: 5 });
+      if (this.play('pump', 0.55, { delay: Math.max(0, time - 0.75) })) return;
+      this.cycleBolt(time - 0.4);
+      return;
+    }
+    this.burst(time * 0.12, 0.05, 1900, 0.2, { q: 6 });
+    this.burst(time * 0.55, 0.07, 1300, 0.28, { q: 4 });
+    this.burst(time * 0.58, 0.03, 3200, 0.14, { q: 8 });
+    this.cycleBolt(Math.max(0.2, time - 0.3));
+  }
+  /** Looking down a scope: the eyepiece brought up to the eye, a soft click. */
+  scope(on: boolean) {
+    this.burst(0, 0.16, on ? 600 : 900, 0.09, { q: 1, sweep: on ? 1.6 : 0.7 });
+    if (on) this.burst(0.1, 0.03, 3600, 0.08, { q: 10 });
   }
   /** A dry click: the trigger pulled on an empty gun. */
   empty() {
-    this.tone(1800, 0.03, 0.06, 'square');
+    this.burst(0, 0.035, 2600, 0.22, { q: 7 });
+    this.burst(0.02, 0.03, 1200, 0.12, { q: 5 });
   }
   collision() {
     this.tone(65, 0.17, 0.35, 'triangle');
@@ -120,16 +317,23 @@ export class AudioEngine {
     return this.context && this.master ? { audio: this.context, out: this.master } : null;
   }
   private noise: AudioBuffer | null = null;
-  /** A distant or close gunshot: a filtered noise crack. */
-  gunshot(volume = 1) {
+  /**
+   * Someone else's shot, `volume` 1 right here and 0 out of earshot: close by the crack of
+   * the gun itself, further off the rolling report of a shot down the street, duller with
+   * distance as the air takes the highs.
+   */
+  gunshot(volume = 1, rifle = false) {
     if (!this.context || !this.master || !this.enabled || volume < 0.02) return;
+    if (
+      volume > 0.6
+        ? this.play(rifle ? 'rifle' : 'pistol', 0.85 * volume, { cutoff: 4000 + volume * 9000 })
+        : this.play(rifle ? 'distantRifle' : 'distantPistol', 0.4 + volume, {
+            cutoff: 900 + volume * 6000,
+          })
+    )
+      return;
     const context = this.context;
-    if (!this.noise) {
-      this.noise = context.createBuffer(1, context.sampleRate * 0.4, context.sampleRate);
-      const data = this.noise.getChannelData(0);
-      for (let i = 0; i < data.length; i++)
-        data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (context.sampleRate * 0.05));
-    }
+    if (!this.noise) this.noise = this.makeNoise(context);
     const source = context.createBufferSource();
     source.buffer = this.noise;
     const filter = context.createBiquadFilter();

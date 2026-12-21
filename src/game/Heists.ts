@@ -58,6 +58,9 @@ interface BankState {
 const STORE_COOLDOWN = 240;
 const BANK_RESET = 600;
 export const SUPPLIES_PRICE = 200;
+/** A slice at Slice of the Bay, and how much health it gives back. */
+export const SLICE_PRICE = 12;
+export const SLICE_HEALTH = 40;
 /** How close to a gun shop counter the shop can be browsed (m). */
 export const COUNTER_REACH = 2.2;
 
@@ -79,7 +82,7 @@ export class Heists {
     private readonly audio: AudioEngine,
   ) {
     for (const venue of venues) {
-      if (venue.kind === 'store')
+      if (venue.kind === 'store' || venue.kind === 'pizzeria')
         this.stores.push({
           venue,
           clerk: null,
@@ -177,7 +180,9 @@ export class Heists {
               ? 'GUNSMITH'
               : venue.kind === 'clothes'
                 ? 'TAILOR'
-                : spot.role.toUpperCase(),
+                : venue.kind === 'pizzeria'
+                  ? 'COOK'
+                  : spot.role.toUpperCase(),
           ...(spot.armed ? { armed: true } : {}),
         }),
       );
@@ -185,7 +190,7 @@ export class Heists {
         const shop = this.shops.find((s) => s.venue === venue)!;
         shop.clerk = people[0] ?? null;
       }
-      if (venue.kind === 'store') {
+      if (venue.kind === 'store' || venue.kind === 'pizzeria') {
         const store = this.stores.find((s) => s.venue === venue)!;
         store.clerk = people[0] ?? null;
       }
@@ -259,7 +264,10 @@ export class Heists {
     const ready = context.elapsed - store.robbedAt > STORE_COOLDOWN;
     if (clerk && clerk.mode !== 'dead' && inside && !store.announced && clerk.mode === 'idle') {
       store.announced = true;
-      context.say(clerk, pick(LINES.clerkGreeting));
+      context.say(
+        clerk,
+        pick(store.venue.kind === 'pizzeria' ? LINES.cookGreeting : LINES.clerkGreeting),
+      );
     }
     if (!inside) {
       store.announced = false;
@@ -295,7 +303,9 @@ export class Heists {
       return { text: 'Aim at the clerk to keep the cash coming', progress: store.progress };
     const counter = store.venue.counter;
     if (clerk.mode === 'idle' && Math.hypot(player.x - counter.x, player.z - counter.z) < 2)
-      return { text: `Buy body armor & first aid · $${SUPPLIES_PRICE}`, key: 'E' };
+      return store.venue.kind === 'pizzeria'
+        ? { text: `Buy a slice · +${SLICE_HEALTH} health · $${SLICE_PRICE}`, key: 'E' }
+        : { text: `Buy body armor & first aid · $${SUPPLIES_PRICE}`, key: 'E' };
     return null;
   }
   private updateBank(
@@ -458,11 +468,15 @@ export class Heists {
     }
     this.staff(bank.venue);
   }
-  /** Handle E: browse a shop, buy supplies at a store counter, or sleep at the safehouse. */
+  /**
+   * Handle E: browse a shop, buy supplies at a store counter or a slice at the pizzeria,
+   * or sleep at the safehouse.
+   */
   interact(
     context: HeistContext,
     sleep: () => void,
     supply: () => void,
+    eat: () => void,
     browse: (shop: Venue, clerk: Agent) => void,
   ) {
     if (context.inVehicle) return false;
@@ -480,6 +494,15 @@ export class Heists {
         Math.hypot(player.x - counter.x, player.z - counter.z) >= 2
       )
         continue;
+      if (store.venue.kind === 'pizzeria') {
+        if (!context.spend(SLICE_PRICE)) {
+          context.say(store.clerk, "Twelve bucks a slice, friend. Come back when you've got it.");
+          return true;
+        }
+        eat();
+        context.say(store.clerk, pick(LINES.slice));
+        return true;
+      }
       if (!context.spend(SUPPLIES_PRICE)) {
         context.say(store.clerk, "That's two hundred. Come back when you've got it.");
         return true;

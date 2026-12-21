@@ -1,6 +1,9 @@
 # Dependencies and build output
 node_modules/
 dist/
+# itch.io edition (npm run build:itch)
+dist-itch/
+solstice-itch.zip
 
 # Test output
 test-results/

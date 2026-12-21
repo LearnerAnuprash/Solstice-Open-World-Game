@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 
 /** Which interior a vehicle gets in the first-person camera. */
-export type CabinKind = 'car' | 'van' | 'bike' | 'reference';
+export type CabinKind = 'car' | 'van' | 'bike' | 'reference' | 'modeled';
 
 /** The driver's eye, in the body's own (unscaled) coordinates; forward is -z. */
 export const EYES: Record<CabinKind, THREE.Vector3> = {
@@ -9,6 +9,8 @@ export const EYES: Record<CabinKind, THREE.Vector3> = {
   van: new THREE.Vector3(-0.52, 1.98, -0.95),
   bike: new THREE.Vector3(0, 1.74, 0.05),
   reference: new THREE.Vector3(-0.37, 1.08, 0.12),
+  // A modeled cabin's eye comes entirely from the model (Vehicle.eyeOffset).
+  modeled: new THREE.Vector3(),
 };
 
 let shared: ReturnType<typeof createMaterials> | null = null;
@@ -98,7 +100,7 @@ export class Cockpit {
     if (kind === 'car') this.car();
     else if (kind === 'van') this.van();
     else if (kind === 'bike') this.bike();
-    else this.reference();
+    else if (kind === 'reference') this.reference();
     this.group.traverse((object) => {
       if (object instanceof THREE.Mesh) object.castShadow = object.receiveShadow = false;
     });

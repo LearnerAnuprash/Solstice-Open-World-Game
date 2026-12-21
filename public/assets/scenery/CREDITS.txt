@@ -1,0 +1,3 @@
+Scenery converted by scripts/prepare-scenery.mjs from packs supplied by the project owner
+(Assets_Reference/: Pizzeria.rar, House.rar, Vegetation.zip; see ASSETS.md). Shop signs in
+the photographed facades were painted over; the models and photographs are the packs' own.
