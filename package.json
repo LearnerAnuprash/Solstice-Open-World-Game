@@ -25,7 +25,7 @@
     "deploy:admin": "node scripts/deploy-aws.mjs admin",
     "admin:password": "node --env-file-if-exists=.env server/admin-password.ts"
   },
-  "license": "UNLICENSED",
+  "license": "MIT",
   "type": "module",
   "dependencies": {
     "@fontsource-variable/jost": "^5.3.1",

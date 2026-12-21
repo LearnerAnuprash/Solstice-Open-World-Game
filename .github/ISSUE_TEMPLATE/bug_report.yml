@@ -1,0 +1,58 @@
+name: Bug fix
+description: Something in the game is broken or behaves wrongly.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: >-
+        Thank you for the report. Our team reviews every issue. If you want to fix it yourself,
+        please wait until we assign it to you. See the
+        [contributing guide](https://github.com/LearnerAnuprash/Solstice-Open-World-Game/blob/staging/CONTRIBUTING.md).
+        For a security problem, do not write any details here: say only that you found one.
+  - type: textarea
+    id: what
+    attributes:
+      label: What goes wrong?
+      description: Say what happens and what you expected instead. Screenshots and videos help.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we make it happen?
+      placeholder: |
+        1. Get in the car on Ocean Drive
+        2. Drive onto the pavement by the hospital
+        3. The car stops and will not move
+    validations:
+      required: true
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where were you playing?
+      options:
+        - Online at solstice.social
+        - On my computer, solo (npm run dev)
+        - On my computer, online (npm run dev:online)
+    validations:
+      required: true
+  - type: input
+    id: browser
+    attributes:
+      label: Browser, system and graphics card
+      placeholder: Chrome 143, Windows 11, Intel Iris Xe
+  - type: dropdown
+    id: work
+    attributes:
+      label: Do you want to fix this yourself?
+      options:
+        - 'Yes, please assign it to me if it is approved'
+        - 'Yes, with some help'
+        - 'No, I am only reporting it'
+    validations:
+      required: true
+  - type: textarea
+    id: approach
+    attributes:
+      label: How would you fix it?
+      description: Only if you want to fix it yourself. A few sentences are enough.

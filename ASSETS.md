@@ -1,5 +1,7 @@
 # Asset provenance
 
+The [MIT License](LICENSE) covers the source code only. It does not cover the models, textures, sounds and fonts below: each keeps the terms listed with it.
+
 Runtime models are prepared from the user-supplied archives in `Assets_Reference/`. Originals are left untouched. The game loads its models and textures from `public/assets/`, with no remote asset requests.
 
 | Runtime content                                                                                                                   | Supplied source                                                 | Terms included with the source                                                                                                                                                                                                                                                                                                                                              |
