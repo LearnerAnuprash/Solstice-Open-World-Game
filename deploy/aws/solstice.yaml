@@ -2,7 +2,7 @@ AWSTemplateFormatVersion: '2010-09-09'
 Description: >-
   SOLSTICE online: one ARM server (Node game server, SQLite saves, coturn voice relay)
   behind CloudFront for HTTPS, WebSockets and edge-cached game files. Managed by
-  scripts/deploy-aws.mjs; see README "Deploying to AWS".
+  scripts/deploy-aws.mjs; see AGENTS.md "Deploying to AWS".
 
 Parameters:
   InstanceType:
