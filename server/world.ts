@@ -5,7 +5,7 @@ import type { Socket } from './websocket.ts';
 import type { Store, ProfileRow } from './db.ts';
 import { CoopMission, MISSIONS, missionCards, type Member } from './coop.ts';
 import { CreatureSim, TrafficSim, type Siege, type Walker } from './npcs.ts';
-import { SUBURB } from '../shared/homes.ts';
+import { HOME_PRICE, SUBURB, homeById } from '../shared/homes.ts';
 import { NPC_RANGE, TRAFFIC_CARS } from '../shared/npcs.ts';
 import { DEFAULT_OUTFIT, canWear, outfitPrice } from '../shared/outfits.ts';
 import {
@@ -177,10 +177,17 @@ export class World {
   private simBeat = 0;
   private readonly store: Store;
   private readonly ice: IceProvider;
-  constructor(name: string, store: Store, ice: IceProvider) {
+  /** A house was bought here: every world hears who owns what. */
+  private readonly homesChanged: () => void;
+  constructor(name: string, store: Store, ice: IceProvider, homesChanged = () => {}) {
     this.name = name;
     this.store = store;
     this.ice = ice;
+    this.homesChanged = homesChanged;
+  }
+  /** Tell everyone here who owns which house. */
+  sendHomes(homes = this.store.homes()) {
+    this.broadcast({ type: 'homes', homes });
   }
   /** Seconds since the world began; clients run pedestrians, trucks and the day on it. */
   clock(now = Date.now()) {
@@ -232,6 +239,7 @@ export class World {
       day: this.day,
       cars: [...this.cars.values()].map(publicCar),
       peds: [...this.peds].map(([i, ped]) => ({ i, health: ped.health })),
+      homes: this.store.homes(),
     });
     this.broadcast({ type: 'join', player: player.info() }, player);
     this.system(`${player.name} arrived in Bay City.`);
@@ -405,6 +413,36 @@ export class World {
         target.granted.cash += m.amount;
         target.send({ type: 'reward', cash: m.amount, xp: 0, reason: `Sent by ${player.name}` });
         player.send({ type: 'reward', cash: -m.amount, xp: 0, reason: `Sent to ${target.name}` });
+        return;
+      }
+      case 'buy-home': {
+        const lot = homeById(m.lot);
+        if (!lot) return;
+        const available = player.progress.cash + player.granted.cash - player.paid;
+        if (HOME_PRICE > available)
+          return player.send({
+            type: 'notice',
+            text: 'You need $50,000 saved to buy a house: it saves in a moment, so try again soon.',
+          });
+        // Paid at once and saved with the deed, so a lost connection cannot undo either.
+        const progress: Progress = { ...player.progress, cash: Math.floor(available - HOME_PRICE) };
+        const at = this.store.buyHome(player.userId, lot.id, progress, player.appearance);
+        if (at === null)
+          return player.send({
+            type: 'notice',
+            text: 'That house is sold, or you have one already.',
+          });
+        player.progress = progress;
+        player.savedAt = at;
+        player.granted.cash = 0;
+        player.paid = 0;
+        player.send({
+          type: 'reward',
+          cash: -HOME_PRICE,
+          xp: 0,
+          reason: `${lot.number} Solstice Heights is yours`,
+        });
+        this.homesChanged();
         return;
       }
       case 'passive':
@@ -964,7 +1002,10 @@ export class Hub {
     );
     let world = this.worlds.find((w) => !w.full);
     if (!world) {
-      world = new World(`Bay City ${this.worlds.length + 1}`, this.store, this.ice);
+      world = new World(`Bay City ${this.worlds.length + 1}`, this.store, this.ice, () => {
+        const homes = this.store.homes();
+        for (const each of this.worlds) each.sendHomes(homes);
+      });
       this.worlds.push(world);
     }
     const home = world;

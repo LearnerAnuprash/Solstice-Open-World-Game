@@ -47,6 +47,8 @@ function unzip(archive, member) {
 const archives = new Map();
 let fetched = 0;
 for (const source of VEHICLE_SOURCES) {
+  // User-supplied packs are not downloaded: unpack-supplied-assets.mjs unpacks them.
+  if (source.supplied) continue;
   const target = new URL(source.file, folder);
   if (existsSync(target)) continue;
   mkdirSync(dirname(target.pathname), { recursive: true });

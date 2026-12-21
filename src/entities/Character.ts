@@ -6,6 +6,8 @@ import type { ReferenceAssets } from '../assets/ReferenceAssets.js';
 import { normalizeAppearance, DEFAULT_APPEARANCE, type Appearance } from '../core/Appearance.js';
 import { Vitals } from '../game/Vitals.js';
 import { Arsenal } from '../game/Weapons.js';
+import { Melee, meleeWeapon, type MeleeMove } from '../game/Melee.js';
+import type { DamageKind, DamageSource } from '../game/Vitals.js';
 import { damp, angleDelta } from '../core/math.js';
 import type { City } from '../world/City.js';
 import type { Input } from '../core/Input.js';
@@ -27,6 +29,20 @@ export class Character {
   readonly limbs: THREE.Group[] = [];
   readonly vitals = new Vitals();
   readonly arsenal = new Arsenal();
+  /** Blade and fist fighting: combos, the guard, the dodge roll, flinches. */
+  readonly melee = new Melee();
+  /** This frame's melee events: WHOOSH as a blow swings through, STRIKE as it lands. */
+  meleeEvents = 0;
+  /** The move whose events these are (a queued follow-up may already have replaced it). */
+  meleeMove: MeleeMove | null = null;
+  /** A blow met the guard: with a sword or bare arms, and whether the guard gave way. */
+  onBlock: ((sword: boolean, broken: boolean) => void) | null = null;
+  /** A blow got through (for the camera's jolt). */
+  onBlow: ((amount: number) => void) | null = null;
+  /** Seconds since leaping off the ground; null when not in a leap. */
+  private leap: number | null = null;
+  /** Seconds since a hard landing. */
+  private landed = 99;
   readonly weaponMesh = new THREE.Group();
   private weaponSlot = -1;
   private assets: ReferenceAssets | null = null;
@@ -89,6 +105,66 @@ export class Character {
     this.equip(0);
     scene.add(this.mesh);
     this.mesh.visible = false;
+    this.vitals.shield = (amount, kind, from) => this.shield(amount, kind, from);
+    this.vitals.onHurt = (amount, kind) => {
+      if ((kind === 'melee' || kind === 'attack') && amount >= 8)
+        this.melee.stagger(Math.random() < 0.5 ? 'Hit_Chest' : 'Hit_Head');
+      if (kind === 'melee') this.onBlow?.(amount);
+    };
+  }
+  /**
+   * How much of a blow gets through. A dodge roll slips blades and blasts; a raised guard
+   * turns a blade or a fist that comes from ahead, at a cost in stamina, and gives way
+   * when the stamina runs out.
+   */
+  private shield(amount: number, kind: DamageKind, from?: DamageSource) {
+    const melee = this.melee;
+    if (melee.evading && (kind === 'melee' || kind === 'explosion')) return 0;
+    if (kind !== 'melee' || !melee.guarding || melee.busy) return amount;
+    if (from) {
+      const toward = Math.atan2(-(from.x - this.position.x), -(from.z - this.position.z));
+      if (Math.abs(angleDelta(this.angle, toward)) > 1.4) return amount;
+    }
+    const sword = this.arsenal.weapon.kind === 'sword';
+    const stopped = amount * (sword ? 0.85 : 0.55);
+    const cost = stopped * 0.8;
+    if (this.vitals.stamina < cost) {
+      this.vitals.stamina = 0;
+      melee.guarding = false;
+      melee.broken = 1.2;
+      this.onBlock?.(sword, true);
+      return amount * 0.7;
+    }
+    this.vitals.stamina -= cost;
+    melee.ready = 3;
+    this.onBlock?.(sword, false);
+    return amount - stopped;
+  }
+  /** Swing, punch or queue the next blow of the combo, with a melee weapon in hand. */
+  attack() {
+    const melee = this.melee;
+    if (this.vitals.dead || !this.grounded || !meleeWeapon(this.arsenal.weapon)) return;
+    const cost = melee.attack(this.arsenal.weapon, this.vitals.stamina);
+    if (cost) this.vitals.stamina = Math.max(0, this.vitals.stamina - cost);
+  }
+  /** Dive and roll toward where the keys point (or ahead): a moment no blow can touch. */
+  dodge(input: Input, cameraAngle: number) {
+    if (this.vitals.dead || !this.grounded || this.climbing) return false;
+    const side = -input.steer,
+      ahead = input.throttle;
+    const heading = side || ahead ? cameraAngle + Math.atan2(-side, ahead) : this.angle;
+    const cost = this.melee.roll(-Math.sin(heading), -Math.cos(heading), this.vitals.stamina);
+    if (!cost) return false;
+    this.vitals.stamina = Math.max(0, this.vitals.stamina - cost);
+    this.angle = heading;
+    this.emote = null;
+    return true;
+  }
+  /** In a fighting stance: guarding, or just after a blow thrown or taken. */
+  get stance(): 'sword' | 'fists' | undefined {
+    const melee = this.melee;
+    if (!meleeWeapon(this.arsenal.weapon) || (!melee.ready && !melee.guarding)) return undefined;
+    return this.arsenal.weapon.kind === 'sword' ? 'sword' : 'fists';
   }
   /** What other players need to draw this character. */
   snapshot() {
@@ -103,6 +179,9 @@ export class Character {
       dead: boolean;
       health: number;
       climb?: ClimbPose;
+      move?: { name: string; n: number; at: number };
+      guard?: boolean;
+      ready?: boolean;
     } = {
       x: this.position.x,
       y: this.position.y,
@@ -118,6 +197,10 @@ export class Character {
       const { phase: _phase, ...climb } = this.climbing;
       state.climb = climb;
     }
+    const move = this.melee.snapshot();
+    if (move) state.move = { ...move, at: Math.round(move.at * 100) / 100 };
+    if (this.melee.guarding) state.guard = true;
+    if (this.stance) state.ready = true;
     return state;
   }
   useReference(assets: ReferenceAssets, appearance: Appearance) {
@@ -158,18 +241,43 @@ export class Character {
       !this.vitals.dead &&
       !this.arsenal.reloading;
     this.recoil = damp(this.recoil, 0, 12, dt);
+    const melee = this.melee;
+    const fighting = meleeWeapon(this.arsenal.weapon);
+    melee.guarding =
+      fighting && !!input.aiming && !this.vitals.dead && !melee.broken && this.grounded;
     const side = -input.steer,
       ahead = input.throttle,
       amount = Math.min(1, Math.hypot(side, ahead));
+    // A blow commits the body until it lands; walking off afterwards ends its recovery.
+    if (amount > 0) melee.release();
+    const committed = melee.busy;
     const sprinting =
       input.boost &&
       !this.aiming &&
+      !committed &&
+      !melee.guarding &&
       amount > 0 &&
       !this.vitals.exhausted &&
       this.vitals.stamina > 0;
-    this.vitals.update(dt, sprinting);
-    this.speed = damp(this.speed, amount * (this.aiming ? 3.2 : sprinting ? 11 : 6.5), 10, dt);
-    if (amount > 0) {
+    // Swinging and guarding leave little breath to recover with.
+    this.vitals.update(dt, sprinting, committed || melee.guarding ? 4 : undefined);
+    const pace = this.aiming ? 3.2 : melee.guarding ? 2.6 : sprinting ? 11 : 6.5;
+    this.speed = damp(this.speed, committed ? 0 : amount * pace, committed ? 14 : 10, dt);
+    if (melee.rolling) {
+      const { x, z } = melee.rollDirection;
+      this.position.x += x * melee.rollSpeed * dt;
+      this.position.z += z * melee.rollSpeed * dt;
+      this.angle = Math.atan2(-x, -z);
+    } else if (committed) {
+      // Turn into the blow while winding up, and step in behind it.
+      const move = melee.move!;
+      if (melee.windingUp) {
+        this.angle += angleDelta(this.angle, cameraAngle) * Math.min(1, dt * 10);
+        const step = move.lunge * (melee.hitStop ? 0 : 1) * dt;
+        this.position.x -= Math.sin(this.angle) * step;
+        this.position.z -= Math.cos(this.angle) * step;
+      }
+    } else if (amount > 0) {
       const desired = cameraAngle + Math.atan2(-side, ahead);
       this.angle += angleDelta(this.angle, desired) * Math.min(1, dt * 12);
       this.position.x -= Math.sin(desired) * this.speed * dt;
@@ -189,6 +297,7 @@ export class Character {
     const stepDown = wasGrounded && this.verticalSpeed <= 0 && this.position.y - ground < 0.45;
     this.grounded = this.position.y <= ground || stepDown;
     if (this.grounded) {
+      if (!wasGrounded && this.verticalSpeed < -9) this.landed = 0;
       this.lastLanding = this.verticalSpeed < -14 ? -this.verticalSpeed : 0;
       // Long falls hurt: roughly 5 m starts to sting, a 25 m roof is close to fatal.
       if (this.lastLanding) this.vitals.damage((this.lastLanding - 14) * 5.5, 'fall');
@@ -196,9 +305,20 @@ export class Character {
       this.verticalSpeed = 0;
       this.drift.set(0, 0, 0);
     }
+    this.landed += dt;
+    if (this.grounded) this.leap = null;
+    else if (this.leap !== null) this.leap += dt;
     this.attackPose = Math.max(0, this.attackPose - dt);
-    if (this.aiming || this.firstPerson || input.firing || input.has('KeyF') || this.attackPose > 0)
-      this.angle = cameraAngle;
+    if (this.vitals.dead) melee.reset();
+    this.meleeMove = melee.move;
+    this.meleeEvents = melee.update(dt, this.arsenal.weapon, this.vitals.stamina, (cost) => {
+      this.vitals.stamina = Math.max(0, this.vitals.stamina - cost);
+    });
+    // Guns and the view turn the body to the sight line; a blade turns as it swings.
+    const facing = fighting
+      ? melee.guarding && !committed
+      : input.firing || input.has('KeyF') || this.attackPose > 0;
+    if ((this.aiming || this.firstPerson || facing) && !melee.rolling) this.angle = cameraAngle;
     this.mesh.rotation.y = this.angle;
     this.weaponMesh.visible = !this.vitals.dead;
     this.phase += this.speed * dt * 2;
@@ -210,20 +330,30 @@ export class Character {
     const kind = this.arsenal.weapon.kind;
     if (kind !== 'fists' || this.attackPose > 0) this.limbs[3].rotation.x = 1.2;
     if (kind === 'gun' || kind === 'rocket') this.limbs[1].rotation.x = 1.05;
+    const move = melee.move;
     this.avatar?.pose(
       this.phase,
       this.speed,
       !!this.arsenal.weapon.magazine,
-      this.attackPose,
-      !this.grounded,
-      dt,
+      fighting ? 0 : this.attackPose,
+      !this.grounded && !melee.rolling,
+      // A landing blow holds still for a moment.
+      melee.hitStop ? dt * 0.05 : dt,
       {
         sword: this.arsenal.weapon.kind === 'sword',
-        aiming: this.aiming || input.firing || input.has('KeyF'),
+        aiming: !fighting && (this.aiming || input.firing || input.has('KeyF')),
         pitch: input.pitch - this.recoil,
         reload: this.arsenal.reloading > 0,
         dead: this.vitals.dead,
         clip: this.emote && this.speed < 0.15 ? EMOTES[this.emote] : undefined,
+        move: move
+          ? { clip: move.clip, time: melee.time, body: move.body, point: move.point }
+          : undefined,
+        stance: this.stance,
+        block: melee.guarding,
+        flinch: melee.flinch ?? undefined,
+        leap: this.leap ?? undefined,
+        landing: this.landed < 0.5 ? this.landed : undefined,
       },
     );
     if (this.speed > 0.5) this.emote = null;
@@ -261,6 +391,7 @@ export class Character {
     this.arsenal.equip(slot);
     if (this.weaponSlot === this.arsenal.slot) return;
     this.weaponSlot = this.arsenal.slot;
+    this.melee.reset();
     releaseWeapon(this.weaponMesh);
     const model = weaponModel(this.arsenal.weapon, this.assets);
     this.weaponMesh.add(model);
@@ -277,10 +408,11 @@ export class Character {
   }
 
   jump() {
-    if (this.grounded && this.vitals.stamina >= 10 && !this.vitals.dead) {
+    if (this.grounded && this.vitals.stamina >= 10 && !this.vitals.dead && !this.melee.busy) {
       this.verticalSpeed = 7;
       this.grounded = false;
       this.vitals.stamina -= 10;
+      this.leap = 0;
     }
   }
 }

@@ -2,22 +2,21 @@ import * as THREE from 'three';
 import type { City } from './City.js';
 import type { Rect } from './Interiors.js';
 import { FACADE_STYLES, type FacadeName } from './FacadeTextures.js';
-import { groundFloor, SHOP_SIGN_COUNT } from './Shops.js';
 import { addLadder } from './Ladders.js';
 import { terrainHeight } from './Terrain.js';
 
 /**
  * Street architecture. Each archetype has its own massing and details instead of a single
- * box: glass towers step back and carry crowns, brick walk-ups have shopfronts, cornices,
- * fire escapes and water tanks, Ocean Drive's stucco blocks have rounded corners and
- * eyebrow ledges, Eastside warehouses have loading doors.
+ * box: glass towers step back and carry crowns, brick walk-ups have cornices, fire escapes
+ * and water tanks, Ocean Drive's stucco blocks have rounded corners and eyebrow ledges,
+ * Eastside warehouses have loading doors.
  *
- * The street storey of every block is a row of real shops facing the nearest street, and
- * every roof can be reached and walked on: fire escapes up the walk-ups, caged ladders up
- * the low blocks and warehouses, and a stairwell to the roof of the offices and towers.
+ * The street storey is closed: a stone base, and a lobby door under a canopy facing the
+ * nearest street. Every roof can be reached and walked on: fire escapes up the walk-ups,
+ * caged ladders up the low blocks and warehouses, and a stairwell to the roof of the
+ * offices and towers.
  *
- * `rng` is the city's own sequence, so each archetype draws from it exactly as many times
- * as it always has: what comes after (the villages, the forests) stays where it was.
+ * `rng` is the city blocks' own sequence (see City.createBlocks).
  */
 export type Archetype = 'glassTower' | 'roundTower' | 'office' | 'walkup' | 'deco' | 'warehouse';
 
@@ -183,36 +182,27 @@ function roof(
 }
 
 /**
- * The street storey: shops along the street face. Draws from `rng` as the old painted
- * shopfront did: the awning stripes, one flag a bay for its awnings, and the sign.
+ * The street storey, closed: the facade carried down to a dressed stone base, and a lobby
+ * door with a canopy and a lamp in the middle of the street face.
  */
-function shops(
+function streetStorey(
   city: City,
   x: number,
   z: number,
   w: number,
   d: number,
   style: FacadeName,
-  rng: () => number,
   face: 1 | -1,
 ) {
-  const awning = city.awnings[Math.floor(rng() * city.awnings.length)];
-  const count = Math.max(1, Math.floor(w / 9));
-  const awnings: boolean[] = [];
-  for (let i = 0; i < count; i++) awnings.push(rng() > 0.35);
-  const sign = Math.floor(rng() * SHOP_SIGN_COUNT);
-  groundFloor(city, {
-    x,
-    z,
-    w,
-    d,
-    face,
-    height: storefrontHeight(style),
-    facade: city.facades[style],
-    awning,
-    awnings,
-    sign,
-  });
+  const m = city.materials;
+  mass(city, x, z, w, d, 0, storefrontHeight(style), city.facades[style]);
+  city.box(x, 0.6, z, w + 0.3, 1.2, d + 0.3, m.stone);
+  const front = z + (face * d) / 2;
+  city.box(x, 1.5, front + face * 0.12, 2.7, 3, 0.24, m.trim);
+  city.box(x, 1.4, front + face * 0.2, 2.1, 2.7, 0.12, m.dark);
+  city.box(x, 1.75, front + face * 0.27, 1.5, 1.5, 0.02, m.glass);
+  city.box(x, 3.3, front + face * 0.95, 3.6, 0.16, 1.9, m.metal);
+  city.box(x, 3.19, front + face * 0.95, 0.45, 0.06, 0.45, m.lamp);
 }
 
 /** Cornice and belt course in a lighter trim. */
@@ -459,7 +449,7 @@ export function buildArchetype(
       d = snap(depth, FACADE_STYLES[style].bay);
     const sh = storefrontHeight(style);
     const wallX = x + (alley * w) / 2;
-    shops(city, x, z, w, d, style, rng, face);
+    streetStorey(city, x, z, w, d, style, face);
     const podiumTop = podium + 0.4;
     mass(city, x, z, w, d, sh, podium, city.facades[style], podiumTop);
     city.box(x, podium + 0.2, z, w + 0.6, 0.4, d + 0.6, m.trim);
@@ -657,7 +647,7 @@ export function buildArchetype(
     const w = snap(width, FACADE_STYLES[style].bay),
       d = snap(depth, FACADE_STYLES[style].bay);
     const sh = storefrontHeight(style);
-    shops(city, x, z, w, d, style, rng, face);
+    streetStorey(city, x, z, w, d, style, face);
     mass(city, x, z, w, d, sh, height, city.facades[style], height + 0.1);
     const floor = FACADE_STYLES[style].floor;
     for (let y = sh + floor * 3; y < height - 2; y += floor * 3)
@@ -675,7 +665,7 @@ export function buildArchetype(
     const sh = storefrontHeight(style);
     const floors = Math.max(3, Math.round((height - sh) / spec.floor));
     const h = sh + floors * spec.floor;
-    shops(city, x, z, w, d, style, rng, face);
+    streetStorey(city, x, z, w, d, style, face);
     mass(city, x, z, w, d, sh, h, city.facades[style], h + 0.7);
     cornice(city, x, z, w, d, h + 0.6);
     // Corner quoins / pilasters.
@@ -718,7 +708,7 @@ export function buildArchetype(
     const sx = -alley;
     const mainX = x - (sx * radius) / 2,
       mainW = w - radius;
-    shops(city, mainX, z, mainW, d, style, rng, face);
+    streetStorey(city, mainX, z, mainW, d, style, face);
     mass(city, mainX, z, mainW, d, sh, h, city.facades.stucco, h + 1.3);
     mass(
       city,

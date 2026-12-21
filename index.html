@@ -487,6 +487,9 @@
           </p>
 
           <h3>BUILDINGS, PROPS AND CREATURES</h3>
+          <p class="credits-pair">
+            <span>House, Pizzeria and Vegetation packs</span><span>Supplied packs</span>
+          </p>
           <p class="credits-pair"><span>Medieval Village MegaKit</span><span>Quaternius</span></p>
           <p class="credits-pair"><span>Sci-Fi Essentials Kit</span><span>Quaternius</span></p>
           <p class="credits-pair">
@@ -496,8 +499,12 @@
             <span>Textures, furniture and props</span><span>Poly Haven</span>
           </p>
 
-          <h3>WEAPONS</h3>
+          <h3>WEAPONS AND SOUND</h3>
           <p class="credits-pair"><span>Ultimate Gun Pack</span><span>Quaternius</span></p>
+          <p class="credits-pair">
+            <span>The Free Firearm Sound Library</span
+            ><span>freefirearmsfx.com <small>CC0</small></span>
+          </p>
 
           <h3>CARS</h3>
           <p class="credits-pair">
@@ -531,7 +538,7 @@
             <span>“Motorcycle”</span><span>jeremy <small>CC BY 3.0</small></span>
           </p>
           <p class="credits-pair"><span>Super Car 01</span><span>Pink Planet Studios</span></p>
-          <p class="credits-pair"><span>Car Kit</span><span>Kenney</span></p>
+          <p class="credits-pair"><span>Cars pack</span><span>Supplied pack</span></p>
           <p class="credits-fine">
             The cars were rescaled, merged and fitted with turning wheels for the game. Their titles
             are their authors&apos; own: in Bay City they wear made-up names, and Solstice is not
@@ -688,7 +695,12 @@
     </main>
 
     <section id="hud" class="hud hidden" aria-label="Game dashboard">
-      <div id="scope-overlay" class="scope-overlay hidden" aria-hidden="true"></div>
+      <div id="scope-overlay" class="scope-overlay hidden" aria-hidden="true">
+        <div class="scope-reticle"><i class="scope-dots"></i></div>
+        <div class="scope-breath">
+          <span><i id="scope-breath"></i></span><small>SHIFT · HOLD BREATH</small>
+        </div>
+      </div>
       <div id="crosshair" class="crosshair hidden" aria-hidden="true"><i></i></div>
       <div id="hit-marker" class="hit-marker hidden" aria-hidden="true"></div>
 
@@ -878,11 +890,15 @@
               </div>
               <div>
                 <dt>Right mouse</dt>
-                <dd>Aim · sniper scope</dd>
+                <dd>Aim · sniper scope · guard with a blade or fists</dd>
               </div>
               <div>
                 <dt>Left mouse · F</dt>
-                <dd>Fire · punch</dd>
+                <dd>Fire · strike (hold for a combo)</dd>
+              </div>
+              <div>
+                <dt>X</dt>
+                <dd>Dodge roll</dd>
               </div>
               <div>
                 <dt>1 – 9 · Scroll</dt>

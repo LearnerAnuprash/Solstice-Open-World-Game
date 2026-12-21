@@ -44,7 +44,7 @@ export const SHADOW_CHUNK = 120;
 const mergeNormal = new THREE.Matrix3();
 const chunkOf = (x: number, z: number) =>
   `${Math.floor(x / SHADOW_CHUNK)},${Math.floor(z / SHADOW_CHUNK)}`;
-const SHADOW_PROXY = new THREE.MeshBasicMaterial({ color: 0x000000 });
+export const SHADOW_PROXY = new THREE.MeshBasicMaterial({ color: 0x000000 });
 
 /** A mesh that only casts shadows, switched on near the player. */
 export interface ShadowCaster {
@@ -53,7 +53,7 @@ export interface ShadowCaster {
   z: number;
 }
 /** Make a mesh draw nothing for the camera but render fully into shadow maps. */
-function shadowOnly(mesh: THREE.Mesh) {
+export function shadowOnly(mesh: THREE.Mesh) {
   const geometry = mesh.geometry;
   mesh.onBeforeRender = () => geometry.setDrawRange(0, 0);
   mesh.onBeforeShadow = () => geometry.setDrawRange(0, Infinity);

@@ -293,7 +293,7 @@ export class Monsters {
           Math.abs((vehicle?.position.y ?? character.position.y) - creature.position.y) < 2.2 &&
           this.clearPath(creature.position, target)
         )
-          character.vitals.damage(creature.kind === 'Imp' ? 14 : 23);
+          character.vitals.damage(creature.kind === 'Imp' ? 14 : 23, 'melee', creature.position);
       } else if (
         chase &&
         distance < 2.3 &&

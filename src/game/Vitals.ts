@@ -1,7 +1,15 @@
 import { clamp } from '../core/math.js';
 
-/** What hurt the player. Falls bypass body armor; everything else is absorbed first. */
-export type DamageKind = 'attack' | 'fall' | 'struck' | 'explosion';
+/**
+ * What hurt the player. Falls bypass body armor; everything else is absorbed first.
+ * `melee` is a blow at arm's length (a blade, a fist, claws), which a guard can stop.
+ */
+export type DamageKind = 'attack' | 'melee' | 'fall' | 'struck' | 'explosion';
+/** Where a blow came from, when known. */
+export interface DamageSource {
+  x: number;
+  z: number;
+}
 /** Simulation-time health, armor, immunity and stamina; pause freezes every timer. */
 export class Vitals {
   health = 100;
@@ -15,8 +23,14 @@ export class Vitals {
   get dead() {
     return this.health <= 0;
   }
-  damage(amount: number, kind: DamageKind = 'attack') {
+  /** How much of a blow gets through a guard or a dodge; unset, all of it does. */
+  shield: ((amount: number, kind: DamageKind, from?: DamageSource) => number) | null = null;
+  /** Told about each blow that got through, after it is taken. */
+  onHurt: ((amount: number, kind: DamageKind) => void) | null = null;
+  damage(amount: number, kind: DamageKind = 'attack', from?: DamageSource) {
     if (this.dead || this.immunity > 0 || !(amount > 0)) return false;
+    if (this.shield) amount = this.shield(amount, kind, from);
+    if (!(amount > 0)) return false;
     if (this.armor > 0 && kind !== 'fall') {
       const absorbed = Math.min(this.armor, amount * 0.7);
       this.armor -= absorbed;
@@ -26,6 +40,7 @@ export class Vitals {
     this.immunity = 0.65;
     this.hurt = 0;
     this.lastDamage = kind;
+    this.onHurt?.(amount, kind);
     return true;
   }
   /** `rate`: stamina gained each second, when something other than walking sets it (climbing). */

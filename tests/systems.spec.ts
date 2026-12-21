@@ -398,14 +398,15 @@ test('the generated region has finite geometry, clear hospital entrances and con
       'police',
     ])
       expect(kinds.has(kind as never), kind).toBe(true);
-    // Walk-in venues: one bank, two gun shops, a clothes shop, Krosto Labs, three stores
-    // and the safehouse.
+    // Walk-in venues: one bank, two gun shops, a clothes shop, Krosto Labs, the pizzeria,
+    // three stores and the safehouse.
     expect(city.venues.map((v) => v.kind).sort()).toEqual([
       'bank',
       'clothes',
       'gunshop',
       'gunshop',
       'lab',
+      'pizzeria',
       'safehouse',
       'store',
       'store',
@@ -726,4 +727,109 @@ test('the world clock: a 48-minute day, 65% daylight and 35% night, blended smoo
   expect(clockText(0)).toBe('00:00');
   expect(clockText(13.5)).toBe('13:30');
   expect(clockText(23.999)).toBe('23:59');
+});
+
+import { MOVES, Melee, STRIKE, WHOOSH } from '../src/game/Melee.js';
+
+test('melee blows land once at their moment, chain into combos only when pressed again, and tire the arms', () => {
+  const sword = WEAPONS[7];
+  const melee = new Melee();
+  let spent = 0;
+  const spend = (amount: number) => (spent += amount);
+  spent += melee.attack(sword, 100) ?? 0;
+  expect(melee.move?.name).toBe('slash');
+  const events: number[] = [];
+  // Held down: the cut lands once, then the thrust follows from its chain point.
+  for (let i = 0; i < 40 && melee.move?.name === 'slash'; i++) {
+    melee.attack(sword, 100);
+    events.push(melee.update(1 / 30, sword, 100, spend));
+  }
+  expect(events.filter((e) => e & WHOOSH)).toHaveLength(1);
+  expect(events.filter((e) => e & STRIKE)).toHaveLength(1);
+  expect(melee.move?.name).toBe('thrust');
+  // The slash committed the body for its wind-up only: the blow landed at 0.42 s of the
+  // clip, about a third of a second in.
+  const strikeFrame = events.findIndex((e) => e & STRIKE);
+  expect((strikeFrame + 1) / 30).toBeCloseTo(MOVES.slash.hit / MOVES.slash.rate, 1);
+  // Let go: the thrust runs out and the combo starts over.
+  for (let i = 0; i < 60 && melee.move; i++) melee.update(1 / 30, sword, 100, spend);
+  expect(melee.move).toBeNull();
+  melee.attack(sword, 100);
+  expect(melee.move?.name).toBe('slash');
+  expect(spent).toBe(MOVES.slash.stamina + MOVES.thrust.stamina);
+  // Out of breath, a blow is slower and weaker.
+  melee.reset();
+  melee.attack(WEAPONS[9], 0);
+  expect(melee.move?.name).toBe('jab');
+  expect(melee.power).toBeLessThan(1);
+});
+
+test('a raised guard turns blows from ahead, gives way without stamina, and a roll slips them', () => {
+  const scene = new THREE.Scene();
+  const character = new Character(scene);
+  character.arsenal.level = 4;
+  character.equip(7);
+  character.position.set(0, 0.3, 0);
+  character.angle = 0;
+  const vitals = character.vitals;
+  const ahead = { x: 0, z: -2 },
+    behind = { x: 0, z: 2 };
+  character.melee.guarding = true;
+  expect(vitals.damage(40, 'melee', ahead)).toBe(true);
+  expect(vitals.health).toBeCloseTo(94);
+  expect(vitals.stamina).toBeCloseTo(100 - 34 * 0.8);
+  vitals.immunity = 0;
+  vitals.damage(40, 'melee', behind);
+  expect(vitals.health).toBeCloseTo(54);
+  // Gunfire is not stopped by a blade.
+  vitals.immunity = 0;
+  vitals.damage(10, 'attack', ahead);
+  expect(vitals.health).toBeCloseTo(44);
+  // Spent: the guard breaks and most of the blow gets through.
+  vitals.immunity = 0;
+  vitals.stamina = 5;
+  vitals.damage(20, 'melee', ahead);
+  expect(vitals.health).toBeCloseTo(30);
+  expect(character.melee.guarding).toBe(false);
+  expect(character.melee.broken).toBeGreaterThan(0);
+  // A dodge roll: untouchable by blades in its middle, and it costs stamina.
+  vitals.stamina = 100;
+  const input = Object.assign(Object.create(Input.prototype) as Input, { keys: new Set() });
+  expect(character.dodge(input, 0)).toBe(true);
+  expect(vitals.stamina).toBe(100 - MOVES.roll.stamina);
+  character.melee.update(0.1, character.arsenal.weapon, 100, () => {});
+  expect(character.melee.evading).toBe(true);
+  vitals.immunity = 0;
+  expect(vitals.damage(50, 'melee', ahead)).toBe(false);
+  expect(vitals.health).toBeCloseTo(30);
+});
+
+test('a slash catches everyone across its arc, a thrust only the nearest, and walls stop both', () => {
+  const scene = new THREE.Scene();
+  const city = fakeCity({
+    blocks: Array.from({ length: 8 }, () => ({ x: -490, z: 0, park: false })),
+  });
+  const crowd = new Pedestrians(scene, city, 2);
+  const place = () => {
+    Object.assign(crowd.walkers[0], { x: -1, z: -2, health: 100, down: 0 });
+    Object.assign(crowd.walkers[1], { x: 1.2, z: -1.6, health: 100, down: 0 });
+  };
+  place();
+  const character = new Character(scene);
+  character.arsenal.level = 4;
+  character.equip(7);
+  character.position.set(0, 0.3, 0);
+  character.angle = 0;
+  const combat = new Combat(scene);
+  expect(combat.strike(character, MOVES.slash, 1, crowd, city)).toBe(2);
+  expect(crowd.walkers[0].health).toBe(30);
+  expect(crowd.walkers[1].health).toBe(30);
+  place();
+  crowd.walkers[0].hitCooldown = crowd.walkers[1].hitCooldown = 0;
+  expect(combat.strike(character, MOVES.thrust, 1, crowd, city)).toBe(1);
+  place();
+  crowd.walkers[0].hitCooldown = crowd.walkers[1].hitCooldown = 0;
+  city.buildings.push({ x: 0, z: -0.8, width: 6, depth: 0.2, height: 4 });
+  expect(combat.strike(character, MOVES.slash, 1, crowd, city)).toBe(0);
+  expect(crowd.walkers[0].health).toBe(100);
 });

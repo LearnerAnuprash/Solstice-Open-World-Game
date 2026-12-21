@@ -66,9 +66,8 @@ const windowGlass = new THREE.MeshStandardMaterial({
   side: THREE.DoubleSide,
 });
 /**
- * The low-poly cars paint their windows with one swatch of a shared color map, and the
- * police cruiser's windows share a material with its tires. Split those triangles off as
- * tinted glass, so whoever sits inside can be seen.
+ * The police cruiser's windows share a material with its tires. Split those triangles off
+ * as tinted glass, so whoever sits inside can be seen.
  */
 function glaze(kind: VehicleKind, model: THREE.Group) {
   const meshes: THREE.Mesh[] = [];
@@ -79,17 +78,11 @@ function glaze(kind: VehicleKind, model: THREE.Group) {
     const { geometry } = mesh;
     const name = (mesh.material as THREE.Material).name;
     const index = geometry.index,
-      uv = geometry.getAttribute('uv'),
       position = geometry.getAttribute('position');
     if (!index) continue;
     let pane: ((a: number, b: number, c: number) => boolean) | null = null;
-    // The swatch in the second column of the bottom row, light blue fading to white.
-    if (name === 'colormap' && uv)
-      pane = (a, b, c) =>
-        Math.floor(((uv.getX(a) + uv.getX(b) + uv.getX(c)) / 3) * 16) === 1 &&
-        Math.floor(((uv.getY(a) + uv.getY(b) + uv.getY(c)) / 3) * 4) === 3;
     // Above the belt line, the cruiser's dark parts are its windows.
-    else if (kind === 'police' && name === '02___Default')
+    if (kind === 'police' && name === '02___Default')
       pane = (a, b, c) => (position.getY(a) + position.getY(b) + position.getY(c)) / 3 > 0.95;
     if (!pane) continue;
     const solid: number[] = [],
@@ -126,6 +119,11 @@ export class ReferenceAssets {
   readonly retargeted = new Map<string, THREE.AnimationClip[]>();
   /** One prepared model per vehicle kind, shared by every car of that kind. */
   readonly vehicles = new Map<VehicleKind, THREE.Group>();
+  /**
+   * Converted buildings by name: ROW_03 … ROW_21, PIZZERIA, HOUSE, CABIN and LOOKOUT (see
+   * world/Scenery), and the backcountry's plants, rocks and logs (see world/Backcountry).
+   */
+  readonly scenery = new Map<string, THREE.Object3D>();
   get car() {
     return this.vehicles.get('sports') ?? null;
   }
@@ -145,7 +143,8 @@ export class ReferenceAssets {
   }
   private async loadAll(onProgress: (message: string, fraction?: number) => void) {
     let completed = 0;
-    const total = 39 + LAB_MODELS.length + VEHICLE_KINDS.length;
+    const total =
+      43 + LAB_MODELS.length + new Set(VEHICLE_KINDS.map((k) => VEHICLE_TYPES[k].model)).size;
     const progress = () =>
       onProgress(
         `Loading people, cars and the world · ${++completed} / ${total}`,
@@ -263,12 +262,29 @@ export class ReferenceAssets {
           this.hairstyles.set(name, scene);
         }),
       ),
-      ...VEHICLE_KINDS.map((kind) =>
-        model(`${VEHICLE_TYPES[kind].model}.glb`, true).then((scene) => {
-          glaze(kind, scene);
-          this.vehicles.set(kind, scene);
+      // Kinds that share a model (the taxi is a sedan) share one download.
+      ...[...new Set(VEHICLE_KINDS.map((kind) => VEHICLE_TYPES[kind].model))].map((file) =>
+        model(`${file}.glb`, true).then((scene) => {
+          for (const kind of VEHICLE_KINDS.filter((k) => VEHICLE_TYPES[k].model === file)) {
+            glaze(kind, scene);
+            this.vehicles.set(kind, scene);
+          }
         }),
       ),
+      ...['rowhouses', 'pizzeria', 'house', 'vegetation'].map(async (name) => {
+        const result = await loader.loadAsync(`${base}scenery/${name}.glb`);
+        const root = result.scene.children[0] ?? result.scene;
+        if (name === 'rowhouses') for (const row of root.children) this.scenery.set(row.name, row);
+        else if (name === 'vegetation')
+          // Plants by name (and their light builds), the cabin and the lookout.
+          for (const part of [...root.children]) {
+            if (part.name === 'PLANTS')
+              for (const plant of part.children) this.scenery.set(plant.name, plant);
+            else this.scenery.set(part.name, part);
+          }
+        else this.scenery.set(root.name, root);
+        progress();
+      }),
       skin('male:light', 'T_Superhero_Male_Ligh.png'),
       skin('male:dark', 'T_Superhero_Male_Dark.png'),
       skin('female:light', 'T_Superhero_Female_Light_BaseColor.png'),

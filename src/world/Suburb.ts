@@ -1,10 +1,11 @@
 import type { City } from './City.js';
 import { InteriorBuilder } from './Interiors.js';
 import { SUBURB } from '../../shared/homes.js';
+import { buildHomes } from './Homes.js';
 
 /**
- * Solstice Heights: the avenue east of downtown where players' homes will be sold. Until
- * then it is open land behind its entrance arch, kept clear of trees and villages.
+ * Solstice Heights: the avenue east of downtown where players buy homes, behind its
+ * entrance arch, kept clear of trees and villages.
  */
 export function buildSuburb(city: City) {
   city.reserved.push({ x: SUBURB.x, z: SUBURB.z, radius: SUBURB.radius });
@@ -30,4 +31,5 @@ export function buildSuburb(city: City) {
       SUBURB.street.z + side * 8.3 + 0.3,
       city.materials.metal,
     );
+  buildHomes(city);
 }

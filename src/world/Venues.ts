@@ -18,7 +18,7 @@ export interface StaffSpot extends Point3 {
 /** A walk-in place with gameplay hooks: who works there and where things happen. */
 export interface Venue {
   id: string;
-  kind: 'bank' | 'store' | 'safehouse' | 'gunshop' | 'clothes' | 'lab';
+  kind: 'bank' | 'store' | 'pizzeria' | 'safehouse' | 'gunshop' | 'clothes' | 'lab';
   name: string;
   /** Map icon and street door position. */
   x: number;

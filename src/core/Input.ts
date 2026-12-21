@@ -49,6 +49,7 @@ export class Input {
       KeyR: 'reload',
       KeyH: 'horn',
       Space: 'jump',
+      KeyX: 'dodge',
       KeyY: 'accept',
       KeyN: 'decline',
       Digit1: 'weapon1',

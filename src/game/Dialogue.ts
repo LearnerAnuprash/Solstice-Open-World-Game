@@ -142,6 +142,16 @@ export const LINES = {
     "Evening. Body armor's behind the counter if you need it.",
     "Hey. Everything's on the shelves, first aid's up front.",
   ],
+  cookGreeting: [
+    'Hey, come in! Slices are fresh out of the oven.',
+    "Grab a booth or take it to go. What'll it be?",
+    "Pepperoni's just out. Best in the bay.",
+  ],
+  slice: [
+    "Here you go. Careful, it's hot.",
+    'Enjoy. Folded, like a local.',
+    'One slice, extra cheese. On the house next time. Maybe.',
+  ],
   gunsmith: [
     'Cash only. Ammo is by the box.',
     'Looking for protection? Step up to the counter.',

@@ -29,6 +29,8 @@ export interface Lift {
   bottom: Point3 & { angle: number };
   top: Point3 & { angle: number };
   name: string;
+  /** What the prompt says going up and down (roof stairs by default). */
+  prompts?: { up: string; down: string };
 }
 
 /** The climber's feet out from the rails, and the rung spacing. */

@@ -18,6 +18,7 @@ import { PRISM } from './Architecture.js';
 import { seededRandom } from '../core/math.js';
 import { buildGunStall } from './Venues.js';
 import type { Species } from './Vegetation.js';
+import { buildBackcountry } from './Backcountry.js';
 
 const SNOW = new THREE.Color(0xeef2f6);
 
@@ -338,6 +339,7 @@ export function createRegion(city: City) {
   }
   for (const road of passes) addRoad(city, road);
   wilds(city, rocks, nearRoad);
+  buildBackcountry(city, nearRoad);
 }
 
 /**

@@ -349,12 +349,86 @@ export class Avatar {
       .multiply(joint.parent)
       .multiply(joint.rest);
   }
+  /** What the right hand holds, for turning a blade. */
+  private weapon: THREE.Object3D | null = null;
   mountWeapon(weapon: THREE.Group, sword = false) {
     const hand = this.joints.get('hand_r')!.bone;
     const rotation = this.animator?.socketRotation(sword);
     hand.add(weapon);
     weapon.position.set(0, 0.045, 0);
     weapon.quaternion.copy(rotation ?? new THREE.Quaternion());
+    this.weapon = weapon;
+  }
+  private readonly blade = new THREE.Vector3();
+  private readonly aim = new THREE.Vector3();
+  /**
+   * Turn the right wrist so a held blade points along `direction` (world), blended over
+   * this frame's pose by `weight`. The blade runs along the weapon's own +y.
+   */
+  aimBlade(direction: THREE.Vector3, weight = 1) {
+    const hand = this.joints.get('hand_r')?.bone;
+    if (!hand || !this.weapon || weight <= 0) return;
+    this.weapon.updateWorldMatrix(true, false);
+    this.weapon.getWorldQuaternion(this.handWorld);
+    this.blade.set(0, 1, 0).applyQuaternion(this.handWorld);
+    this.ikTurn.setFromUnitVectors(this.blade, this.aim.copy(direction).normalize());
+    this.ikTurn.slerp(this.identity, 1 - weight);
+    this.rotateWorld(hand, this.ikTurn);
+  }
+  /** A direction given in the avatar's own frame (−z ahead, +x to its right), in the world. */
+  private own(x: number, y: number, z: number, target: THREE.Vector3) {
+    this.root.getWorldQuaternion(this.aimWorld);
+    return target.set(x, y, z).applyQuaternion(this.aimWorld);
+  }
+  private readonly guardPoint = new THREE.Vector3();
+  private readonly guardPole = new THREE.Vector3();
+  private readonly forearm = new THREE.Vector3();
+  /**
+   * The sword in hand, after the animation: carried at ease with its point down and
+   * ahead, raised across the body to block, or pointed straight ahead for a thrust.
+   */
+  private holdSword(state: Partial<RigState>) {
+    const move = state.move;
+    if (move?.point) {
+      // The cross punch's arm is out from 0.2 s to 0.55 s of its clip.
+      const t = move.time;
+      const weight =
+        THREE.MathUtils.smoothstep(t, 0.08, 0.2) * (1 - THREE.MathUtils.smoothstep(t, 0.55, 0.8));
+      this.aimBlade(this.own(0.02, -0.06, -1, this.aim), weight);
+      return;
+    }
+    if (move || state.flinch) return;
+    if (state.block) {
+      // A high guard: the hand before the right shoulder, the blade slanting up across.
+      this.root.updateWorldMatrix(true, false);
+      this.root.localToWorld(this.guardPoint.set(0.2, 1.28, -0.4));
+      this.reach('r', this.guardPoint, this.own(1, -0.8, 0.3, this.guardPole));
+      this.aimBlade(this.own(-0.72, 0.62, -0.3, this.aim));
+      return;
+    }
+    if (state.stance) return;
+    // At ease: the point ahead and down, swaying a little with the forearm's swing
+    // (measured from hanging straight down) rather than following it up past the shoulder.
+    const lower = this.joints.get('lowerarm_r')?.bone,
+      hand = this.joints.get('hand_r')?.bone;
+    if (!lower || !hand) return;
+    hand.updateWorldMatrix(true, false);
+    lower.getWorldPosition(this.forearm);
+    hand.getWorldPosition(this.blade);
+    this.forearm.subVectors(this.blade, this.forearm);
+    this.root.getWorldQuaternion(this.aimWorld);
+    this.forearm.applyQuaternion(this.aimWorld.invert());
+    const swing = Math.atan2(-this.forearm.z, -this.forearm.y);
+    const pitch = 0.6 - THREE.MathUtils.clamp(swing * 0.35, -0.35, 0.45);
+    this.aimBlade(this.own(0.12, -Math.sin(pitch), -Math.cos(pitch), this.aim));
+  }
+  /** Fists up by the face to soak up a blow. */
+  private holdFists() {
+    this.root.updateWorldMatrix(true, false);
+    this.root.localToWorld(this.guardPoint.set(-0.12, 1.52, -0.26));
+    this.reach('l', this.guardPoint, this.own(-1, -1, 0, this.guardPole), 0.85);
+    this.root.localToWorld(this.guardPoint.set(0.12, 1.52, -0.26));
+    this.reach('r', this.guardPoint, this.own(1, -1, 0, this.guardPole), 0.85);
   }
   pose(
     phase: number,
@@ -371,6 +445,8 @@ export class Avatar {
       this.turned.clear();
       this.animator.update(dt, { speed, armed, attack, airborne, ...extra });
       if (armed && (extra.aiming || attack) && extra.pitch) this.turn('spine_02', -extra.pitch);
+      if (!extra.dead && extra.sword && !armed) this.holdSword(extra);
+      else if (!extra.dead && extra.block && !extra.move) this.holdFists();
       return;
     }
     const stride = Math.min(0.75, speed * 0.09),

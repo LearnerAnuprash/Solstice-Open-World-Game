@@ -1,7 +1,7 @@
 Vehicle models converted by scripts/prepare-vehicles.mjs. Each file was rotated, scaled,
 merged by surface and given wheel pivots; the shapes are the authors' work.
 CC-BY licenses require this attribution: https://creativecommons.org/licenses/by/3.0/
-and https://creativecommons.org/licenses/by/4.0/. Kenney models are CC0 (public domain).
+and https://creativecommons.org/licenses/by/4.0/. The taxi is the sedan, painted.
 
 audi-r8.glb
   PP SuperCar01 Audi R8, Pink Planet Studios (user-supplied; see ASSETS.md)
@@ -56,22 +56,22 @@ motorcycle.glb
   License: CC-BY 3.0
   Source: https://poly.pizza/m/0lBe-ApqJs4
 
-taxi.glb
-  "Car Kit · taxi" by Kenney (kenney.nl)
-  License: CC0 1.0
-  Source: https://kenney.nl/assets/car-kit
-
-sedan.glb
-  "Car Kit · sedan" by Kenney (kenney.nl)
-  License: CC0 1.0
-  Source: https://kenney.nl/assets/car-kit
-
-suv.glb
-  "Car Kit · suv-luxury" by Kenney (kenney.nl)
-  License: CC0 1.0
-  Source: https://kenney.nl/assets/car-kit
+compact.glb
+  "Cars pack · Car_01" from Cars.zip, supplied by the project owner
+  License: user-supplied (see ASSETS.md)
 
 van.glb
-  "Car Kit · van" by Kenney (kenney.nl)
-  License: CC0 1.0
-  Source: https://kenney.nl/assets/car-kit
+  "Cars pack · Car_02" from Cars.zip, supplied by the project owner
+  License: user-supplied (see ASSETS.md)
+
+sedan.glb
+  "Cars pack · Car_03" from Cars.zip, supplied by the project owner
+  License: user-supplied (see ASSETS.md)
+
+coupe.glb
+  "Cars pack · Car_04" from Cars.zip, supplied by the project owner
+  License: user-supplied (see ASSETS.md)
+
+suv.glb
+  "Cars pack · Car_05" from Cars.zip, supplied by the project owner
+  License: user-supplied (see ASSETS.md)

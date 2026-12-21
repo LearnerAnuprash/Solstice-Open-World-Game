@@ -30,14 +30,15 @@ npm run dev
 | Key                | Action                                                                                                |
 | ------------------ | ----------------------------------------------------------------------------------------------------- |
 | W A S D / arrows   | Drive or walk                                                                                         |
-| Shift              | Nitro in a car, sprint on foot                                                                        |
+| Shift              | Nitro in a car, sprint on foot, hold your breath in the sniper scope                                  |
 | Space              | Handbrake in a car, jump on foot, leap at or push off a tree                                          |
 | E                  | Get in or out of a vehicle, climb a tree or ladder, take the stairs to a roof, shop, rob, drill, rest |
 | Q                  | Ride along as a passenger (online)                                                                    |
 | Y / N              | Accept or decline a job someone offers you                                                            |
 | Mouse              | Look around                                                                                           |
-| Right mouse (hold) | Aim, or look through the sniper scope                                                                 |
-| Left mouse / F     | Shoot or strike                                                                                       |
+| Right mouse (hold) | Aim, look through the sniper scope, or guard with a sword or fists                                    |
+| Left mouse / F     | Shoot or strike (hold for a combo)                                                                    |
+| X                  | Dodge roll                                                                                            |
 | Mouse wheel        | Switch between the weapons you carry                                                                  |
 | 1 to 9             | Pick a weapon you carry (1 is always your fists)                                                      |
 | R                  | Reload                                                                                                |
@@ -56,7 +57,7 @@ If you enjoy Solstice, you can support it on [Patreon](https://www.patreon.com/c
 
 ### More
 
-How the game works, and how to build and deploy it: [AGENTS.md](AGENTS.md). Credits for the models and textures: [ASSETS.md](ASSETS.md). Both are in English.
+How the game works, and how to build and deploy it: [AGENTS.md](AGENTS.md). Credits for the models, textures and sounds: [ASSETS.md](ASSETS.md). Both are in English.
 
 </details>
 
@@ -82,14 +83,15 @@ npm run dev
 | 按键             | 作用                                                           |
 | ---------------- | -------------------------------------------------------------- |
 | W A S D / 方向键 | 驾驶或行走                                                     |
-| Shift            | 驾车时使用氮气加速，步行时冲刺                                 |
+| Shift            | 驾车时使用氮气加速，步行时冲刺，使用狙击镜时屏住呼吸           |
 | 空格键           | 驾车时拉手刹，步行时跳跃，跳向树干或从树上跳开                 |
 | E                | 上下车、爬树或爬梯子、走楼梯上屋顶、购物、抢劫、钻开金库、休息 |
 | Q                | 作为乘客搭车（在线）                                           |
 | Y / N            | 接受或拒绝别人给你的任务                                       |
 | 移动鼠标         | 环顾四周                                                       |
-| 按住鼠标右键     | 瞄准，或使用狙击镜                                             |
-| 鼠标左键 / F     | 射击或攻击                                                     |
+| 按住鼠标右键     | 瞄准、使用狙击镜，或用剑或拳头格挡                             |
+| 鼠标左键 / F     | 射击或攻击（按住可连击）                                       |
+| X                | 翻滚闪避                                                       |
 | 鼠标滚轮         | 切换携带的武器                                                 |
 | 1 到 9           | 选择携带的武器（1 始终是拳头）                                 |
 | R                | 装弹                                                           |
@@ -108,7 +110,7 @@ npm run dev
 
 ### 更多信息
 
-游戏的运作原理、构建和部署方法：[AGENTS.md](AGENTS.md)。模型和贴图的来源：[ASSETS.md](ASSETS.md)。这两份文件均为英文。
+游戏的运作原理、构建和部署方法：[AGENTS.md](AGENTS.md)。模型、贴图和音效的来源：[ASSETS.md](ASSETS.md)。这两份文件均为英文。
 
 </details>
 
@@ -134,14 +136,15 @@ npm run dev
 | कि                         | काम                                                                                 |
 | -------------------------- | ----------------------------------------------------------------------------------- |
 | W A S D / एरो कि           | गाडी चलाउने वा हिँड्ने                                                                  |
-| Shift                      | गाडीमा नाइट्रो, पैदल हुँदा दौडने                                                         |
+| Shift                      | गाडीमा नाइट्रो, पैदल हुँदा दौडने, स्नाइपर स्कोप हेर्दा सास रोक्ने                              |
 | Space                      | गाडीमा ह्यान्डब्रेक, पैदल हुँदा उफ्रने, रूखमा हाम फाल्ने वा रूखबाट हाम फाल्ने                      |
 | E                          | गाडी चढ्ने वा ओर्लने, रूख वा भर्‍याङ चढ्ने, सिँढीबाट छतमा जाने, किन्ने, लुट्ने, ड्रिल गर्ने, आराम गर्ने |
 | Q                          | यात्रु भएर गाडीमा बस्ने (अनलाइन)                                                        |
 | Y / N                      | कसैले दिएको काम स्वीकार वा अस्वीकार गर्ने                                                 |
 | माउस चलाउने                 | वरिपरि हेर्ने                                                                          |
-| माउसको दायाँ बटन (थिचिराख्ने) | निसाना लगाउने वा स्नाइपर स्कोप हेर्ने                                                     |
-| माउसको बायाँ बटन / F        | गोली हान्ने वा प्रहार गर्ने                                                              |
+| माउसको दायाँ बटन (थिचिराख्ने) | निसाना लगाउने, स्नाइपर स्कोप हेर्ने, वा तरबार वा मुक्काले बचाउ गर्ने                           |
+| माउसको बायाँ बटन / F        | गोली हान्ने वा प्रहार गर्ने (लगातार प्रहारका लागि थिचिराख्नुहोस्)                            |
+| X                          | गुल्टिएर छल्ने                                                                          |
 | माउसको ह्वील                | आफूसँग भएका हतियार बदल्ने                                                               |
 | 1 देखि 9                    | आफूसँग भएको हतियार छान्ने (1 सधैँ मुक्का हो)                                                |
 | R                          | गोली भर्ने                                                                            |
@@ -160,7 +163,7 @@ Solstice मन पर्‍यो भने [Patreon](https://www.patreon.com/c
 
 ### थप जानकारी
 
-खेलले कसरी काम गर्छ, र यसलाई कसरी बिल्ड र डिप्लोय गर्ने: [AGENTS.md](AGENTS.md)। मोडल र टेक्स्चरका स्रोत: [ASSETS.md](ASSETS.md)। यी दुवै फाइल अङ्ग्रेजीमा छन्।
+खेलले कसरी काम गर्छ, र यसलाई कसरी बिल्ड र डिप्लोय गर्ने: [AGENTS.md](AGENTS.md)। मोडल, टेक्स्चर र आवाजका स्रोत: [ASSETS.md](ASSETS.md)। यी दुवै फाइल अङ्ग्रेजीमा छन्।
 
 </details>
 
@@ -186,14 +189,15 @@ npm run dev
 | Tecla                              | Acción                                                                                                                 |
 | ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
 | W A S D / flechas                  | Conducir o caminar                                                                                                     |
-| Shift                              | Nitro en coche, correr a pie                                                                                           |
+| Shift                              | Nitro en coche, correr a pie, contener la respiración al usar la mira                                                  |
 | Espacio                            | Freno de mano en coche, saltar a pie, saltar hacia un árbol o desde él                                                 |
 | E                                  | Subir o bajar de un vehículo, trepar a un árbol o una escalera, subir a la azotea, comprar, robar, taladrar, descansar |
 | Q                                  | Ir de pasajero (en línea)                                                                                              |
 | Y / N                              | Aceptar o rechazar un trabajo que te ofrezcan                                                                          |
 | Mover el ratón                     | Mirar alrededor                                                                                                        |
-| Botón derecho del ratón (mantener) | Apuntar o usar la mira del rifle de francotirador                                                                      |
-| Botón izquierdo del ratón / F      | Disparar o golpear                                                                                                     |
+| Botón derecho del ratón (mantener) | Apuntar, usar la mira del rifle de francotirador o cubrirse con la espada o los puños                                  |
+| Botón izquierdo del ratón / F      | Disparar o golpear (mantener para un combo)                                                                            |
+| X                                  | Esquivar rodando                                                                                                       |
 | Rueda del ratón                    | Cambiar entre las armas que llevas                                                                                     |
 | 1 a 9                              | Elegir un arma de las que llevas (1 siempre son los puños)                                                             |
 | R                                  | Recargar                                                                                                               |
@@ -212,7 +216,7 @@ Si te gusta Solstice, puedes apoyarlo en [Patreon](https://www.patreon.com/c/anu
 
 ### Más información
 
-Cómo funciona el juego y cómo compilarlo y desplegarlo: [AGENTS.md](AGENTS.md). Créditos de los modelos y las texturas: [ASSETS.md](ASSETS.md). Ambos están en inglés.
+Cómo funciona el juego y cómo compilarlo y desplegarlo: [AGENTS.md](AGENTS.md). Créditos de los modelos, las texturas y los sonidos: [ASSETS.md](ASSETS.md). Ambos están en inglés.
 
 </details>
 
@@ -240,14 +244,15 @@ Les touches correspondent à leur position sur un clavier QWERTY : sur un clavie
 | Touche                 | Action                                                                                                                              |
 | ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
 | W A S D / flèches      | Conduire ou marcher                                                                                                                 |
-| Maj                    | Nitro en voiture, sprint à pied                                                                                                     |
+| Maj                    | Nitro en voiture, sprint à pied, retenir son souffle dans la lunette                                                                |
 | Espace                 | Frein à main en voiture, saut à pied, sauter vers un arbre ou depuis un arbre                                                       |
 | E                      | Monter dans un véhicule ou en descendre, grimper à un arbre ou à une échelle, accéder au toit, acheter, braquer, percer, se reposer |
 | Q                      | Monter comme passager (en ligne)                                                                                                    |
 | Y / N                  | Accepter ou refuser une mission qu'on vous propose                                                                                  |
 | Déplacer la souris     | Regarder autour de soi                                                                                                              |
-| Clic droit (maintenir) | Viser, ou utiliser la lunette du fusil de précision                                                                                 |
-| Clic gauche / F        | Tirer ou frapper                                                                                                                    |
+| Clic droit (maintenir) | Viser, utiliser la lunette du fusil de précision, ou parer avec une épée ou les poings                                              |
+| Clic gauche / F        | Tirer ou frapper (maintenir pour un enchaînement)                                                                                   |
+| X                      | Esquiver en roulade                                                                                                                 |
 | Molette                | Changer d'arme parmi celles que vous portez                                                                                         |
 | 1 à 9                  | Choisir une arme que vous portez (1 correspond toujours aux poings)                                                                 |
 | R                      | Recharger                                                                                                                           |
@@ -266,6 +271,6 @@ Si Solstice vous plaît, vous pouvez le soutenir sur [Patreon](https://www.patre
 
 ### En savoir plus
 
-Le fonctionnement du jeu, sa compilation et son déploiement : [AGENTS.md](AGENTS.md). Les crédits des modèles et des textures : [ASSETS.md](ASSETS.md). Ces deux fichiers sont en anglais.
+Le fonctionnement du jeu, sa compilation et son déploiement : [AGENTS.md](AGENTS.md). Les crédits des modèles, des textures et des sons : [ASSETS.md](ASSETS.md). Ces deux fichiers sont en anglais.
 
 </details>

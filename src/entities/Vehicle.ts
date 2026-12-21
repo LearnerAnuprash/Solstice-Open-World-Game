@@ -8,6 +8,72 @@ import { terrainHeight } from '../world/Terrain.js';
 import { VEHICLE_TYPES, type VehicleKind } from './VehicleTypes.js';
 import { Cockpit, EYES, type CabinKind } from './Cockpit.js';
 
+/**
+ * The photographed cars carry their paint as a mask in the atlas's alpha (255 keeps the
+ * photo, 128 is all paint; see vehicle-converter.browser.js). Masked texels take the car's
+ * color, shaded by how light the photo is there relative to the body's own color, so
+ * panel lines, dents and reflections survive the respray.
+ */
+const MASKED_PAINT = /* glsl */ `
+  vec4 paintTexel = texture2D( map, vMapUv );
+  float paintMask = clamp( ( 1.0 - paintTexel.a ) * 2.0, 0.0, 1.0 );
+  float paintShade = min( dot( paintTexel.rgb, vec3( 0.2126, 0.7152, 0.0722 ) ) / paintBase, 1.6 );
+  diffuseColor.rgb = mix( paintTexel.rgb, diffuseColor.rgb * paintShade, paintMask );
+`;
+/** This car's own copy of a model's paint, in its color. */
+function paintMaterial(source: THREE.MeshStandardMaterial, color: number) {
+  const paint = source.clone();
+  paint.color.setHex(color);
+  const base = source.userData.paintBase as number | undefined;
+  if (base && paint.map) {
+    paint.onBeforeCompile = (shader) => {
+      shader.uniforms.paintBase = { value: base };
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <common>', '#include <common>\nuniform float paintBase;')
+        .replace('#include <map_fragment>', MASKED_PAINT);
+    };
+    paint.customProgramCacheKey = () => 'masked-paint';
+  }
+  return paint;
+}
+const TAXI_YELLOW = 0xf2b81d;
+/** The lit TAXI sign on a cab's roof, drawn once. */
+let taxiSign: THREE.Mesh | null = null;
+function makeTaxiSign() {
+  if (taxiSign) return taxiSign.clone();
+  let map: THREE.Texture | null = null;
+  if (typeof document !== 'undefined') {
+    const canvas = document.createElement('canvas');
+    canvas.width = 128;
+    canvas.height = 32;
+    const g = canvas.getContext('2d')!;
+    g.fillStyle = '#ffd23a';
+    g.fillRect(0, 0, 128, 32);
+    g.fillStyle = '#16130a';
+    g.font = 'bold 24px sans-serif';
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.fillText('TAXI', 64, 17);
+    map = new THREE.CanvasTexture(canvas);
+    map.colorSpace = THREE.SRGBColorSpace;
+  }
+  taxiSign = new THREE.Mesh(
+    new THREE.BoxGeometry(0.62, 0.2, 0.22),
+    new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map,
+      emissive: 0xffc93a,
+      emissiveMap: map,
+      emissiveIntensity: 0.55,
+      roughness: 0.5,
+    }),
+  );
+  taxiSign.name = 'TAXI_SIGN';
+  return taxiSign.clone();
+}
+const spin = new THREE.Quaternion();
+const COLUMN = new THREE.Vector3(0, 0, 1);
+
 const rubber = new THREE.MeshStandardMaterial({ color: 0x12171e, roughness: 0.92 });
 const chrome = new THREE.MeshStandardMaterial({ color: 0xa9bdc1, metalness: 0.86, roughness: 0.2 });
 const dark = new THREE.MeshStandardMaterial({ color: 0x1a2531, metalness: 0.3, roughness: 0.35 });
@@ -299,14 +365,18 @@ export class Vehicle {
   /** Where a model's driver sits, relative to the cabin's default eye; zero until loaded. */
   private readonly eyeOffset = new THREE.Vector3();
   private wheelRadius = 0.38;
+  /** The model's steering wheel, turned with the steering; its resting orientation. */
+  private steeringWheel: THREE.Object3D | null = null;
+  private readonly steeringRest = new THREE.Quaternion();
   /** The interior shown by the first-person camera. */
   get cabin(): CabinKind {
     if (this.kind === 'motorcycle') return 'bike';
     if (this.kind === 'ambulance') return 'van';
-    // The Audi and the Ferrari 458 have modeled cabins; the rest get a fitted dashboard.
-    return this.referenceModel && (this.kind === 'sports' || this.kind === 'ferrari')
-      ? 'reference'
-      : 'car';
+    if (!this.referenceModel) return 'car';
+    // The Audi and the Ferrari 458 have textured cabins that only lack live dials; the
+    // photographed cars' cabins are complete, steering wheel and all.
+    if (this.kind === 'sports' || this.kind === 'ferrari') return 'reference';
+    return this.steeringWheel ? 'modeled' : 'car';
   }
   /** Show the driver's-seat interior for the first-person camera, or put it away. */
   setSeatView(on: boolean) {
@@ -367,16 +437,19 @@ export class Vehicle {
     this.wheels.length = 0;
     const model = source.clone(true);
     const paintable = this.kind !== 'police' && this.kind !== 'ambulance';
+    // One copy of the paint per car, shared by its body, doors and wheels.
+    let paint: THREE.MeshStandardMaterial | null = null;
     model.traverse((object) => {
       if (!(object instanceof THREE.Mesh)) return;
       object.castShadow = object.receiveShadow = true;
       const material = object.material as THREE.MeshStandardMaterial;
       if (material.name === 'paint' && paintable) {
-        const paint = material.clone();
-        paint.color.setHex(this.paintColor);
+        paint ??= paintMaterial(material, this.kind === 'taxi' ? TAXI_YELLOW : this.paintColor);
         object.material = paint;
       }
     });
+    this.steeringWheel = model.getObjectByName('STEERING') ?? null;
+    if (this.steeringWheel) this.steeringRest.copy(this.steeringWheel.quaternion);
     // Exported wheel coordinates are in the same meter-based frame as the body.
     const wheels: THREE.Object3D[] = [];
     model.traverse((object) => {
@@ -396,9 +469,12 @@ export class Vehicle {
     if (data.wheelRadius) this.wheelRadius = data.wheelRadius;
     const roof = new THREE.Vector3().fromArray(data.roof ?? [0, 1.3, 0]);
     const width = data.size?.[0] ?? 1.9;
-    // The driver sits on the left, just under the roof's highest point.
-    const eye =
-      this.kind === 'ambulance'
+    // The driver sits on the left, just under the roof's highest point; in a modeled cabin,
+    // behind the steering wheel.
+    const wheel = this.steeringWheel?.position;
+    const eye = wheel
+      ? new THREE.Vector3(wheel.x, wheel.y + 0.4, wheel.z + 0.5)
+      : this.kind === 'ambulance'
         ? new THREE.Vector3(-0.5, 1.86, -1.75)
         : this.kind === 'motorcycle'
           ? new THREE.Vector3(0, 1.42, 0.28)
@@ -427,6 +503,11 @@ export class Vehicle {
         this.body.add(light);
         this.emergencyLights.push(light);
       }
+    }
+    if (this.kind === 'taxi') {
+      const sign = makeTaxiSign();
+      sign.position.set(roof.x, roof.y + 0.09, roof.z + 0.1);
+      model.add(sign);
     }
     this.rider.visible = false;
     this.body.add(model);
@@ -581,6 +662,10 @@ export class Vehicle {
       wheel.rotation.x -= (this.speed * dt) / this.wheelRadius;
       if (wheel.position.z < 0) wheel.rotation.y = this.steering * 0.28;
     }
+    if (this.steeringWheel && this.controlled)
+      this.steeringWheel.quaternion
+        .copy(this.steeringRest)
+        .multiply(spin.setFromAxisAngle(COLUMN, this.steering * 2.3));
   }
   stop() {
     this.speed = 0;
