@@ -3,7 +3,7 @@
  * free of imports, so Node and Vite load it unchanged. Everything that arrives from the
  * network is validated with the parsers at the bottom before use.
  */
-export const PROTOCOL_VERSION = 6;
+export const PROTOCOL_VERSION = 7;
 
 /** Money rules both sides keep. */
 export const ECONOMY = Object.freeze({
@@ -107,6 +107,15 @@ export interface PlayerState {
   cops?: CopSnapshot;
   /** Up a tree. */
   climb?: ClimbPose;
+  /**
+   * A melee blow or dodge roll in progress: the move's name, a count that tells two alike
+   * apart, and how far into its clip it is (s).
+   */
+  move?: { name: string; n: number; at: number };
+  /** The guard up against blows. */
+  guard?: boolean;
+  /** In a fighting stance, with a blade or fists. */
+  ready?: boolean;
   /** The sender's clock (seconds) when this was taken, so others can replay it smoothly. */
   t?: number;
 }
@@ -306,7 +315,11 @@ export type ServerMessage =
       cars: CarInfo[];
       /** Pedestrians who are hurt or down right now. */
       peds: { i: number; health: number }[];
+      /** The houses of Solstice Heights that are owned, and by whom (see shared/homes.ts). */
+      homes: { lot: string; owner: string }[];
     }
+  /** Someone bought a house: every owner again. */
+  | { type: 'homes'; homes: { lot: string; owner: string }[] }
   | { type: 'join'; player: PlayerInfo }
   | { type: 'leave'; id: string }
   | { type: 'player'; player: PlayerInfo }
@@ -370,6 +383,8 @@ export type ClientMessage =
   /** This player hurt creature `i`. */
   | { type: 'creature-hit'; i: number; damage: number }
   | { type: 'pay'; to: string; amount: number }
+  /** Buy the house on this lot (see shared/homes.ts). */
+  | { type: 'buy-home'; lot: string }
   | { type: 'passive'; on: boolean }
   | { type: 'event'; text: string };
 
@@ -451,6 +466,21 @@ export function parseState(m: Obj): PlayerState | null {
   if (str(m.emote, 24) && /^[a-z]+$/.test(m.emote)) state.emote = m.emote;
   const cops = parseCops(m.cops);
   if (cops) state.cops = cops;
+  const move = m.move;
+  if (
+    isObj(move) &&
+    str(move.name, 12) &&
+    /^[a-z]+$/.test(move.name) &&
+    finite(move.n) &&
+    finite(move.at)
+  )
+    state.move = {
+      name: move.name,
+      n: Math.max(0, Math.min(999, Math.floor(move.n))),
+      at: Math.max(0, Math.min(5, move.at)),
+    };
+  if (m.guard === true) state.guard = true;
+  if (m.ready === true) state.ready = true;
   const climb = m.climb;
   if (
     isObj(climb) &&
@@ -677,6 +707,11 @@ export function parseClientMessage(raw: unknown): ClientMessage | null {
     case 'pay':
       return str(m.to, 64) && finite(m.amount) && m.amount >= 1
         ? { type: 'pay', to: m.to, amount: Math.min(LIMITS.maxPayment, Math.floor(m.amount)) }
+        : null;
+    case 'buy-home':
+      // The server checks the lot exists (shared/homes.ts); this module imports nothing.
+      return typeof m.lot === 'string' && /^heights-\d{1,2}$/.test(m.lot)
+        ? { type: 'buy-home', lot: m.lot }
         : null;
     case 'passive':
       return typeof m.on === 'boolean' ? { type: 'passive', on: m.on } : null;

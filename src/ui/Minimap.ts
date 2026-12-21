@@ -116,6 +116,13 @@ export const LEGEND: readonly {
   { color: '#96d7fa', label: 'S', icon: 'school', title: 'School', detail: 'A quiet landmark.' },
   { color: '#89e9df', label: '◆', icon: 'store', title: 'Store', detail: 'Shop, or hold it up.' },
   {
+    color: '#ffb36b',
+    label: '◔',
+    icon: 'pizza',
+    title: 'Pizzeria',
+    detail: 'A hot slice puts you back on your feet.',
+  },
+  {
     color: '#ff9a5c',
     label: '⌖',
     icon: 'gunshop',
@@ -213,6 +220,8 @@ export class Minimap {
   private readonly terrain = document.createElement('canvas');
   private readonly tooltip: HTMLElement;
   private readonly staticIcons: Blip[] = [];
+  /** The player's own house in Solstice Heights, once bought. */
+  private home: Blip | null = null;
   private blips: readonly Blip[] = [];
   private route: readonly Position2D[] | null = null;
   private routeColor = '#e07dff';
@@ -267,6 +276,12 @@ export class Minimap {
         icon: 'store',
         detail: 'Store · buy supplies, or hold it up.',
       },
+      pizzeria: {
+        color: '#ffb36b',
+        label: '◔',
+        icon: 'pizza',
+        detail: 'Slice of the Bay · a slice heals you, or hold up the till.',
+      },
       gunshop: {
         color: '#ff9a5c',
         label: '⌖',
@@ -314,6 +329,18 @@ export class Minimap {
         title: village.name,
         detail: 'Creature village · defeat creatures for XP.',
       });
+    for (const site of city.wildSites)
+      this.staticIcons.push({
+        x: site.x,
+        z: site.z,
+        color: '#d6b48a',
+        icon: site.kind,
+        title: site.name,
+        detail:
+          site.kind === 'cabin'
+            ? 'A log cabin far out in the downs · rest in its bed.'
+            : 'A fire lookout above the forest · climb its stairs for the view.',
+      });
     this.staticIcons.push({
       x: 2420,
       z: -3260,
@@ -357,6 +384,20 @@ export class Minimap {
   setRoute(route: readonly Position2D[] | null, color = '#e07dff') {
     this.route = route;
     this.routeColor = color;
+  }
+  /** Show the player's house (or none). */
+  setHome(point: Position2D | null, title = 'Your house') {
+    this.home = point
+      ? {
+          x: point.x,
+          z: point.z,
+          color: '#ffd98a',
+          label: '⌂',
+          icon: 'safehouse',
+          title,
+          detail: 'Your house · the door opens for you; rest in the bed upstairs.',
+        }
+      : null;
   }
   setWaypoint(point: Position2D | null) {
     this.waypoint = point ? { x: point.x, z: point.z } : null;
@@ -463,6 +504,7 @@ export class Minimap {
       this.icon(ctx, x, y, blip, r, heading);
     };
     for (const blip of this.staticIcons) pin(blip, 7);
+    if (this.home) pin(this.home, 7);
     for (const blip of this.blips) pin(blip, blip.ring ? 8 : 7);
     if (this.waypoint) pin(this.waypointBlip(), 8);
     // North, on the edge.
@@ -549,6 +591,7 @@ export class Minimap {
         });
     };
     for (const blip of this.staticIcons) draw(blip, r);
+    if (this.home) draw(this.home, r);
     for (const blip of this.blips) draw(blip, blip.ring ? r + 2 : r);
     if (this.waypoint) draw(this.waypointBlip(), r + 2);
     const me = toScreen(position.x, position.z);

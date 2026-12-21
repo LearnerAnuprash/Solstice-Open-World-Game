@@ -8,7 +8,7 @@
  *   kind      game vehicle kind, also the output file name
  *   file      source file name inside Assets_Reference/vehicles/
  *   url       where `fetch-vehicle-assets` downloads it from; sha256 pins the exact bytes
- *   zip       when the file is a member of a downloaded archive (Kenney Car Kit)
+ *   zip       when the file is a member of a downloaded archive: { url, sha256, member }
  *   length    target length in meters; the model is scaled uniformly to it
  *   rotateY   radians applied first, so the nose ends up facing -Z (the game's forward)
  *   wheels    regular expression matching wheel nodes (each becomes a spinning pivot)
@@ -18,24 +18,33 @@
  *   squash    extra x (width) and y (height) factors for toy-proportioned sources
  *   glass     material names that are windows
  *   lamps     material names that glow: headlights (head) and taillights (tail)
+ *   supplied  the user-supplied archive the file comes from; `file` is then relative to
+ *             Assets_Reference/unpacked/ (see unpack-supplied-assets.mjs), nothing is fetched
+ *   paintMask a photographed atlas's body color: { color, tolerance, high } finds the paint
+ *   steering  regular expression matching the steering wheel (becomes the STEERING pivot)
+ *   standardize  convert the source's physical materials to cheaper standard ones
  */
 const POLY = 'https://static.poly.pizza/';
-const KENNEY = 'https://opengameart.org/sites/default/files/kenney_car-kit_3.1.zip';
-const KENNEY_SHA = 'fac7dacac5c7874348cf19729af3ef205f3d366493edaf0a827d93f4fdf3d0c4';
-const kenney = (kind, model, length, extra = {}) => ({
+/**
+ * The photo-textured cars from the project owner's Cars pack (Cars.zip, see ASSETS.md): a
+ * model with its cabin modeled (seats, dashboard, steering wheel), so the windows are glass.
+ */
+const supplied = (kind, n, length, paintMask) => ({
   kind,
-  file: `kenney/${model}.glb`,
-  zip: { url: KENNEY, sha256: KENNEY_SHA, member: `Models/GLB format/${model}.glb` },
-  title: `Car Kit · ${model}`,
-  author: 'Kenney (kenney.nl)',
-  license: 'CC0 1.0',
-  page: 'https://kenney.nl/assets/car-kit',
+  supplied: 'Cars.zip',
+  file: `cars/Models/Car_0${n}_Interior.glb`,
+  title: `Cars pack · Car_0${n}`,
+  author: 'supplied by the project owner',
+  license: 'user-supplied (see ASSETS.md)',
+  page: 'Assets_Reference/Cars.zip',
   length,
   rotateY: Math.PI,
-  wheels: '^wheel-',
-  // Kenney's toy proportions are about 1.6 times too tall and wide for a real car.
-  squash: { x: 0.74, y: 0.64 },
-  ...extra,
+  wheels: '^Tire',
+  steering: '^flywheel',
+  paint: [`Car_0${n}`],
+  paintMask,
+  glass: ['Glass'],
+  standardize: true,
 });
 
 export const VEHICLE_SOURCES = [
@@ -192,8 +201,26 @@ export const VEHICLE_SOURCES = [
     rotateY: Math.PI / 2,
     paint: ['039BE5'],
   },
-  kenney('taxi', 'taxi', 4.6),
-  kenney('sedan', 'sedan', 4.5),
-  kenney('suv', 'suv-luxury', 4.8),
-  kenney('van', 'van', 5.1),
+  supplied('compact', 1, 4.1, { color: '#6e7f86', tolerance: 0.06, high: 2.1 }),
+  supplied('van', 2, 5.2, { color: '#546679', tolerance: 0.05, high: 1.6 }),
+  supplied('sedan', 3, 4.62, { color: '#a6b1b3', tolerance: 0.05, high: 1.6 }),
+  supplied('coupe', 4, 4.75, { color: '#d5d2cb', tolerance: 0.05, high: 1.3 }),
+  supplied('suv', 5, 5.1, { color: '#c4c8cb', tolerance: 0.05, high: 1.35 }),
 ];
+
+/** public/assets/vehicles/CREDITS.txt: the attribution the CC-BY licenses require. */
+export function vehicleCredits() {
+  const credits = VEHICLE_SOURCES.map((entry) =>
+    entry.supplied
+      ? `${entry.kind}.glb\n  "${entry.title}" from ${entry.supplied}, supplied by the project owner\n  License: ${entry.license}\n`
+      : `${entry.kind}.glb\n  "${entry.title}" by ${entry.author}\n  License: ${entry.license}\n  Source: ${entry.page}\n`,
+  ).join('\n');
+  return (
+    `Vehicle models converted by scripts/prepare-vehicles.mjs. Each file was rotated, scaled,\n` +
+    `merged by surface and given wheel pivots; the shapes are the authors' work.\n` +
+    `CC-BY licenses require this attribution: https://creativecommons.org/licenses/by/3.0/\n` +
+    `and https://creativecommons.org/licenses/by/4.0/. The taxi is the sedan, painted.\n\n` +
+    `audi-r8.glb\n  PP SuperCar01 Audi R8, Pink Planet Studios (user-supplied; see ASSETS.md)\n\n` +
+    credits
+  );
+}

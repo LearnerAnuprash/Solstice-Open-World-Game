@@ -54,7 +54,7 @@ test('drive, walk, re-enter, map, clock and pause work without runtime errors or
   expect(initial.creatures).toBe(16);
   expect(initial.villageHouses).toBeGreaterThan(8);
   expect(initial.referenceVehicles).toBeGreaterThanOrEqual(8);
-  expect(initial.vehicleTypes).toHaveLength(15);
+  expect(initial.vehicleTypes).toHaveLength(17);
   expect(initial.landmarks.filter((l) => l.kind === 'hospital')).toHaveLength(2);
   expect(initial.pedestrians).toBe(112);
   expect(initial.buildings).toBeGreaterThan(244);

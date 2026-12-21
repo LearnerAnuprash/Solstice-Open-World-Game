@@ -66,11 +66,94 @@ function extract(mesh, transform) {
   return parts;
 }
 
+const srgbToLinear = (c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+const masked = new Map();
+/**
+ * A photographed atlas whose body color is baked in: the paint is found by color (close to
+ * the body's own hue, neither much darker nor much brighter) and written into the alpha
+ * channel, which the game reads as "take the car's paint here". Alpha runs from 255 (keep
+ * the photo) down to 128 (all paint), never lower, so the browser's premultiplied canvas
+ * keeps the color underneath intact. The mask is softened so panel edges blend.
+ */
+function paintMask(texture, mask) {
+  if (masked.has(texture)) return masked.get(texture);
+  const image = texture.image;
+  const canvas = document.createElement('canvas');
+  canvas.width = image.width;
+  canvas.height = image.height;
+  const g = canvas.getContext('2d', { willReadFrequently: true });
+  g.drawImage(image, 0, 0);
+  const data = g.getImageData(0, 0, canvas.width, canvas.height);
+  const px = data.data;
+  const body = new THREE.Color(mask.color);
+  const [br, bg, bb] = [body.r * 255, body.g * 255, body.b * 255];
+  const lb = 0.299 * br + 0.587 * bg + 0.114 * bb;
+  const sum = br + bg + bb;
+  const [cr, cg] = [br / sum, bg / sum];
+  const { width, height } = canvas;
+  let weight = new Float32Array(width * height);
+  for (let i = 0; i < weight.length; i++) {
+    const r = px[i * 4],
+      gr = px[i * 4 + 1],
+      b = px[i * 4 + 2];
+    const s = r + gr + b + 1e-3;
+    const l = (0.299 * r + 0.587 * gr + 0.114 * b) / lb;
+    const near = Math.max(0, 1 - Math.hypot(r / s - cr, gr / s - cg) / mask.tolerance);
+    const dark = Math.min(1, Math.max(0, (l - 0.4) / 0.15));
+    const bright = Math.min(1, Math.max(0, (mask.high - l) / 0.2));
+    weight[i] = near * dark * bright;
+  }
+  // A 7 x 7 box blur, then a soft threshold: specks vanish and panels fill in.
+  for (const horizontal of [true, false]) {
+    const out = new Float32Array(weight.length);
+    for (let y = 0; y < height; y++)
+      for (let x = 0; x < width; x++) {
+        let total = 0,
+          count = 0;
+        for (let k = -3; k <= 3; k++) {
+          const xx = horizontal ? x + k : x,
+            yy = horizontal ? y : y + k;
+          if (xx < 0 || yy < 0 || xx >= width || yy >= height) continue;
+          total += weight[yy * width + xx];
+          count++;
+        }
+        out[y * width + x] = total / count;
+      }
+    weight = out;
+  }
+  for (let i = 0; i < weight.length; i++) {
+    const v = Math.min(1, Math.max(0, (weight[i] * 255 - 90) / 80));
+    px[i * 4 + 3] = Math.round(255 - v * 127);
+  }
+  g.putImageData(data, 0, 0);
+  const result = new THREE.CanvasTexture(canvas);
+  result.flipY = texture.flipY;
+  result.colorSpace = THREE.SRGBColorSpace;
+  result.userData.mimeType = 'image/png';
+  // The body color's linear luminance: painted texels are shaded relative to it.
+  const base =
+    0.2126 * srgbToLinear(body.r) + 0.7152 * srgbToLinear(body.g) + 0.0722 * srgbToLinear(body.b);
+  masked.set(texture, { map: result, base: Number(base.toFixed(4)) });
+  return masked.get(texture);
+}
+
+/** Copy a loaded material's look into a plain MeshStandardMaterial (cheaper to shade). */
+function standard(material) {
+  const result = new THREE.MeshStandardMaterial();
+  for (const key of ['name', 'color', 'map', 'emissive', 'emissiveMap', 'emissiveIntensity'])
+    if (material[key] !== undefined)
+      result[key] = material[key]?.isColor ? material[key].clone() : material[key];
+  result.roughness = material.roughness ?? 0.6;
+  result.metalness = material.metalness ?? 0;
+  result.side = material.side;
+  return result;
+}
+
 /** Game-ready surfaces: recolorable paint, see-through glass and glowing lamps. */
 function tune(material, entry) {
   const name = material.name;
-  if (entry.paint?.includes(name))
-    return new THREE.MeshPhysicalMaterial({
+  if (entry.paint?.includes(name)) {
+    const paint = new THREE.MeshPhysicalMaterial({
       name: 'paint',
       color: 0xffffff,
       map: material.map ?? null,
@@ -79,17 +162,35 @@ function tune(material, entry) {
       clearcoat: 1,
       clearcoatRoughness: 0.1,
     });
-  const result = material.clone();
-  result.name = name || 'surface';
-  if (entry.glass?.includes(name)) {
-    result.name = 'glass';
-    result.transparent = true;
-    result.opacity = 0.5;
-    result.depthWrite = false;
-    result.roughness = 0.06;
-    result.metalness = 0.25;
-    result.color.multiplyScalar(0.6);
+    if (entry.paintMask && material.map) {
+      // A photographed body: the paint is a mask in the atlas, not the whole surface.
+      const { map, base } = paintMask(material.map, entry.paintMask);
+      Object.assign(paint, { map, metalness: 0.2, roughness: 0.42, clearcoat: 0.7 });
+      paint.side = material.side;
+      paint.userData.paintBase = base;
+      if (material.emissiveMap) {
+        paint.emissiveMap = material.emissiveMap;
+        paint.emissive = new THREE.Color(0xffffff);
+        paint.emissiveIntensity = 0.8;
+        material.emissiveMap.userData.mimeType = 'image/jpeg';
+      }
+    }
+    return paint;
   }
+  if (entry.glass?.includes(name))
+    return new THREE.MeshStandardMaterial({
+      name: 'glass',
+      color: new THREE.Color(material.color ?? 0xffffff).multiplyScalar(0.6),
+      transparent: true,
+      opacity: 0.5,
+      depthWrite: false,
+      roughness: 0.06,
+      metalness: 0.25,
+      side: material.side,
+    });
+  const result = entry.standardize ? standard(material) : material.clone();
+  result.name = name || 'surface';
+  if (entry.standardize && result.map) result.map.userData.mimeType = 'image/jpeg';
   if (entry.lamps?.head?.includes(name)) {
     result.name = 'headlight';
     result.emissive = new THREE.Color(0xfff1d0);
@@ -181,23 +282,79 @@ async function merge(parts, entry) {
   return meshes;
 }
 
+/**
+ * The steering wheel as its own pivot, STEERING, whose local z is the column: the game
+ * turns it about that axis. The column is the direction the rim's vertices vary least in
+ * (the rim's two long axes span its plane), pointing back toward the driver.
+ */
+async function steeringWheel(parts, entry) {
+  const points = [];
+  for (const part of parts) {
+    const position = part.geometry.attributes.position;
+    for (let i = 0; i < position.count; i++)
+      points.push(new THREE.Vector3().fromBufferAttribute(position, i));
+  }
+  const center = points
+    .reduce((sum, p) => sum.add(p), new THREE.Vector3())
+    .divideScalar(points.length);
+  const c = [0, 0, 0, 0, 0, 0, 0, 0, 0];
+  for (const p of points) {
+    const d = [p.x - center.x, p.y - center.y, p.z - center.z];
+    for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) c[i * 3 + j] += d[i] * d[j];
+  }
+  const multiply = (m, v) =>
+    new THREE.Vector3(
+      m[0] * v.x + m[1] * v.y + m[2] * v.z,
+      m[3] * v.x + m[4] * v.y + m[5] * v.z,
+      m[6] * v.x + m[7] * v.y + m[8] * v.z,
+    );
+  const dominant = (m, seed) => {
+    let v = seed.clone().normalize();
+    for (let k = 0; k < 64; k++) v = multiply(m, v).normalize();
+    return v;
+  };
+  const first = dominant(c, new THREE.Vector3(1, 0.3, 0.2));
+  const lambda = multiply(c, first).dot(first);
+  const deflated = c.map(
+    (value, k) =>
+      value -
+      lambda * [first.x, first.y, first.z][Math.floor(k / 3)] * [first.x, first.y, first.z][k % 3],
+  );
+  const second = dominant(deflated, new THREE.Vector3(0.2, 1, 0.3));
+  const axis = new THREE.Vector3().crossVectors(first, second).normalize();
+  if (axis.z < 0) axis.negate();
+  const orientation = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), axis);
+  const inverse = orientation.clone().invert();
+  for (const part of parts)
+    part.geometry.translate(-center.x, -center.y, -center.z).applyQuaternion(inverse);
+  const group = new THREE.Group();
+  group.name = 'STEERING';
+  group.position.copy(center);
+  group.quaternion.copy(orientation);
+  group.add(...(await merge(parts, entry)));
+  return group;
+}
+
 window.convertVehicle = async (entry) => {
-  const gltf = await loader.loadAsync(`/sources/${entry.file}`);
+  const gltf = await loader.loadAsync(`/${entry.supplied ? 'supplied' : 'sources'}/${entry.file}`);
   const scene = gltf.scene;
   scene.rotation.y = entry.rotateY ?? 0;
   scene.updateMatrixWorld(true);
   const drop = entry.drop ? new RegExp(entry.drop) : null;
   const wheelPattern = entry.wheels ? new RegExp(entry.wheels) : null;
+  const steeringPattern = entry.steering ? new RegExp(entry.steering) : null;
   const kept = [];
   scene.traverse((object) => {
     if (!object.isMesh || !object.visible) return;
-    let wheel = null;
+    let wheel = null,
+      steering = false;
     for (let node = object; node && node !== scene; node = node.parent) {
       if (drop?.test(node.name)) return;
       // The outermost match: multi-material meshes load as a group of same-named parts.
       if (wheelPattern?.test(node.name)) wheel = node;
+      if (steeringPattern?.test(node.name)) steering = true;
     }
-    kept.push({ mesh: object, wheel });
+    kept.push({ mesh: object, wheel, steering });
   });
   const bounds = new THREE.Box3();
   for (const { mesh } of kept) {
@@ -217,10 +374,12 @@ window.convertVehicle = async (entry) => {
   const bodyTransform = new THREE.Matrix4().makeScale(squash.x, squash.y, 1).multiply(transform);
 
   const body = [];
+  const steeringParts = [];
   const wheels = new Map();
-  for (const { mesh, wheel } of kept) {
+  for (const { mesh, wheel, steering } of kept) {
     const parts = extract(mesh, wheel ? transform : bodyTransform);
-    if (wheel) {
+    if (steering) steeringParts.push(...parts);
+    else if (wheel) {
       if (!wheels.has(wheel)) wheels.set(wheel, []);
       wheels.get(wheel).push(...parts);
     } else body.push(...parts);
@@ -231,6 +390,7 @@ window.convertVehicle = async (entry) => {
   bodyGroup.name = 'BODY';
   bodyGroup.add(...(await merge(body, entry)));
   car.add(bodyGroup);
+  if (steeringParts.length) car.add(await steeringWheel(steeringParts, entry));
   let wheelRadius = 0;
   const corners = new Set();
   for (const parts of wheels.values()) {

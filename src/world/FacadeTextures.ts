@@ -629,22 +629,3 @@ export function paintBooks(seed: number) {
   }
   return finish(element);
 }
-
-/** The barber's pole: red, white and blue stripes winding round it. */
-export function paintBarberPole() {
-  const { element, ctx } = canvas(128, 256);
-  ctx.fillStyle = '#f4f1ea';
-  ctx.fillRect(0, 0, 128, 256);
-  const stripes = ['#c8302a', '#f4f1ea', '#244a9a', '#f4f1ea'];
-  for (let k = -8; k < 16; k++) {
-    ctx.fillStyle = stripes[((k % 4) + 4) % 4];
-    ctx.beginPath();
-    ctx.moveTo(0, k * 32);
-    ctx.lineTo(128, k * 32 + 128);
-    ctx.lineTo(128, k * 32 + 160);
-    ctx.lineTo(0, k * 32 + 32);
-    ctx.closePath();
-    ctx.fill();
-  }
-  return finish(element);
-}

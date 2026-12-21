@@ -2047,24 +2047,85 @@ body > .settings {
 .scope-overlay {
   position: fixed;
   inset: 0;
-  background: radial-gradient(circle at center, transparent 0 30vmin, #0b1203f5 30.4vmin);
+  pointer-events: none;
+  /* The tube's dark rim, a lens edge that catches the light, and a vignette into it. */
+  background: radial-gradient(
+    circle at center,
+    transparent 0 26vmin,
+    #05080b33 29vmin,
+    #0b1a2299 31.2vmin,
+    #2c3a40 31.5vmin,
+    #050708 32.2vmin
+  );
+  animation: scope-in 0.18s ease-out;
 }
-.scope-overlay::before,
-.scope-overlay::after {
-  content: '';
+@keyframes scope-in {
+  from {
+    opacity: 0;
+    transform: scale(1.18);
+  }
+}
+.scope-reticle {
   position: absolute;
   top: 50%;
   left: 50%;
+  width: 64vmin;
+  height: 64vmin;
   transform: translate(-50%, -50%);
-  background: #0b1203;
+  /* Thick posts from the rim, a fine cross where they would meet, a red center dot. */
+  background:
+    radial-gradient(circle at center, #e5372bdd 0 0.28vmin, transparent 0.32vmin),
+    linear-gradient(#0b1203, #0b1203) center / 0.12vmin 34vmin no-repeat,
+    linear-gradient(#0b1203, #0b1203) center / 34vmin 0.12vmin no-repeat,
+    linear-gradient(#0b1203, #0b1203) top center / 0.9vmin 15vmin no-repeat,
+    linear-gradient(#0b1203, #0b1203) bottom center / 0.9vmin 15vmin no-repeat,
+    linear-gradient(#0b1203, #0b1203) left center / 15vmin 0.9vmin no-repeat,
+    linear-gradient(#0b1203, #0b1203) right center / 15vmin 0.9vmin no-repeat;
 }
-.scope-overlay::before {
-  width: 60vmin;
-  height: 1px;
+/* Mil dots along both hairs, for holding over at range. */
+.scope-dots {
+  position: absolute;
+  inset: 15vmin;
+  background:
+    radial-gradient(circle, #0b1203 0 0.32vmin, transparent 0.36vmin) center / 3.4vmin 100% repeat-x,
+    radial-gradient(circle, #0b1203 0 0.32vmin, transparent 0.36vmin) center / 100% 3.4vmin repeat-y;
+  mask:
+    linear-gradient(90deg, #000 45%, transparent 45% 55%, #000 55%),
+    linear-gradient(#000 45%, transparent 45% 55%, #000 55%);
+  mask-composite: add;
+  opacity: 0.85;
 }
-.scope-overlay::after {
-  width: 1px;
-  height: 60vmin;
+.scope-breath {
+  position: absolute;
+  bottom: 13vh;
+  left: 50%;
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  width: 180px;
+  transform: translateX(-50%);
+  color: #cfd8d2;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 1.6px;
+  opacity: 0.75;
+}
+.scope-breath span {
+  display: block;
+  width: 100%;
+  height: 3px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: #ffffff22;
+}
+.scope-breath i {
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: #9fd8c3;
+}
+.scope-breath.holding i {
+  background: #f1e3a1;
 }
 .encounter {
   position: absolute;

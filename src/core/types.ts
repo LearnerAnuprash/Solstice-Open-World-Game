@@ -45,6 +45,7 @@ export type Action =
   | 'pause'
   | 'horn'
   | 'jump'
+  | 'dodge'
   | 'reload'
   | 'weapon1'
   | 'weapon2'
@@ -91,6 +92,8 @@ export interface SaveData {
   ammo: number[];
   /** Outfits bought at the clothes shop; the starter outfits are everyone's. */
   outfits: string[];
+  /** The house bought in Solstice Heights (a lot id in shared/homes.ts), solo. */
+  home: string | null;
   playerName: string;
   netServer: string;
   netRoom: string;

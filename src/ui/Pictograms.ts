@@ -1,6 +1,6 @@
 /**
- * Small drawn icons for the map, its legend and the shop signs: a cross for the hospital,
- * a bowl and chopsticks for a noodle bar, scissors for a barber. Each is drawn in one color
+ * Small drawn icons for the map, its legend and the venue signs: a cross for the hospital,
+ * a slice for the pizzeria, a cabin for the one in the meadows. Each is drawn in one color
  * inside a square of `size` pixels centered on (x, y), so it reads on any badge.
  */
 export type PictogramName =
@@ -14,25 +14,15 @@ export type PictogramName =
   | 'police'
   | 'school'
   | 'store'
+  | 'pizza'
   | 'gunshop'
   | 'clothes'
   | 'lab'
   | 'safehouse'
   | 'village'
-  | 'noodles'
-  | 'pharmacy'
-  | 'barber'
-  | 'laundromat'
-  | 'taqueria'
-  | 'coffee'
-  | 'books'
-  | 'hardware'
-  | 'motel'
-  | 'club'
-  | 'arcade'
-  | 'surf'
-  | 'boutique'
-  | 'peak';
+  | 'peak'
+  | 'cabin'
+  | 'lookout';
 
 type Pen = CanvasRenderingContext2D;
 const TAU = Math.PI * 2;
@@ -217,196 +207,6 @@ const DRAW: Record<PictogramName, (c: Pen) => void> = {
       c.stroke();
     }
   },
-  noodles(c) {
-    c.beginPath();
-    c.moveTo(-0.9, -0.05);
-    c.lineTo(0.9, -0.05);
-    c.quadraticCurveTo(0.85, 0.75, 0, 0.78);
-    c.quadraticCurveTo(-0.85, 0.75, -0.9, -0.05);
-    c.fill();
-    c.fillRect(-0.32, 0.72, 0.64, 0.14);
-    c.lineWidth = 0.11;
-    c.lineCap = 'round';
-    for (const x of [0.05, 0.3]) {
-      c.beginPath();
-      c.moveTo(x - 0.15, -0.2);
-      c.lineTo(x + 0.45, -0.92);
-      c.stroke();
-    }
-    c.lineWidth = 0.09;
-    c.beginPath();
-    c.moveTo(-0.55, -0.15);
-    c.bezierCurveTo(-0.5, -0.5, -0.25, -0.5, -0.25, -0.15);
-    c.stroke();
-  },
-  pharmacy(c) {
-    c.save();
-    c.rotate(-Math.PI / 4);
-    roundRect(c, -0.36, -0.9, 0.72, 1.8, 0.36);
-    c.fill();
-    knockout(c, () => {
-      roundRect(c, -0.24, -0.78, 0.48, 0.74, 0.24);
-      c.fill();
-    });
-    c.restore();
-  },
-  barber(c) {
-    c.lineWidth = 0.15;
-    for (const s of [-1, 1]) {
-      c.beginPath();
-      c.arc(0.42 * s, 0.55, 0.26, 0, TAU);
-      c.stroke();
-      c.beginPath();
-      c.moveTo(0.3 * s, 0.32);
-      c.lineTo(-0.38 * s, -0.9);
-      c.lineTo(-0.12 * s, -0.88);
-      c.lineTo(0.12 * s, 0.3);
-      c.closePath();
-      c.fill();
-    }
-  },
-  laundromat(c) {
-    roundRect(c, -0.78, -0.88, 1.56, 1.76, 0.2);
-    c.fill();
-    knockout(c, () => {
-      c.beginPath();
-      c.arc(0, 0.12, 0.5, 0, TAU);
-      c.fill();
-      c.fillRect(-0.62, -0.72, 0.3, 0.14);
-    });
-    c.beginPath();
-    c.arc(0, 0.12, 0.3, 0.2, Math.PI - 0.2);
-    c.fill();
-  },
-  taqueria(c) {
-    c.beginPath();
-    c.arc(0, 0.35, 0.92, Math.PI, 0);
-    c.closePath();
-    c.fill();
-    knockout(c, () => {
-      c.beginPath();
-      c.arc(0, 0.35, 0.68, Math.PI, 0);
-      c.closePath();
-      c.fill();
-    });
-    for (const [x, r] of [
-      [-0.38, 0.2],
-      [0, 0.26],
-      [0.38, 0.2],
-    ]) {
-      c.beginPath();
-      c.arc(x, 0.15, r, Math.PI, 0);
-      c.fill();
-    }
-  },
-  coffee(c) {
-    c.beginPath();
-    c.moveTo(-0.75, -0.15);
-    c.lineTo(0.5, -0.15);
-    c.lineTo(0.42, 0.65);
-    c.quadraticCurveTo(-0.12, 0.85, -0.67, 0.65);
-    c.closePath();
-    c.fill();
-    c.lineWidth = 0.14;
-    c.beginPath();
-    c.arc(0.58, 0.2, 0.24, -Math.PI / 2, Math.PI / 2);
-    c.stroke();
-    c.lineWidth = 0.1;
-    c.lineCap = 'round';
-    for (const x of [-0.4, -0.1, 0.2]) {
-      c.beginPath();
-      c.moveTo(x, -0.35);
-      c.bezierCurveTo(x - 0.15, -0.55, x + 0.15, -0.7, x, -0.92);
-      c.stroke();
-    }
-  },
-  books(c) {
-    c.beginPath();
-    c.moveTo(0, -0.55);
-    c.quadraticCurveTo(-0.45, -0.85, -0.95, -0.7);
-    c.lineTo(-0.95, 0.65);
-    c.quadraticCurveTo(-0.45, 0.5, 0, 0.8);
-    c.quadraticCurveTo(0.45, 0.5, 0.95, 0.65);
-    c.lineTo(0.95, -0.7);
-    c.quadraticCurveTo(0.45, -0.85, 0, -0.55);
-    c.closePath();
-    c.fill();
-    knockout(c, () => c.fillRect(-0.04, -0.5, 0.08, 1.2));
-  },
-  hardware(c) {
-    c.save();
-    c.rotate(-Math.PI / 4);
-    c.fillRect(-0.12, -0.35, 0.24, 1.25);
-    roundRect(c, -0.6, -0.85, 1.2, 0.5, 0.08);
-    c.fill();
-    c.restore();
-  },
-  motel(c) {
-    c.fillRect(-0.9, -0.65, 0.18, 1.4);
-    c.fillRect(-0.9, 0.1, 1.8, 0.42);
-    c.fillRect(0.72, 0.1, 0.18, 0.65);
-    roundRect(c, -0.65, -0.22, 0.55, 0.3, 0.12);
-    c.fill();
-    roundRect(c, 0, -0.18, 0.9, 0.26, 0.08);
-    c.fill();
-  },
-  club(c) {
-    c.beginPath();
-    c.ellipse(-0.42, 0.55, 0.32, 0.24, -0.4, 0, TAU);
-    c.ellipse(0.5, 0.35, 0.32, 0.24, -0.4, 0, TAU);
-    c.fill();
-    c.fillRect(-0.18, -0.75, 0.15, 1.3);
-    c.fillRect(0.74, -0.95, 0.15, 1.3);
-    c.beginPath();
-    c.moveTo(-0.18, -0.75);
-    c.lineTo(0.89, -0.95);
-    c.lineTo(0.89, -0.62);
-    c.lineTo(-0.18, -0.42);
-    c.closePath();
-    c.fill();
-  },
-  arcade(c) {
-    roundRect(c, -0.85, 0.3, 1.7, 0.55, 0.14);
-    c.fill();
-    c.fillRect(-0.08, -0.4, 0.16, 0.75);
-    c.beginPath();
-    c.arc(0, -0.55, 0.3, 0, TAU);
-    c.fill();
-    knockout(c, () => {
-      c.beginPath();
-      c.arc(0.48, 0.57, 0.12, 0, TAU);
-      c.fill();
-    });
-  },
-  surf(c) {
-    c.save();
-    c.rotate(Math.PI / 5);
-    c.beginPath();
-    c.ellipse(0, 0, 0.34, 0.98, 0, 0, TAU);
-    c.fill();
-    knockout(c, () => c.fillRect(-0.03, -0.8, 0.06, 1.6));
-    c.restore();
-  },
-  boutique(c) {
-    c.lineWidth = 0.12;
-    c.lineCap = 'round';
-    c.beginPath();
-    c.arc(0, -0.66, 0.2, Math.PI, Math.PI * 2.4);
-    c.stroke();
-    c.beginPath();
-    c.moveTo(0, -0.38);
-    c.lineTo(0.92, 0.35);
-    c.lineTo(-0.92, 0.35);
-    c.closePath();
-    c.stroke();
-    c.beginPath();
-    c.moveTo(-0.5, 0.35);
-    c.lineTo(-0.7, 0.9);
-    c.lineTo(0.7, 0.9);
-    c.lineTo(0.5, 0.35);
-    c.closePath();
-    c.fill();
-  },
   peak(c) {
     c.beginPath();
     c.moveTo(-0.95, 0.75);
@@ -416,6 +216,68 @@ const DRAW: Record<PictogramName, (c: Pen) => void> = {
     c.lineTo(0.95, 0.75);
     c.closePath();
     c.fill();
+  },
+  /** A log cabin: a pitched roof over a wall of logs. */
+  /** A slice, point down, the crust along the top and three rounds of topping showing through. */
+  pizza(c) {
+    c.beginPath();
+    c.moveTo(0, 0.92);
+    c.lineTo(-0.82, -0.45);
+    c.quadraticCurveTo(0, -1.02, 0.82, -0.45);
+    c.closePath();
+    c.fill();
+    knockout(c, () => {
+      c.lineWidth = 0.09;
+      c.beginPath();
+      c.moveTo(-0.7, -0.3);
+      c.quadraticCurveTo(0, -0.78, 0.7, -0.3);
+      c.stroke();
+      c.beginPath();
+      for (const [x, y, r] of [
+        [-0.26, -0.12, 0.15],
+        [0.24, -0.05, 0.13],
+        [0, 0.42, 0.12],
+      ]) {
+        c.moveTo(x + r, y);
+        c.arc(x, y, r, 0, TAU);
+      }
+      c.fill();
+    });
+  },
+  cabin(c) {
+    c.beginPath();
+    c.moveTo(-0.95, -0.05);
+    c.lineTo(0, -0.85);
+    c.lineTo(0.95, -0.05);
+    c.closePath();
+    c.fill();
+    c.fillRect(-0.72, -0.05, 1.44, 0.85);
+    knockout(c, () => {
+      for (const y of [0.18, 0.42]) c.fillRect(-0.72, y, 1.44, 0.07);
+      c.fillRect(-0.16, 0.3, 0.32, 0.5);
+    });
+  },
+  /** A fire lookout: a room with a hipped roof on tall braced legs. */
+  lookout(c) {
+    c.beginPath();
+    c.moveTo(-0.7, -0.55);
+    c.lineTo(0, -0.95);
+    c.lineTo(0.7, -0.55);
+    c.closePath();
+    c.fill();
+    c.fillRect(-0.5, -0.55, 1, 0.45);
+    c.lineWidth = 0.13;
+    c.lineCap = 'round';
+    c.beginPath();
+    c.moveTo(-0.42, -0.1);
+    c.lineTo(-0.62, 0.92);
+    c.moveTo(0.42, -0.1);
+    c.lineTo(0.62, 0.92);
+    c.moveTo(-0.5, 0.3);
+    c.lineTo(0.55, 0.75);
+    c.moveTo(0.5, 0.3);
+    c.lineTo(-0.55, 0.75);
+    c.stroke();
   },
 };
 
@@ -431,15 +293,6 @@ function star(c: Pen, outer: number, inner: number, x = 0, y = 0) {
   }
   c.closePath();
   c.fill();
-}
-function roundRect(c: Pen, x: number, y: number, w: number, h: number, r: number) {
-  c.beginPath();
-  c.moveTo(x + r, y);
-  c.arcTo(x + w, y, x + w, y + h, r);
-  c.arcTo(x + w, y + h, x, y + h, r);
-  c.arcTo(x, y + h, x, y, r);
-  c.arcTo(x, y, x + w, y, r);
-  c.closePath();
 }
 /** Cut a shape out of what is drawn so far, so the badge shows through. */
 function knockout(c: Pen, draw: () => void) {

@@ -147,6 +147,12 @@ export class Store {
         day TEXT PRIMARY KEY,
         visitors INTEGER NOT NULL
       );
+      -- Houses bought in Solstice Heights (lots in shared/homes.ts): one each.
+      CREATE TABLE IF NOT EXISTS homes (
+        lot TEXT PRIMARY KEY,
+        user_id INTEGER NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
+        bought_at INTEGER NOT NULL
+      );
     `);
   }
   /**
@@ -377,6 +383,47 @@ export class Store {
       .prepare('UPDATE users SET username = ? WHERE id = ? AND username IS NULL')
       .run(username, userId);
     if (!result.changes) throw new Error('username already set');
+  }
+  // ----- homes -----
+  /** Every owned house and its owner's player name. */
+  homes(): { lot: string; owner: string }[] {
+    return this.db
+      .prepare(
+        'SELECT homes.lot AS lot, profiles.name AS owner FROM homes JOIN profiles ON profiles.user_id = homes.user_id ORDER BY homes.lot',
+      )
+      .all()
+      .map((row) => ({ lot: String(row.lot), owner: String(row.owner) }));
+  }
+  /**
+   * Buy the house on `lot` and pay for it from `progress` in one transaction. False when the
+   * lot is taken or this player has a house already.
+   */
+  buyHome(
+    userId: number,
+    lot: string,
+    progress: Progress,
+    appearance: Appearance,
+    now = Date.now(),
+  ) {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const taken = this.db
+        .prepare('SELECT 1 FROM homes WHERE lot = ? OR user_id = ?')
+        .get(lot, userId);
+      if (taken) {
+        this.db.exec('ROLLBACK');
+        return null;
+      }
+      this.db
+        .prepare('INSERT INTO homes (lot, user_id, bought_at) VALUES (?, ?, ?)')
+        .run(lot, userId, now);
+      const at = this.saveProgress(userId, progress, appearance);
+      this.db.exec('COMMIT');
+      return at;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
   }
   saveProgress(userId: number, progress: Progress, appearance: Appearance) {
     const at = Date.now();

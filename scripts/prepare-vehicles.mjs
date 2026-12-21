@@ -10,12 +10,14 @@ import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { extname, normalize, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from '@playwright/test';
-import { VEHICLE_SOURCES } from './vehicle-sources.mjs';
+import { VEHICLE_SOURCES, vehicleCredits } from './vehicle-sources.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const folders = {
   '/three/': `${root}node_modules/three/`,
   '/sources/': `${root}Assets_Reference/vehicles/`,
+  // User-supplied packs, unpacked by unpack-supplied-assets.mjs.
+  '/supplied/': `${root}Assets_Reference/unpacked/`,
 };
 const output = `${root}public/assets/vehicles/`;
 const types = {
@@ -48,10 +50,13 @@ const { port } = server.address();
 
 const wanted = process.argv.slice(2);
 const entries = VEHICLE_SOURCES.filter((entry) => !wanted.length || wanted.includes(entry.kind));
-const missing = entries.filter((entry) => !existsSync(`${folders['/sources/']}${entry.file}`));
+const sourcePath = (entry) =>
+  `${folders[entry.supplied ? '/supplied/' : '/sources/']}${entry.file}`;
+const missing = entries.filter((entry) => !existsSync(sourcePath(entry)));
 if (missing.length) {
   console.error(
-    `Missing sources for ${missing.map((m) => m.kind).join(', ')}. Run: node scripts/fetch-vehicle-assets.mjs`,
+    `Missing sources for ${missing.map((m) => m.kind).join(', ')}. Run: node scripts/fetch-vehicle-assets.mjs` +
+      ` (and node scripts/unpack-supplied-assets.mjs for the user-supplied cars)`,
   );
   process.exit(1);
 }
@@ -84,16 +89,4 @@ try {
   server.close();
 }
 
-const credits = VEHICLE_SOURCES.map(
-  (entry) =>
-    `${entry.kind}.glb\n  "${entry.title}" by ${entry.author}\n  License: ${entry.license}\n  Source: ${entry.page}\n`,
-).join('\n');
-writeFileSync(
-  `${output}CREDITS.txt`,
-  `Vehicle models converted by scripts/prepare-vehicles.mjs. Each file was rotated, scaled,\n` +
-    `merged by surface and given wheel pivots; the shapes are the authors' work.\n` +
-    `CC-BY licenses require this attribution: https://creativecommons.org/licenses/by/3.0/\n` +
-    `and https://creativecommons.org/licenses/by/4.0/. Kenney models are CC0 (public domain).\n\n` +
-    `audi-r8.glb\n  PP SuperCar01 Audi R8, Pink Planet Studios (user-supplied; see ASSETS.md)\n\n` +
-    credits,
-);
+writeFileSync(`${output}CREDITS.txt`, vehicleCredits());

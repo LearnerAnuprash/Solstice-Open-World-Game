@@ -239,11 +239,14 @@ export class Arsenal {
   rounds(slot = this.slot) {
     return this.ammo[slot] + this.reserve[slot];
   }
+  /** A reload has begun (for its sounds). */
+  onReload: ((weapon: Weapon) => void) | null = null;
   reload() {
     const weapon = this.weapon;
     if (!weapon.magazine || this.reloading) return false;
     if (this.ammo[this.slot] >= weapon.magazine || this.reserve[this.slot] <= 0) return false;
     this.reloading = weapon.reload;
+    this.onReload?.(weapon);
     return true;
   }
   update(dt: number, trigger: boolean) {
