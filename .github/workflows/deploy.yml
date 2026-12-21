@@ -1,6 +1,6 @@
 # Every push to production (a merged pull request) is checked, built and released to the
 # AWS server, the same as `npm run deploy`. Sign-in uses the DeployRole of
-# deploy/aws/solstice.yaml; see README "Deploying to AWS".
+# deploy/aws/solstice.yaml; see AGENTS.md "Deploying to AWS".
 name: Deploy
 
 on:
