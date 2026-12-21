@@ -1,0 +1,49 @@
+name: Feature or enhancement
+description: Something new for the game, or something that exists and could be better.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: >-
+        Thank you for the idea. Our team reviews every issue. If you want to build it yourself,
+        please wait until we assign it to you. See the
+        [contributing guide](https://github.com/LearnerAnuprash/Solstice-Open-World-Game/blob/staging/CONTRIBUTING.md).
+  - type: dropdown
+    id: type
+    attributes:
+      label: What kind of idea is it?
+      options:
+        - Feature (something the game does not have)
+        - Enhancement (something that exists, made better)
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What should change?
+      description: Describe what a player would see or do. Sketches and screenshots help.
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why would it make the game better?
+    validations:
+      required: true
+  - type: dropdown
+    id: work
+    attributes:
+      label: Do you want to build this yourself?
+      options:
+        - 'Yes, please assign it to me if it is approved'
+        - 'Yes, with some help'
+        - 'No, I am only suggesting it'
+    validations:
+      required: true
+  - type: textarea
+    id: approach
+    attributes:
+      label: How would you build it?
+      description: >-
+        Only if you want to build it yourself. A few sentences are enough. Mention any new models,
+        sounds or dependencies it needs.
