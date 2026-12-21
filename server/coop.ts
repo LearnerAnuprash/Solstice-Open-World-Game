@@ -2,12 +2,16 @@
 // kills), so a mission only advances when the crew is really where it needs to be. Each
 // mission is a short story in phases; every phase has its own objective and map target.
 import {
+  VAULT_STACKS,
   truckAt,
+  type BankView,
   type CarInfo,
   type CoopState,
   type CrewMission,
   type TruckState,
 } from '../shared/protocol.ts';
+import { GUNMAN_GUARD, GUNMAN_KING } from '../shared/npcs.ts';
+import type { Spot } from './gunmen.ts';
 
 export { alongLoop, truckAt } from '../shared/protocol.ts';
 
@@ -20,6 +24,8 @@ export interface Member {
   driving: string | null;
   riding: string | null;
   dead: boolean;
+  /** Holding the drill to the vault. */
+  drilling: boolean;
 }
 
 /** What a mission may ask of the world it runs in. */
@@ -30,6 +36,15 @@ export interface MissionWorld {
   car(id: string): CarInfo | undefined;
   spawnCar(car: Omit<CarInfo, 'id' | 'driver' | 'passengers'>): string;
   removeCar(id: string): void;
+  /** Solstice Bank's vault, the same one for everybody in the world. */
+  bank: BankView;
+  /** Post guards or Kings in a group; they go for `foes` as soon as they see them. */
+  post(kind: typeof GUNMAN_GUARD | typeof GUNMAN_KING, group: string, spots: readonly Spot[]): void;
+  /** Set a group on these players. */
+  sic(group: string, foes: string[], alerted?: boolean): void;
+  standing(group: string): number;
+  /** The fight is over: those who came for it leave. */
+  dismiss(group: string): void;
 }
 
 interface Point {
@@ -44,17 +59,19 @@ export const MISSIONS: readonly (CrewMission & { kind: Kind; phases: string[] })
     id: 'getaway',
     kind: 'getaway',
     title: 'The Getaway',
-    tagline: 'Rob Solstice Bank together, then all ride out in one car.',
+    tagline: 'Rob Solstice Bank with a crew of three or more, then all ride out in one car.',
     description:
-      'Hold the bank while the vault is cracked with the police closing in, pile into the getaway car (one drives, the rest ride along), and lose the heat at the old pier.',
+      'One of you holds the drill to the vault while the others cover them: the guards come shooting, and the more of you there are, the more of them. Clear out the cash, pile into the getaway car (one drives, the rest ride along) and lose the heat at the old pier. It pays $1,000 a head, and only if everybody lives until the police are lost.',
     place: 'Solstice Bank',
-    reward: 3000,
+    reward: 1000,
     xp: 400,
     minutes: 12,
+    crew: 3,
     start: { x: -210, z: -150 },
     phases: [
       'Assemble outside Solstice Bank',
-      'Hold the bank while the vault is cracked',
+      'Drill the vault open and hold off the guards',
+      'Clear out the vault',
       'Everyone into the getaway car',
       'Lose the heat at the old pier',
     ],
@@ -70,6 +87,7 @@ export const MISSIONS: readonly (CrewMission & { kind: Kind; phases: string[] })
     reward: 2500,
     xp: 350,
     minutes: 12,
+    crew: 2,
     start: { x: 430, z: 10 },
     phases: [
       'Assemble in Eastside',
@@ -89,6 +107,7 @@ export const MISSIONS: readonly (CrewMission & { kind: Kind; phases: string[] })
     reward: 1500,
     xp: 500,
     minutes: 14,
+    crew: 2,
     start: { x: 1050, z: -880 },
     phases: ['Ride out to Pine Hollow', 'Wave one', 'Wave two', 'Final wave'],
   },
@@ -98,11 +117,12 @@ export const MISSIONS: readonly (CrewMission & { kind: Kind; phases: string[] })
     title: "Kings' Ransom",
     tagline: 'Raid the Purple Kings, crack their stash and bring it home.',
     description:
-      "Storm the Purple Kings' lot in Palm Heights, take every one of them down, crack the stash, and get it to The Meridian. Whoever cracks it carries it; protect them on the way.",
+      "Storm the Purple Kings' lot in Palm Heights: they are armed and they shoot on sight. Take every one of them down, crack the stash, and get it to The Meridian. Whoever cracks it carries it; protect them on the way.",
     place: 'Palm Heights',
     reward: 2000,
     xp: 300,
     minutes: 12,
+    crew: 2,
     start: { x: 300, z: 300 },
     phases: [
       "Assemble near the Kings' lot",
@@ -120,6 +140,22 @@ export const missionCards = (): CrewMission[] =>
 /** Places the missions use, shared with tests. */
 export const PLACES = Object.freeze({
   bank: { minX: -230, maxX: -190, minZ: -217, maxZ: -177 },
+  keypad: { x: -207.4, z: -205.8, radius: 2.4 },
+  /** The stacks of cash in the vault, in the order the game builds them. */
+  stacks: [-214.7, -205.3].flatMap((x) => [-215, -212.5, -210].map((z) => ({ x, z }))),
+  /** Where the bank's guards stand, and the corners the rest come running from. */
+  guards: [
+    { x: -214, z: -180.5, angle: Math.PI },
+    { x: -219, z: -192, angle: Math.PI },
+    { x: -200.5, z: -191, angle: Math.PI },
+    { x: -193.6, z: -194, angle: Math.PI },
+    { x: -221, z: -181, angle: Math.PI },
+    { x: -199, z: -180.5, angle: Math.PI },
+  ],
+  backup: [
+    { x: -234, z: -170, angle: -Math.PI / 2 },
+    { x: -186, z: -170, angle: Math.PI / 2 },
+  ],
   getawayCar: { x: -135, z: -150, angle: 0 },
   pier: { x: -575, z: -545, radius: 22 },
   truckLoop: [
@@ -143,10 +179,18 @@ export interface Outcome {
 
 const TICK = 0.5;
 const ASSEMBLE = 35;
+/** Seconds of drilling the vault's lock takes. */
+export const DRILL_SECONDS = 28;
+/** More guards come running once this much of the lock is drilled. */
+const BACKUP_AT = [1 / 3, 2 / 3];
+/** The bank's own guards, whoever comes for them. */
+export const BANK_GROUP = 'bank';
 const near = (member: Member, point: Point, radius: number) =>
   !member.dead && Math.hypot(member.x - point.x, member.z - point.z) < radius;
 const inside = (member: Member, r: { minX: number; maxX: number; minZ: number; maxZ: number }) =>
   !member.dead && member.x > r.minX && member.x < r.maxX && member.z > r.minZ && member.z < r.maxZ;
+
+let missionsRun = 0;
 
 export class CoopMission {
   readonly job: (typeof MISSIONS)[number];
@@ -158,6 +202,7 @@ export class CoopMission {
   private readonly world: MissionWorld;
   // Getaway
   private car: string | null = null;
+  private waves = 0;
   // Gold Rush
   private truck: TruckState | null = null;
   private pressure = 0;
@@ -169,8 +214,7 @@ export class CoopMission {
   private breakUntil = 0;
   private abandoned = 0;
   // Turf
-  private enemies: { id: number; x: number; z: number; dead: boolean }[] = [];
-  private readonly killTimes: number[] = [];
+  private kings = 0;
   constructor(jobId: string, world: MissionWorld, now = Date.now()) {
     const job = MISSIONS.find((j) => j.id === jobId);
     if (!job) throw new Error('unknown mission');
@@ -184,6 +228,8 @@ export class CoopMission {
   private get crew() {
     return this.world.members();
   }
+  /** The Purple Kings of this mission. */
+  private readonly gang = `kings:${++missionsRun}`;
   private next(now: number, alarm?: number) {
     this.phase++;
     this.bar = 0;
@@ -194,7 +240,16 @@ export class CoopMission {
   /** Set up what a new phase needs. */
   private enter(now: number) {
     const job = this.job.kind;
-    if (job === 'getaway' && this.phase === 2) {
+    if (job === 'getaway' && this.phase === 1) {
+      const bank = this.world.bank;
+      Object.assign(bank, { heist: true, drill: 0, driller: null, open: false, alarm: true });
+      bank.taken = 0;
+      this.waves = 0;
+      // One guard more than there are robbers, counting whoever is on duty already.
+      const want = this.crew.length + 1 - this.world.standing(BANK_GROUP);
+      if (want > 0) this.world.post(GUNMAN_GUARD, BANK_GROUP, PLACES.guards.slice(1, 1 + want));
+    }
+    if (job === 'getaway' && this.phase === 3) {
       const spot = PLACES.getawayCar;
       this.car = this.world.spawnCar({
         kind: 'suv',
@@ -217,16 +272,20 @@ export class CoopMission {
     }
     if (job === 'turf' && this.phase === 1) {
       const count = 6 + this.crew.length * 2;
-      this.enemies = Array.from({ length: count }, (_, i) => {
-        const angle = (i / count) * Math.PI * 2 + 0.4;
-        const radius = 7 + (i % 3) * 5;
-        return {
-          id: i + 1,
-          x: Math.round(PLACES.lot.x + Math.cos(angle) * radius),
-          z: Math.round(PLACES.lot.z + Math.sin(angle) * radius),
-          dead: false,
-        };
-      });
+      this.kings = count;
+      this.world.post(
+        GUNMAN_KING,
+        this.gang,
+        Array.from({ length: count }, (_, i) => {
+          const angle = (i / count) * Math.PI * 2 + 0.4;
+          const radius = 7 + (i % 3) * 5;
+          return {
+            x: PLACES.lot.x + Math.cos(angle) * radius,
+            z: PLACES.lot.z + Math.sin(angle) * radius,
+            angle: angle * 3,
+          };
+        }),
+      );
     }
     if (job === 'siege' && this.phase >= 1) {
       this.kills = 0;
@@ -261,21 +320,81 @@ export class CoopMission {
     }
   }
   private getaway(crew: Member[], now: number) {
+    const bank = this.world.bank;
+    // Three to start it, and three to see it through.
+    if (crew.length < this.job.crew)
+      return this.finish(
+        false,
+        `The crew is down to ${crew.length}: the bank takes ${this.job.crew}.`,
+      );
+    // The guards go for whoever is robbing them, all of them, wherever they are in there.
+    this.world.sic(
+      BANK_GROUP,
+      crew.map((m) => m.id),
+      this.phase === 1 && crew.some((m) => inside(m, PLACES.bank)),
+    );
     if (this.phase === 1) {
-      const all = crew.every((m) => inside(m, PLACES.bank));
-      const before = this.bar;
-      this.bar = Math.max(0, Math.min(1, this.bar + (all ? TICK / 25 : -TICK / 60)));
-      if (this.bar >= 1) return this.next(now);
-      return before !== this.bar;
+      const driller =
+        crew.find((m) => m.id === bank.driller && this.atDrill(m)) ??
+        crew.find((m) => this.atDrill(m));
+      const changed = bank.driller !== (driller?.id ?? null) || !!driller;
+      bank.driller = driller?.id ?? null;
+      if (driller) bank.drill = Math.min(1, bank.drill + TICK / DRILL_SECONDS);
+      this.bar = bank.drill;
+      if (this.waves < BACKUP_AT.length && bank.drill >= BACKUP_AT[this.waves]) {
+        this.waves++;
+        // They come from whichever corner of the building the crew is not standing at.
+        const from = [...PLACES.backup].sort((a, b) => this.nearest(b) - this.nearest(a))[0];
+        this.world.post(
+          GUNMAN_GUARD,
+          BANK_GROUP,
+          Array.from({ length: crew.length - 1 }, (_, i) => ({
+            x: from.x + (i % 2) * 1.4,
+            z: from.z + i * 1.3,
+            angle: from.angle,
+          })),
+        );
+      }
+      if (bank.drill < 1) return changed;
+      bank.open = true;
+      bank.driller = null;
+      return this.next(now);
+    }
+    if (this.phase === 2) {
+      const before = bank.taken;
+      for (const member of crew) this.grab(member);
+      const left = VAULT_STACKS - this.taken;
+      this.bar = this.taken / VAULT_STACKS;
+      return left ? before !== bank.taken : this.next(now);
     }
     const car = this.car ? this.world.car(this.car) : undefined;
     if (!car) return this.finish(false, 'The getaway car is gone.');
     const aboard = (m: Member) => m.driving === car.id || m.riding === car.id;
-    if (this.phase === 2) return crew.every(aboard) ? this.next(now) : false;
+    if (this.phase === 3) return crew.every(aboard) ? this.next(now) : false;
     const there = Math.hypot(car.x - PLACES.pier.x, car.z - PLACES.pier.z) < PLACES.pier.radius;
     if (there && crew.every(aboard))
       return this.finish(true, 'The crew made it to the pier with the money.');
     return false;
+  }
+  private atDrill(m: Member) {
+    return m.drilling && !m.driving && !m.riding && near(m, PLACES.keypad, PLACES.keypad.radius);
+  }
+  private nearest(point: Point) {
+    return Math.min(...this.crew.map((m) => Math.hypot(m.x - point.x, m.z - point.z)));
+  }
+  private get taken() {
+    return PLACES.stacks.filter((_, i) => this.world.bank.taken & (1 << i)).length;
+  }
+  /** A member on foot in the open vault takes the stacks within reach; true if any. */
+  grab(member: Member) {
+    const bank = this.world.bank;
+    if (this.result || this.job.kind !== 'getaway' || this.phase !== 2) return false;
+    if (member.driving || member.riding) return false;
+    const before = bank.taken;
+    PLACES.stacks.forEach((stack, i) => {
+      if (near(member, stack, 1.7)) bank.taken |= 1 << i;
+    });
+    return bank.taken !== before;
   }
   private armored(crew: Member[], now: number) {
     const truck = this.truck!;
@@ -350,10 +469,11 @@ export class CoopMission {
     return [0, 4, 6, 8][this.phase] + this.crew.length * 2;
   }
   private turf(crew: Member[], now: number) {
-    if (this.phase === 1) {
-      if (this.enemies.every((e) => e.dead)) return this.next(now);
-      return false;
-    }
+    this.world.sic(
+      this.gang,
+      crew.map((m) => m.id),
+    );
+    if (this.phase === 1) return this.world.standing(this.gang) ? false : this.next(now);
     if (this.phase === 2) {
       const cracking = crew.find((m) => !m.driving && !m.riding && near(m, PLACES.lot, 3.5));
       const before = this.bar;
@@ -366,29 +486,13 @@ export class CoopMission {
     }
     return this.carry(crew, PLACES.meridian, 'The stash is safe at The Meridian.');
   }
-  /**
-   * A member reports a kill: a creature during the siege, or one of the mission's rivals
-   * by id. Kills count only near the fight and at a believable pace.
-   */
-  reportKill(member: Member, target: string, now = Date.now()) {
-    if (this.result || member.dead) return false;
-    const recent = this.killTimes.filter((t) => now - t < 1500 * this.crew.length);
-    if (recent.length >= this.crew.length * 2) return false;
-    if (this.job.kind === 'siege' && this.phase >= 1 && target === 'creature') {
-      if (now < this.breakUntil || !near(member, PLACES.village, PLACES.village.radius + 30))
-        return false;
-      this.killTimes.splice(0, this.killTimes.length, ...recent, now);
-      this.kills++;
-      return true;
-    }
-    if (this.job.kind === 'turf' && this.phase === 1) {
-      const enemy = this.enemies.find((e) => String(e.id) === target && !e.dead);
-      if (!enemy || !near(member, enemy, 90)) return false;
-      this.killTimes.splice(0, this.killTimes.length, ...recent, now);
-      enemy.dead = true;
-      return true;
-    }
-    return false;
+  /** A member felled a creature: it counts toward the siege if it was near the village. */
+  creatureDown(member: Member, now = Date.now()) {
+    if (this.result || member.dead || this.job.kind !== 'siege' || this.phase < 1) return false;
+    if (now < this.breakUntil || !near(member, PLACES.village, PLACES.village.radius + 30))
+      return false;
+    this.kills++;
+    return true;
   }
   quit(reason: string) {
     this.finish(false, reason);
@@ -401,6 +505,17 @@ export class CoopMission {
   cleanup() {
     if (this.car) this.world.removeCar(this.car);
     this.car = null;
+    if (this.job.kind === 'turf') this.world.dismiss(this.gang);
+    if (this.job.kind === 'getaway' && this.phase > 0) {
+      const bank = this.world.bank;
+      bank.heist = false;
+      bank.driller = null;
+      this.world.dismiss(BANK_GROUP);
+    }
+  }
+  /** The bank job has begun (once the crew has assembled): nobody else can start one. */
+  get kind() {
+    return this.job.kind;
   }
   private finish(passed: boolean, detail: string) {
     const pay = new Map<string, { cash: number; xp: number }>();
@@ -434,11 +549,20 @@ export class CoopMission {
     switch (this.job.kind) {
       case 'getaway': {
         if (this.phase === 1) {
-          const bank = PLACES.bank;
-          const inBank = crew.filter((m) => inside(m, bank)).length;
-          state.target = { x: -210, z: -197, radius: 14 };
-          state.objective = 'Hold the bank: everyone inside while the vault is cracked';
-          state.progress = `${inBank} / ${crew.length} inside`;
+          const bank = this.world.bank;
+          const driller = crew.find((m) => m.id === bank.driller);
+          state.target = { ...PLACES.keypad };
+          state.objective = driller
+            ? `${driller.name} is on the drill: hold off the guards`
+            : 'One of you: hold E at the vault to drill. The rest: hold off the guards';
+          state.progress = `Lock ${Math.round(bank.drill * 100)}%`;
+          state.bar = this.bar;
+          return state;
+        }
+        if (this.phase === 2) {
+          state.target = { x: -210, z: -212, radius: 6 };
+          state.objective = 'The vault is open: walk over the cash';
+          state.progress = `${this.taken} / ${VAULT_STACKS} stacks`;
           state.bar = this.bar;
           return state;
         }
@@ -446,7 +570,7 @@ export class CoopMission {
         if (car) state.car = car.id;
         const aboard = crew.filter((m) => m.driving === car?.id || m.riding === car?.id).length;
         state.progress = `${aboard} / ${crew.length} in the car`;
-        if (this.phase === 2) {
+        if (this.phase === 3) {
           state.objective = 'Into the getaway car: one drives (E), the rest ride along (Q)';
           if (car) state.target = { x: car.x, z: car.z, radius: 6 };
         } else {
@@ -490,12 +614,11 @@ export class CoopMission {
       }
       case 'turf': {
         if (this.phase === 1) {
-          state.enemies = this.enemies.map((e) => ({ ...e }));
-          const down = this.enemies.filter((e) => e.dead).length;
+          const down = this.kings - this.world.standing(this.gang);
           state.objective = 'Take down every Purple King on the lot';
           state.target = { ...PLACES.lot, radius: 26 };
-          state.progress = `${down} / ${this.enemies.length} down`;
-          state.bar = down / this.enemies.length;
+          state.progress = `${down} / ${this.kings} down`;
+          state.bar = down / this.kings;
         } else if (this.phase === 2) {
           state.objective = 'Stand on the stash to crack it';
           state.target = { ...PLACES.lot, radius: 3.5 };

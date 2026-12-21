@@ -28,14 +28,21 @@ export const STREETS: readonly number[] = Object.freeze(
 );
 
 /** How far (m) from a player the server reports traffic and creatures. */
-export const NPC_RANGE = Object.freeze({ traffic: 420, creatures: 480 });
+export const NPC_RANGE = Object.freeze({
+  /** Guards and Kings: far enough to see who is shooting. */
+  gunmen: 170,
+  traffic: 420,
+  creatures: 480,
+});
 
 // ----- traffic --------------------------------------------------------------------------
 
 export const TRAFFIC_CARS = 36;
-/** Numbers per car in a traffic snapshot: id, x, z, angle, speed, route target. */
 /** Traffic cars that are police cruisers on patrol, by id: the police the streets can see. */
 export const PATROL_CARS: readonly number[] = [6, 18, 30];
+/** Numbers per angry pedestrian in a `brawl` message: index, x, z, angle, mode, attacks. */
+export const BRAWL_FIELDS = 6;
+/** Numbers per car in a traffic snapshot: id, x, z, angle, speed, route target. */
 export const TRAFFIC_FIELDS = 6;
 
 export interface TrafficLane {
@@ -172,3 +179,67 @@ export const VILLAGE_WALLS: readonly (readonly [number, number, number, number])
   [1522.2, 1524.8, 1006.1, 1008.8],
   [1880, 1883.9, 1040.7, 1044.7],
 ];
+
+// ----- the bank's guards and the Purple Kings --------------------------------------------
+
+/** Numbers per gunman in a snapshot: id, kind, x, z, angle, speed, health, gun, fighting. */
+export const GUNMAN_FIELDS = 9;
+export const GUNMAN_GUARD = 0;
+export const GUNMAN_KING = 1;
+
+/** A wall as minX, maxX, minZ, maxZ; `low` ones stop feet but not bullets. */
+export type Wall = readonly [number, number, number, number, boolean?];
+/** Solstice Bank's walls, as built by src/world/Venues.ts (a system test keeps them so). */
+export const BANK_WALLS: readonly Wall[] = [
+  [-230, -212.6, -177.24, -176.7],
+  [-207.4, -190, -177.24, -176.7],
+  [-230, -211.6, -207.3, -206.76],
+  [-208.4, -190, -207.3, -206.76],
+  [-230.3, -229.76, -207, -177],
+  [-190.24, -189.7, -207, -177],
+  [-227, -198.5, -197.5, -196.5, true],
+  [-223.06, -222.94, -189, -187],
+  [-223.06, -222.94, -185.4, -177.3],
+  [-230, -223, -189.06, -188.94],
+  [-197.06, -196.94, -189, -187],
+  [-197.06, -196.94, -185.4, -177.3],
+  [-197, -190, -189.06, -188.94],
+  [-216, -204, -217.4, -216.66],
+  [-216.4, -215.66, -217, -207],
+  [-204.34, -203.6, -217, -207],
+  [-223.6, -222.4, -175.2, -174],
+  [-218.6, -217.4, -175.2, -174],
+  [-213.6, -212.4, -175.2, -174],
+  [-207.6, -206.4, -175.2, -174],
+  [-202.6, -201.4, -175.2, -174],
+  [-197.6, -196.4, -175.2, -174],
+];
+/** Where the Purple Kings of a Clean Sweep stand: x, z and the way they face. */
+export const SWEEP_SPOTS: readonly (readonly [number, number, number])[] = [
+  [340, 344, 0],
+  [346, 358, 1.3],
+  [356, 340, 2.6],
+  [362, 354, 3.9],
+  [350, 364, 5.2],
+  [336, 360, 0.2],
+];
+/** The graffiti wall and the burning barrels on the Kings' lot. */
+export const LOT_WALLS: readonly Wall[] = [
+  [385.5, 386.5, 314, 386],
+  [331.55, 332.45, 331.55, 332.45, true],
+  [369.55, 370.45, 363.55, 364.45, true],
+  [343.55, 344.45, 371.55, 372.45, true],
+];
+
+/**
+ * What someone on the street has on them. Everyone carries a little cash and four in ten a
+ * pistol; the same shuffle of the index on every screen and on the server.
+ */
+export function pocketsOf(index: number, patrolman = false) {
+  const trait = (index * 7919 + 13) % 100;
+  return { gun: patrolman || trait < 40, cash: 10 + (trait % 3) };
+}
+/** People on the streets; the drivers of the traffic come after them. */
+export const STREET_PEOPLE = 112;
+/** Is this index the driver of a police cruiser on patrol? */
+export const isPatrolman = (index: number) => PATROL_CARS.includes(index - STREET_PEOPLE + 1);

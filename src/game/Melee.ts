@@ -1,5 +1,8 @@
 import type { Weapon } from './Weapons.js';
 
+/** How close two people trading blows stand (m). */
+export const ELBOW_ROOM = 0.95;
+
 /**
  * Hand-to-hand and blade fighting, played from the Universal Animation Library's clips.
  * Each move is a stretch of one clip, timed in the clip's own seconds: the wind-up, the

@@ -35,6 +35,8 @@ const ammo = (rounds: Record<number, number>) =>
 test('drive, walk, re-enter, map, clock and pause work without runtime errors or remote assets', async ({
   page,
 }) => {
+  // Getting out and in again is acted out, which is slow going in a software renderer.
+  test.setTimeout(180_000);
   const errors: string[] = [],
     remoteRequests: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
@@ -62,8 +64,13 @@ test('drive, walk, re-enter, map, clock and pause work without runtime errors or
   await expect.poll(async () => (await state(page)).speed).toBeGreaterThan(8);
   await page.keyboard.up('w');
   expect((await state(page)).position.z).toBeLessThan(initial.position.z - 1);
+  // Pull up first: getting out at speed is a jump.
+  await page.keyboard.down('Space');
+  await expect.poll(async () => (await state(page)).speed).toBeLessThan(1);
+  await page.keyboard.up('Space');
   await page.keyboard.press('e');
   await expect.poll(async () => (await state(page)).mode).toBe('walking');
+  await expect.poll(async () => (await state(page)).boarding).toBe(false);
   const onFoot = await state(page);
   await page.keyboard.press('Space');
   await expect.poll(async () => (await state(page)).characterHeight).toBeGreaterThan(0.5);
@@ -76,7 +83,8 @@ test('drive, walk, re-enter, map, clock and pause work without runtime errors or
   await page.keyboard.press('m');
   expect((await state(page)).position).toEqual(beforeR);
   await page.keyboard.press('e');
-  await expect.poll(async () => (await state(page)).mode).toBe('driving');
+  // Walking round and opening the door takes 1.3 s of the game: many frames when drawn in software.
+  await expect.poll(async () => (await state(page)).mode, { timeout: 60_000 }).toBe('driving');
   // The clock runs while playing, and its time shows on the radar.
   const hour = (await state(page)).hour;
   await expect.poll(async () => (await state(page)).hour).toBeGreaterThan(hour);

@@ -3,7 +3,7 @@
  * free of imports, so Node and Vite load it unchanged. Everything that arrives from the
  * network is validated with the parsers at the bottom before use.
  */
-export const PROTOCOL_VERSION = 7;
+export const PROTOCOL_VERSION = 8;
 
 /** Money rules both sides keep. */
 export const ECONOMY = Object.freeze({
@@ -31,7 +31,10 @@ export const LIMITS = Object.freeze({
   chatWindow: 8000,
   worldCapacity: 16,
   crewSize: 4,
-  /** Voice connects inside `voiceRange` and drops beyond `voiceDrop` (meters). */
+  /**
+   * Voice connects inside `voiceRange` and drops beyond `voiceDrop` (meters). A crew hears
+   * each other at any distance.
+   */
   voiceRange: 45,
   voiceDrop: 55,
   maxPayment: 10000,
@@ -40,15 +43,22 @@ export const LIMITS = Object.freeze({
   worldCars: 40,
   /** How close (m) a player has to be to get into a car. */
   carReach: 9,
-  /** The street crowd: every client walks the same people on the same clock. */
-  pedestrians: 112,
+  /**
+   * The street crowd: every client walks the same people on the same clock. After those on
+   * the streets come the drivers of the traffic.
+   */
+  pedestrians: 112 + 36,
   /** Police and pedestrian news only reaches players this close (m). */
   newsRange: 450,
   /** Police in one snapshot: cruisers and officers. */
   copCars: 6,
   copOfficers: 12,
-  /** Hits on creatures a player can land in a second. */
+  /** Hits on creatures and gunmen a player can land in a second. */
   creatureHits: 25,
+  /** People in one player's fights at once, in a `brawl` message. */
+  brawlers: 12,
+  /** How close (m) a dropped pistol or some cash has to be to pick it up. */
+  pickupReach: 2.4,
 });
 
 /** Where every player starts, online and solo: by the car on Ocean Drive. */
@@ -116,6 +126,10 @@ export interface PlayerState {
   guard?: boolean;
   /** In a fighting stance, with a blade or fists. */
   ready?: boolean;
+  /** Getting into or out of a car, or thrown to the ground. */
+  scene?: ScenePose;
+  /** Working the drill at the bank's vault. */
+  drill?: boolean;
   /** The sender's clock (seconds) when this was taken, so others can replay it smoothly. */
   t?: number;
 }
@@ -165,11 +179,77 @@ export interface CarInfo extends CarPose {
   source?: number;
 }
 
+/**
+ * Clips a player can be seen held in: getting into a car, dragging someone out of it,
+ * tumbling along the road, getting up. The index goes over the wire.
+ */
+export const SCENE_CLIPS = [
+  'Idle_Loop',
+  'Death01',
+  'Roll',
+  'Sitting_Enter',
+  'Sitting_Exit',
+  'Push_Loop',
+  'Interact',
+  'PickUp_Table',
+  'Fixing_Kneeling',
+] as const;
+export const sceneClip = (name: string) =>
+  Math.max(0, (SCENE_CLIPS as readonly string[]).indexOf(name));
+/** A scripted moment: which clip, at what time of it, and how far head over heels. */
+export interface ScenePose {
+  clip: number;
+  at: number;
+  pitch: number;
+}
+
 /** Things that happen to the shared street crowd. */
 export type PedEvent =
-  | { kind: 'hit'; i: number; damage: number; dx: number; dz: number }
+  /** Someone was hurt; `fling` is how fast a car (or a blast) that threw them was going. */
+  | { kind: 'hit'; i: number; damage: number; dx: number; dz: number; fling?: number }
+  /** A driver was dragged out of the seat at (x, y, z), to (tx, tz) beside the car. */
+  | {
+      kind: 'eject';
+      i: number;
+      x: number;
+      y: number;
+      z: number;
+      tx: number;
+      tz: number;
+      angle: number;
+    }
   | { kind: 'scare'; x: number; z: number; radius: number; time: number }
   | { kind: 'talk'; i: number; time: number };
+
+/** Cash or a pistol lying on the ground, the same one for everybody. */
+export interface Drop {
+  id: number;
+  kind: 'cash' | 'gun';
+  x: number;
+  /** About how high it lies; the game sets it on the floor there. */
+  y: number;
+  z: number;
+  /** Dollars, or rounds in the pistol. */
+  amount: number;
+}
+/** What the pistol of a guard, an officer or anyone else has left in it. */
+export const DROPPED_ROUNDS = 12;
+
+/**
+ * Solstice Bank as everyone in the world sees it: how far the vault's lock is drilled and by
+ * whom, whether it stands open, and which stacks are gone (a bit for each).
+ */
+export interface BankView {
+  /** A crew is robbing it right now. */
+  heist: boolean;
+  drill: number;
+  driller: string | null;
+  open: boolean;
+  alarm: boolean;
+  taken: number;
+}
+/** Stacks of cash in the vault. */
+export const VAULT_STACKS = 6;
 
 /** Saved progress: the game saves it to the account by itself as it changes. */
 export interface Progress {
@@ -241,8 +321,6 @@ export interface CoopState {
   /** The mission's getaway car. */
   car?: string;
   truck?: TruckState;
-  /** Rivals placed by the mission; every member sees the same ones fall. */
-  enemies?: { id: number; x: number; z: number; dead: boolean }[];
   /** Who carries the loot, and where it lies when nobody does. */
   carrier?: string | null;
   loot?: { x: number; z: number } | null;
@@ -292,6 +370,8 @@ export interface CrewMission {
   reward: number;
   xp: number;
   minutes: number;
+  /** The fewest players who can start it. */
+  crew: number;
   start: { x: number; z: number };
 }
 
@@ -317,6 +397,10 @@ export type ServerMessage =
       peds: { i: number; health: number }[];
       /** The houses of Solstice Heights that are owned, and by whom (see shared/homes.ts). */
       homes: { lot: string; owner: string }[];
+      bank: BankView;
+      drops: Drop[];
+      /** Shop and bank staff who are dead right now (`venue:place behind the counter`). */
+      staff: string[];
     }
   /** Someone bought a house: every owner again. */
   | { type: 'homes'; homes: { lot: string; owner: string }[] }
@@ -346,13 +430,30 @@ export type ServerMessage =
   | { type: 'ped'; id: string; event: PedEvent }
   /**
    * The traffic and creatures near this player, a few times a second, as flat numbers
-   * (TRAFFIC_FIELDS and CREATURE_FIELDS per entry, in shared/npcs.ts).
+   * (TRAFFIC_FIELDS, CREATURE_FIELDS and GUNMAN_FIELDS per entry, in shared/npcs.ts).
    */
-  | { type: 'npcs'; traffic: number[]; creatures: number[] }
+  | { type: 'npcs'; traffic: number[]; creatures: number[]; gunmen: number[] }
   /** A creature fell; `by` landed the last blow and earns its xp. */
   | { type: 'creature-down'; i: number; by: string }
   /** A creature struck this player. */
   | { type: 'bitten'; i: number; damage: number }
+  /** Gunman `i` fired at `target`; `damage` is 0 for a miss. */
+  | { type: 'gunfire'; i: number; to: number[]; target: string; damage: number }
+  /** A guard or a King fell, to player `by`. */
+  /** How many Kings of this player's own Clean Sweep are still standing. */
+  | { type: 'sweep'; left: number }
+  | { type: 'gunman-down'; i: number; by: string }
+  | { type: 'bank'; bank: BankView }
+  | { type: 'drop'; drop: Drop }
+  /** Picked up by `by`, or gone after lying there long enough. */
+  | { type: 'drop-gone'; id: number; by: string | null }
+  | { type: 'staff'; down: string[] }
+  /** The street people player `id` is fighting (BRAWL_FIELDS per entry). */
+  | { type: 'brawl'; id: string; list: number[] }
+  /** Another player hurt an officer who is after this one, at (x, z). */
+  | { type: 'cop-hit'; x: number; z: number; damage: number }
+  /** A car nobody is driving any more, still rolling. */
+  | ({ type: 'car-roll'; id: string; speed: number } & CarPose)
   | { type: 'error'; reason: string };
 
 export type RtcSignal =
@@ -374,14 +475,31 @@ export type ClientMessage =
   | { type: 'crew-leave' }
   | { type: 'crew-start'; mission: string }
   | { type: 'coop-quit' }
-  | { type: 'coop-kill'; target: string }
+  /** A Clean Sweep begins or ends: the server posts this player's Kings on their lot. */
+  | { type: 'sweep'; on: boolean }
   /** Share a car of your own game; `seat` is where you sit in it, if anywhere. */
   | { type: 'car-claim'; car: CarInfo; seat: 'driver' | 'passenger' | null }
   | { type: 'car-enter'; id: string; seat: 'driver' | 'passenger' }
   | { type: 'car-exit'; id: string; pose: CarPose }
+  /** The car this player jumped out of is still rolling. */
+  | { type: 'car-roll'; id: string; pose: CarPose; speed: number }
   | { type: 'ped'; event: PedEvent }
+  /** The street people this player is fighting (BRAWL_FIELDS per entry). */
+  | { type: 'brawl'; list: number[] }
   /** This player hurt creature `i`. */
   | { type: 'creature-hit'; i: number; damage: number }
+  /** This player hurt guard or King `i`. */
+  | { type: 'gunman-hit'; i: number; damage: number }
+  /** This player hurt an officer who is after player `owner`, at (x, z). */
+  | { type: 'cop-hit'; owner: string; x: number; z: number; damage: number }
+  /** This player killed one of a shop's or the bank's staff. */
+  | { type: 'staff-down'; id: string }
+  /**
+   * Someone this player killed drops what they carried: pedestrian `ped`, or an armed
+   * person only this player's game runs (an officer after them), who leaves a pistol.
+   */
+  | { type: 'loot'; ped: number | null; x: number; y: number; z: number }
+  | { type: 'pickup'; id: number }
   | { type: 'pay'; to: string; amount: number }
   /** Buy the house on this lot (see shared/homes.ts). */
   | { type: 'buy-home'; lot: string }
@@ -481,6 +599,14 @@ export function parseState(m: Obj): PlayerState | null {
     };
   if (m.guard === true) state.guard = true;
   if (m.ready === true) state.ready = true;
+  if (m.drill === true) state.drill = true;
+  const scene = m.scene;
+  if (isObj(scene) && finite(scene.clip) && finite(scene.at) && finite(scene.pitch))
+    state.scene = {
+      clip: Math.max(0, Math.min(SCENE_CLIPS.length - 1, Math.floor(scene.clip))),
+      at: Math.max(0, Math.min(10, scene.at)),
+      pitch: within(scene.pitch, 40),
+    };
   const climb = m.climb;
   if (
     isObj(climb) &&
@@ -555,6 +681,28 @@ export function parsePedEvent(v: unknown): PedEvent | null {
       damage: Math.max(0, Math.min(250, v.damage)),
       dx: within(v.dx, 60),
       dz: within(v.dz, 60),
+      ...(finite(v.fling) && v.fling > 0 && { fling: Math.min(80, v.fling) }),
+    };
+  if (
+    v.kind === 'eject' &&
+    index(v.i) &&
+    finite(v.x) &&
+    finite(v.y) &&
+    finite(v.z) &&
+    finite(v.tx) &&
+    finite(v.tz) &&
+    finite(v.angle) &&
+    Math.hypot(v.tx - v.x, v.tz - v.z) < 6
+  )
+    return {
+      kind: 'eject',
+      i: v.i as number,
+      x: within(v.x, 4000),
+      y: within(v.y, 1000),
+      z: within(v.z, 4000),
+      tx: within(v.tx, 4000),
+      tz: within(v.tz, 4000),
+      angle: within(v.angle, 100),
     };
   if (v.kind === 'scare' && finite(v.x) && finite(v.z) && finite(v.radius) && finite(v.time))
     return {
@@ -680,8 +828,6 @@ export function parseClientMessage(raw: unknown): ClientMessage | null {
       return str(m.mission, 32) ? { type: 'crew-start', mission: m.mission } : null;
     case 'coop-quit':
       return { type: 'coop-quit' };
-    case 'coop-kill':
-      return str(m.target, 24) ? { type: 'coop-kill', target: m.target } : null;
     case 'car-claim': {
       const car = parseCar(m.car);
       return car && (m.seat === 'driver' || m.seat === 'passenger' || m.seat === null)
@@ -696,6 +842,52 @@ export function parseClientMessage(raw: unknown): ClientMessage | null {
       const pose = parsePose(m.pose);
       return carId(m.id) && pose ? { type: 'car-exit', id: m.id, pose } : null;
     }
+    case 'car-roll': {
+      const pose = parsePose(m.pose);
+      return carId(m.id) && pose && finite(m.speed)
+        ? { type: 'car-roll', id: m.id, pose, speed: within(m.speed, 150) }
+        : null;
+    }
+    case 'brawl': {
+      const list = numbers(m.list, 6, LIMITS.brawlers);
+      return list ? { type: 'brawl', list } : null;
+    }
+    case 'gunman-hit':
+      return finite(m.i) && Number.isInteger(m.i) && m.i > 0 && finite(m.damage)
+        ? { type: 'gunman-hit', i: m.i, damage: Math.max(0, Math.min(250, m.damage)) }
+        : null;
+    case 'cop-hit':
+      return str(m.owner, 64) && finite(m.x) && finite(m.z) && finite(m.damage)
+        ? {
+            type: 'cop-hit',
+            owner: m.owner,
+            x: within(m.x, 5000),
+            z: within(m.z, 5000),
+            damage: Math.max(0, Math.min(250, m.damage)),
+          }
+        : null;
+    case 'staff-down':
+      return str(m.id, 32) && /^[a-z0-9-]{1,28}:\d$/.test(m.id)
+        ? { type: 'staff-down', id: m.id }
+        : null;
+    case 'loot':
+      return (m.ped === null ||
+        (finite(m.ped) && Number.isInteger(m.ped) && m.ped >= 0 && m.ped < LIMITS.pedestrians)) &&
+        finite(m.x) &&
+        finite(m.y) &&
+        finite(m.z)
+        ? {
+            type: 'loot',
+            ped: m.ped as number | null,
+            x: within(m.x, 5000),
+            y: within(m.y, 1000),
+            z: within(m.z, 5000),
+          }
+        : null;
+    case 'sweep':
+      return typeof m.on === 'boolean' ? { type: 'sweep', on: m.on } : null;
+    case 'pickup':
+      return finite(m.id) && Number.isInteger(m.id) ? { type: 'pickup', id: m.id } : null;
     case 'ped': {
       const event = parsePedEvent(m.event);
       return event ? { type: 'ped', event } : null;

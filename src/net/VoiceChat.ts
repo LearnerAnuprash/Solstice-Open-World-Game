@@ -2,8 +2,8 @@ import type { RtcSignal } from '../../shared/protocol.js';
 import { LIMITS } from '../../shared/protocol.js';
 
 /**
- * listen: hear nearby players without a microphone (the default online) · push: talk while
- * V is held · open: always talking · off: no voice at all.
+ * listen: hear others without a microphone (the default online) · push: talk while V is
+ * held · open: always talking · off: no voice at all.
  */
 export type VoiceMode = 'listen' | 'push' | 'open' | 'off';
 
@@ -21,11 +21,15 @@ interface Peer {
   level: number;
 }
 
+/** How long after a link fails it is made again (ms). */
+const REDIAL = 2000;
+
 /**
- * Proximity voice: a WebRTC audio link to every nearby player the server pairs us with.
- * Everyone in voice hears nearby players; a microphone is only needed to talk. Voices are
- * positioned in 3D and fade out with distance, reaching silence before the server drops
- * the link, so players far away are never heard.
+ * Voice: a WebRTC audio link to every player the server pairs us with, which is the crew
+ * wherever they are and anyone else nearby. A microphone is only needed to talk. Voices
+ * come from where their speaker is. A crewmate is heard in full at any distance; other
+ * voices fade out, reaching silence before the server drops the link, so strangers far
+ * away are never heard.
  */
 export class VoiceChat {
   mode: VoiceMode = 'off';
@@ -36,6 +40,8 @@ export class VoiceChat {
   private stream: MediaStream | null = null;
   private context: AudioContext | null = null;
   private readonly peers = new Map<string, Peer>();
+  /** Everyone the server has us paired with, linked or not. */
+  private paired = new Set<string>();
   private localAnalyser: AnalyserNode | null = null;
   private readonly buffer = new Uint8Array(256);
   localLevel = 0;
@@ -52,7 +58,7 @@ export class VoiceChat {
   get microphone() {
     return !!this.stream;
   }
-  /** Hear nearby players. Call from a click or key press so the browser allows audio. */
+  /** Hear the crew and players nearby. Call from a click or key press so the browser allows audio. */
   listen() {
     if (this.mode === 'off') this.mode = 'listen';
     if (!this.context) this.context = new AudioContext();
@@ -107,6 +113,7 @@ export class VoiceChat {
   }
   disable() {
     this.mode = 'off';
+    this.paired.clear();
     for (const id of [...this.peers.keys()]) this.close(id);
     this.dropMicrophone();
     void this.context?.close();
@@ -120,9 +127,10 @@ export class VoiceChat {
     const live = this.mode === 'open' || (this.mode === 'push' && this.talking);
     this.stream?.getAudioTracks().forEach((track) => (track.enabled = live));
   }
-  /** The server's list of players close enough to talk to. */
+  /** The server's list of players to talk to: the crew, and those close enough. */
   setPeers(ids: string[]) {
     if (!this.active) return;
+    this.paired = new Set(ids);
     for (const id of [...this.peers.keys()]) if (!ids.includes(id)) this.close(id);
     // One side calls: the lower id. The other waits for its offer.
     for (const id of ids) if (!this.peers.has(id) && this.selfId() < id) void this.call(id);
@@ -173,7 +181,13 @@ export class VoiceChat {
         });
     };
     connection.onconnectionstatechange = () => {
-      if (connection.connectionState === 'failed') this.close(id);
+      if (connection.connectionState !== 'failed' || this.peers.get(id) !== peer) return;
+      this.close(id);
+      // The pair may last as long as the crew does, so the caller dials again.
+      if (this.selfId() < id)
+        setTimeout(() => {
+          if (this.active && this.paired.has(id) && !this.peers.has(id)) void this.call(id);
+        }, REDIAL);
     };
     this.peers.set(id, peer);
     return peer;
@@ -239,10 +253,14 @@ export class VoiceChat {
     peer.gain.disconnect();
     peer.element.srcObject = null;
   }
-  /** Position every voice relative to the listener (the camera) and measure who speaks. */
+  /**
+   * Position every voice relative to the listener (the camera) and measure who speaks.
+   * `isCrew` says whose voice distance does not weaken.
+   */
   update(
     listener: { x: number; y: number; z: number; forward: { x: number; y: number; z: number } },
     positionOf: (id: string) => { x: number; y: number; z: number } | null,
+    isCrew: (id: string) => boolean,
   ) {
     const context = this.context;
     if (!context) return;
@@ -257,13 +275,16 @@ export class VoiceChat {
       l.forwardZ.setTargetAtTime(listener.forward.z, t, 0.05);
     }
     for (const [id, peer] of this.peers) {
-      const at = positionOf(id);
+      const at = positionOf(id),
+        crew = isCrew(id);
+      const rolloff = crew ? 0 : 1;
+      if (peer.panner.rolloffFactor !== rolloff) peer.panner.rolloffFactor = rolloff;
       if (at) {
         peer.panner.positionX.setTargetAtTime(at.x, t, 0.05);
         peer.panner.positionY.setTargetAtTime(at.y + 1.6, t, 0.05);
         peer.panner.positionZ.setTargetAtTime(at.z, t, 0.05);
       }
-      peer.gain.gain.setTargetAtTime(this.muted.has(id) || !at ? 0 : 1, t, 0.05);
+      peer.gain.gain.setTargetAtTime(this.muted.has(id) || (!at && !crew) ? 0 : 1, t, 0.05);
       peer.level = this.measure(peer.analyser);
     }
     this.localLevel =
