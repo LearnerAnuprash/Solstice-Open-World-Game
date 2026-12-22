@@ -219,19 +219,23 @@ export class Combat {
     line.ttl = 0.07;
     line.mesh.visible = true;
   }
+  /** A shot or a swing. `from`: where a shot leaves, when not the character's own gun (a pillion's). */
   fire(
     character: Character,
     camera: THREE.PerspectiveCamera,
     crowd: Pedestrians,
     city: City,
     monsters?: Monsters,
+    from?: THREE.Vector3,
   ) {
     const weapon = character.arsenal.weapon,
       melee = !weapon.magazine;
     const origin =
-      !melee && character.avatar
-        ? character.muzzlePosition(new THREE.Vector3())
-        : character.position.clone().add(new THREE.Vector3(0, 1.2, 0));
+      from && !melee
+        ? from.clone()
+        : !melee && character.avatar
+          ? character.muzzlePosition(new THREE.Vector3())
+          : character.position.clone().add(new THREE.Vector3(0, 1.2, 0));
     let direction = new THREE.Vector3(-Math.sin(character.angle), 0, -Math.cos(character.angle));
     if (!melee) {
       camera.updateMatrixWorld();

@@ -61,7 +61,8 @@ export class RoadDrivers {
   static seat(car: Vehicle, side: -1 | 1, target: THREE.Vector3) {
     car.seatEye(side < 0 ? 0 : 1, target);
     if (car.kind === 'ambulance') target.z += 1;
-    if (car.kind === 'motorcycle') target.set(0, 0.3, 0.3);
+    // A walking body's root stands about half a meter under its hips.
+    if (car.bike) car.bike.point(side < 0 ? 'SEAT_RIDER' : 'SEAT_PILLION', target).y -= 0.5;
     else target.set(target.x, Math.max(-0.31, target.y - 1.3), target.z - 0.13);
     car.body.updateWorldMatrix(true, false);
     return target.applyMatrix4(car.body.matrixWorld);

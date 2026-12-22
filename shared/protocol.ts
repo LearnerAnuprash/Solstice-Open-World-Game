@@ -111,6 +111,11 @@ export interface PlayerState {
   vehicle?: { id: string; kind: string; color: number };
   /** Present while riding as a passenger: the car's id. */
   ride?: string;
+  /**
+   * On a bike's pillion with a gun: where it points (radians), round from the bike's
+   * heading (positive to the left) and up from level.
+   */
+  aim?: { yaw: number; pitch: number };
   /** A looping emote: dance, sit, talk. */
   emote?: string;
   /** The police after this player, a few times a second while wanted. */
@@ -580,7 +585,15 @@ export function parseState(m: Obj): PlayerState | null {
       kind: m.vehicle.kind,
       color: (m.vehicle.color as number) & 0xffffff,
     };
-  else if (carId(m.ride)) state.ride = m.ride;
+  else if (carId(m.ride)) {
+    state.ride = m.ride;
+    const aim = m.aim;
+    if (isObj(aim) && finite(aim.yaw) && finite(aim.pitch))
+      state.aim = {
+        yaw: Math.max(-Math.PI, Math.min(Math.PI, aim.yaw)),
+        pitch: Math.max(-1.5, Math.min(1.5, aim.pitch)),
+      };
+  }
   if (str(m.emote, 24) && /^[a-z]+$/.test(m.emote)) state.emote = m.emote;
   const cops = parseCops(m.cops);
   if (cops) state.cops = cops;

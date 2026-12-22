@@ -1,6 +1,6 @@
 /**
  * Every drivable vehicle. Each kind has a model in public/assets/vehicles/<kind>.glb (the
- * Audi keeps its original file name). Length and width match the converted models, mirrors
+ * Audi keeps its original file name), except the sport bike, which is modelled in code. Length and width match the converted models, mirrors
  * included: they are the car's collision footprint. The van's and the SUV's tall mirrors
  * stand far out over the road, so theirs is the body with a hand's width to spare. `radius` is only a rough reach, for
  * nearby checks such as getting in. `role` decides where the kind appears:
@@ -205,16 +205,17 @@ export const VEHICLE_TYPES = {
     width: 2.073,
     role: 'service',
   },
+  // The fastest thing in Bay City, and the only one built in code (SportBike.ts): no file.
   motorcycle: {
-    name: 'SPORT BIKE',
-    model: 'motorcycle',
-    drive: 'CHAIN · 600CC',
-    speed: 54,
-    acceleration: 24,
-    handling: 1.7,
+    name: 'KAZEYAMA KIRIKAZE',
+    model: null,
+    drive: 'CHAIN · 998CC INLINE 4',
+    speed: 70,
+    acceleration: 30,
+    handling: 1.9,
     radius: 0.7,
-    length: 2.2,
-    width: 0.792,
+    length: 2.09,
+    width: 0.78,
     role: 'bike',
   },
 } as const;

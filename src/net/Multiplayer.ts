@@ -848,8 +848,20 @@ export class Multiplayer {
       // Up a tree: the body lies along the wood, tipped as they sent it.
       const climb = seated ? undefined : b.climb;
       avatar.root.visible = !seated || inside;
-      remote.weapon.visible = !seated && (!climb || climb.perch);
-      if (inside) seatOccupant(avatar, car.vehicle, seat, dt);
+      // On a bike's pillion with a gun, they turn in the seat to point it where they aim.
+      const gunner =
+        inside && !!car.vehicle.bike && !!b.aim && !!WEAPONS[b.weapon]?.magazine && !b.dead;
+      remote.weapon.visible = gunner || (!seated && (!climb || climb.perch));
+      if (inside)
+        seatOccupant(
+          avatar,
+          car.vehicle,
+          seat,
+          dt,
+          gunner && b.aim
+            ? { yaw: b.aim.yaw, pitch: b.aim.pitch, armed: true, aiming: true, attack: 0 }
+            : null,
+        );
       else {
         if (avatar.root.parent !== this.scene) this.scene.add(avatar.root);
         avatar.root.rotation.set(climb?.pitch ?? 0, remote.angle, climb?.roll ?? 0, 'YXZ');
@@ -913,12 +925,15 @@ export class Multiplayer {
     const at = car ? car.vehicle.position : remote.position;
     remote.tag.position.set(at.x, at.y + (seated ? 2.4 + seat * 0.55 : 2.1), at.z);
   }
+  /** The shared car this player is in, if any: nobody shoots their own driver or passengers. */
+  aboard: string | null = null;
   /** Bullets can hit other players; the victim's client applies the damage. */
   raycast(ray: THREE.Ray, range: number, box: THREE.Box3, point: THREE.Vector3) {
     let best: string | null = null,
       distance = range;
     for (const [id, remote] of this.remotes) {
       if (remote.dead || !remote.samples.length || remote.info.passive) continue;
+      if (this.aboard && (remote.driving ?? remote.riding) === this.aboard) continue;
       const r = remote.driving || remote.riding ? 1.2 : 0.4;
       box.min.set(remote.position.x - r, remote.position.y - 0.3, remote.position.z - r);
       box.max.set(remote.position.x + r, remote.position.y + 1.6, remote.position.z + r);

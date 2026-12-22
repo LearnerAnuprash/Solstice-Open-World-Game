@@ -311,7 +311,8 @@ export class HUD {
           ? 'R'
           : speed < 2
             ? 'N'
-            : String(Math.min(6, 1 + Math.floor(speed / 35))),
+            : // A bike's own gearbox, which its dash and engine note follow too.
+              String(vehicle.gearbox?.gear ?? Math.min(6, 1 + Math.floor(speed / 35))),
       );
       setStyle(this.nitro, 'width', percent(vehicle.nitro));
       setText(this.vehicleName, vehicle.name);
