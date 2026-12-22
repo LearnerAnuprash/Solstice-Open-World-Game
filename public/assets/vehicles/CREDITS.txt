@@ -51,11 +51,6 @@ ambulance.glb
   License: CC-BY 3.0
   Source: https://poly.pizza/m/8NOFImgkI5N
 
-motorcycle.glb
-  "Motorcycle" by jeremy
-  License: CC-BY 3.0
-  Source: https://poly.pizza/m/0lBe-ApqJs4
-
 compact.glb
   "Cars pack · Car_01" from Cars.zip, supplied by the project owner
   License: user-supplied (see ASSETS.md)

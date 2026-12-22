@@ -53,6 +53,10 @@ export const GUN_MODELS = [
 ];
 
 const base = `${import.meta.env?.BASE_URL ?? '/'}assets/`;
+/** The vehicle files to load: kinds that share a model (the taxi is a sedan) share one. */
+const VEHICLE_FILES = [
+  ...new Set(VEHICLE_KINDS.flatMap((kind) => VEHICLE_TYPES[kind].model ?? [])),
+];
 export class ReferenceAssetError extends Error {}
 /** One download and one shared geometry/texture allocation per source asset. */
 const windowGlass = new THREE.MeshStandardMaterial({
@@ -143,8 +147,7 @@ export class ReferenceAssets {
   }
   private async loadAll(onProgress: (message: string, fraction?: number) => void) {
     let completed = 0;
-    const total =
-      43 + LAB_MODELS.length + new Set(VEHICLE_KINDS.map((k) => VEHICLE_TYPES[k].model)).size;
+    const total = 43 + LAB_MODELS.length + VEHICLE_FILES.length;
     const progress = () =>
       onProgress(
         `Loading people, cars and the world · ${++completed} / ${total}`,
@@ -263,7 +266,7 @@ export class ReferenceAssets {
         }),
       ),
       // Kinds that share a model (the taxi is a sedan) share one download.
-      ...[...new Set(VEHICLE_KINDS.map((kind) => VEHICLE_TYPES[kind].model))].map((file) =>
+      ...VEHICLE_FILES.map((file) =>
         model(`${file}.glb`, true).then((scene) => {
           for (const kind of VEHICLE_KINDS.filter((k) => VEHICLE_TYPES[k].model === file)) {
             glaze(kind, scene);

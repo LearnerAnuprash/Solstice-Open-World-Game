@@ -7,6 +7,8 @@ import type { Controls, Position2D } from '../core/types.js';
 import { terrainHeight } from '../world/Terrain.js';
 import { VEHICLE_TYPES, type VehicleKind } from './VehicleTypes.js';
 import { Cockpit, EYES, type CabinKind } from './Cockpit.js';
+import { BIKE_LIME, BikeRig, sportBikeModel } from './SportBike.js';
+import { Gearbox } from './Gearbox.js';
 
 /**
  * The photographed cars carry their paint as a mask in the atlas's alpha (255 keeps the
@@ -111,6 +113,7 @@ for (let y = 0; y < 64; y++)
 const shadowTexture = new THREE.DataTexture(shadowPixels, 64, 64);
 shadowTexture.needsUpdate = true;
 const contactGeometry = new THREE.PlaneGeometry(3.8, 6.4).rotateX(-Math.PI / 2);
+const bikeContactGeometry = new THREE.PlaneGeometry(0.95, 2.7).rotateX(-Math.PI / 2);
 const contactMaterial = new THREE.MeshBasicMaterial({
   map: shadowTexture,
   transparent: true,
@@ -241,6 +244,8 @@ export class Vehicle {
     readonly kind: VehicleKind = 'sports',
   ) {
     this.id = id;
+    // Every bike wears the same lime livery.
+    if (kind === 'motorcycle') color = BIKE_LIME;
     this.paintColor = color;
     this.specs = VEHICLE_TYPES[kind];
     this.name = this.specs.name;
@@ -303,20 +308,6 @@ export class Vehicle {
     } else if (kind === 'police') {
       for (const side of [-1, 1]) detail(0.04, 0.55, 1.8, side * 1.04, 0.8, 0, frontLight);
       detail(2.1, 0.35, 0.15, 0, 0.6, -2.5, dark);
-    } else if (kind === 'motorcycle') {
-      detail(0.4, 0.45, 1.3, 0, 0.65, 0, chrome);
-      detail(0.48, 0.35, 0.7, 0, 1, -0.3, paint);
-      detail(0.48, 0.15, 0.8, 0, 1.03, 0.5, dark);
-      detail(0.85, 0.08, 0.1, 0, 1.38, -0.9, chrome);
-      detail(0.25, 0.24, 0.12, 0, 1.13, -1.06, frontLight);
-      for (const side of [-1, 1]) detail(0.07, 0.8, 0.08, side * 0.2, 0.8, -0.9, chrome);
-      detail(0.4, 0.55, 0.3, 0, 1.48, 0.1, dark, this.rider);
-      const head = new THREE.Mesh(new THREE.SphereGeometry(0.2, 8, 6), paint);
-      head.position.set(0, 1.95, 0.05);
-      this.rider.add(head);
-      for (const side of [-1, 1])
-        detail(0.15, 0.65, 0.18, side * 0.32, 0.94, 0.2, dark, this.rider);
-      this.body.add(this.rider);
     }
     if (kind === 'police' || kind === 'ambulance') {
       for (const side of [-1, 1]) {
@@ -336,8 +327,9 @@ export class Vehicle {
         this.emergencyLights.push(light);
       }
     }
-    for (const x of kind === 'motorcycle' ? [0] : [-1.03, 1.03])
-      for (const z of kind === 'motorcycle' ? [-0.95, 0.95] : [-1.4, 1.42]) {
+    // The bike is modelled in code, so it never needs a stand-in.
+    for (const x of kind === 'motorcycle' ? [] : [-1.03, 1.03])
+      for (const z of [-1.4, 1.42]) {
         const wheel = new THREE.Mesh(tireGeometry, rubber);
         wheel.position.set(x, 0.41, z);
         wheel.castShadow = true;
@@ -345,7 +337,10 @@ export class Vehicle {
         this.mesh.add(wheel);
         this.wheels.push(wheel);
       }
-    const contact = new THREE.Mesh(contactGeometry, contactMaterial);
+    const contact = new THREE.Mesh(
+      kind === 'motorcycle' ? bikeContactGeometry : contactGeometry,
+      contactMaterial,
+    );
     contact.position.y = -0.015;
     this.mesh.add(contact, this.body);
     this.position.set(position.x, terrainHeight(position.x, position.z) + 0.05, position.z);
@@ -353,15 +348,25 @@ export class Vehicle {
     this.angle = angle;
     this.mesh.rotation.y = angle;
     scene.add(this.mesh);
+    if (kind === 'motorcycle') {
+      this.useModel(sportBikeModel());
+      this.gearbox = new Gearbox();
+    }
   }
+  /** A sport bike's moving parts (steering, wheels, stand, lean); null on four wheels. */
+  bike: BikeRig | null = null;
+  /** A bike's gears and revs, for its engine note and its dash. */
+  gearbox: Gearbox | null = null;
+  /** Braking this update, for the bike's brake light and dive. */
+  private braking = false;
+  /** The rider's throttle this update, 0 to 1; null when this game does not know it. */
+  private throttle: number | null = null;
   private cockpit: Cockpit | null = null;
   private seatView = false;
   /** First-person seat view is on; a seated rider would block the camera. */
   get inSeatView() {
     return this.seatView;
   }
-  /** Where a motorcycle rider's avatar sits, in the body's own frame. */
-  static readonly SADDLE = Object.freeze({ x: 0, y: 0.3, z: 0.3 });
   /** Where a model's driver sits, relative to the cabin's default eye; zero until loaded. */
   private readonly eyeOffset = new THREE.Vector3();
   private wheelRadius = 0.38;
@@ -382,7 +387,8 @@ export class Vehicle {
   setSeatView(on: boolean) {
     if (on === this.seatView) return;
     this.seatView = on;
-    if (on && !this.cockpit) {
+    // The bike's own model is its cockpit: tank, bars, screen and a live dash.
+    if (on && !this.cockpit && !this.bike) {
       this.cockpit = new Cockpit(this.cabin, this.body.scale);
       this.cockpit.group.position.copy(this.eyeOffset);
       this.body.add(this.cockpit.group);
@@ -406,11 +412,8 @@ export class Vehicle {
    * passenger's (a motorcycle's pillion), 2 and 3 the back seats.
    */
   seatEye(seat: number, target: THREE.Vector3) {
+    if (this.bike) return this.bike.point(seat ? 'EYE_PILLION' : 'EYE_RIDER', target);
     target.copy(EYES[this.cabin]).add(this.eyeOffset);
-    if (this.kind === 'motorcycle') {
-      if (seat) target.z += 0.55;
-      return target;
-    }
     if (seat % 2) target.x = -target.x;
     if (seat >= 2) {
       target.y -= 0.04;
@@ -421,6 +424,7 @@ export class Vehicle {
   updateCockpit(dt: number) {
     this.cockpit?.update(dt, this.steering, this.speed, this.specs.speed, this.boosting);
   }
+
   /**
    * Swap the placeholder body for the kind's imported model: paint takes this car's
    * color, the wheels become spinning pivots, emergency beacons sit on the roof and the
@@ -433,33 +437,42 @@ export class Vehicle {
     this.cockpit = null;
     this.seatView = false;
     this.body.scale.set(1, 1, 1);
-    this.wheels.forEach((wheel) => this.mesh.remove(wheel));
+    this.wheels.forEach((wheel) => wheel.removeFromParent());
     this.wheels.length = 0;
     const model = source.clone(true);
+    const bike = this.kind === 'motorcycle';
     const paintable = this.kind !== 'police' && this.kind !== 'ambulance';
     // One copy of the paint per car, shared by its body, doors and wheels.
     let paint: THREE.MeshStandardMaterial | null = null;
     model.traverse((object) => {
       if (!(object instanceof THREE.Mesh)) return;
-      object.castShadow = object.receiveShadow = true;
+      // The bike's model already says which of its parts are big enough to cast a shadow.
+      if (!bike) object.castShadow = true;
+      object.receiveShadow = true;
       const material = object.material as THREE.MeshStandardMaterial;
       if (material.name === 'paint' && paintable) {
         paint ??= paintMaterial(material, this.kind === 'taxi' ? TAXI_YELLOW : this.paintColor);
         object.material = paint;
       }
     });
-    this.steeringWheel = model.getObjectByName('STEERING') ?? null;
+    // A bike's bars are turned by its rig, not as a steering wheel.
+    this.steeringWheel = bike ? null : (model.getObjectByName('STEERING') ?? null);
     if (this.steeringWheel) this.steeringRest.copy(this.steeringWheel.quaternion);
     // Exported wheel coordinates are in the same meter-based frame as the body.
     const wheels: THREE.Object3D[] = [];
     model.traverse((object) => {
       if (/^WHEEL_(FL|FR|RL|RR|F|R)$/.test(object.name)) wheels.push(object);
     });
-    for (const wheel of wheels) {
-      wheel.removeFromParent();
-      this.mesh.add(wheel);
-      this.wheels.push(wheel);
-    }
+    if (bike) {
+      // A bike's wheels stay in its body, so they lean with it; the front turns with the bars.
+      this.bike = new BikeRig(model, this.body);
+      this.wheels.push(this.bike.front, this.bike.rear);
+    } else
+      for (const wheel of wheels) {
+        wheel.removeFromParent();
+        this.mesh.add(wheel);
+        this.wheels.push(wheel);
+      }
     // glTF extras land on the exported root node, the scene's only child.
     const data = { ...source.userData, ...source.children[0]?.userData } as {
       wheelRadius?: number;
@@ -476,8 +489,8 @@ export class Vehicle {
       ? new THREE.Vector3(wheel.x, wheel.y + 0.4, wheel.z + 0.5)
       : this.kind === 'ambulance'
         ? new THREE.Vector3(-0.5, 1.86, -1.75)
-        : this.kind === 'motorcycle'
-          ? new THREE.Vector3(0, 1.42, 0.28)
+        : this.bike
+          ? this.bike.point('EYE_RIDER', new THREE.Vector3())
           : this.kind === 'sports'
             ? EYES.reference.clone()
             : new THREE.Vector3(
@@ -587,18 +600,18 @@ export class Vehicle {
       this.velocity.multiplyScalar(-0.2);
     }
     this.fall(dt, city);
-    this.body.rotation.z = damp(
-      this.body.rotation.z,
-      this.steering * this.speed * (this.kind === 'motorcycle' ? 0.012 : 0.0018),
-      7,
-      dt,
-    );
-    this.body.rotation.x = damp(
-      this.body.rotation.x,
-      clamp((this.speed - beforeSpeed) * 0.01, -0.045, 0.045),
-      7,
-      dt,
-    );
+    this.braking = input.brake || (input.throttle < 0 && this.speed > 0.5);
+    this.throttle = input.throttle > 0 && !input.brake ? input.throttle : 0;
+    // A bike's rig leans and pitches its body itself.
+    if (!this.bike) {
+      this.body.rotation.z = damp(this.body.rotation.z, this.steering * this.speed * 0.0018, 7, dt);
+      this.body.rotation.x = damp(
+        this.body.rotation.x,
+        clamp((this.speed - beforeSpeed) * 0.01, -0.045, 0.045),
+        7,
+        dt,
+      );
+    }
     this.animate(dt);
     return hit;
   }
@@ -670,10 +683,35 @@ export class Vehicle {
       (light.material as THREE.MeshStandardMaterial).emissiveIntensity =
         this.siren && Math.floor(this.lightTime * 8) % 2 === i ? 6 : 0.15;
     });
-    for (const wheel of this.wheels) {
-      wheel.rotation.x -= (this.speed * dt) / this.wheelRadius;
-      if (wheel.position.z < 0) wheel.rotation.y = this.steering * 0.28;
-    }
+    if (this.bike) {
+      this.bike.update(dt, {
+        speed: this.speed,
+        steering: this.steering,
+        angle: this.angle,
+        parked: this.parked,
+        controlled: this.controlled,
+        coasting: this.coasting,
+        braking: this.braking,
+      });
+      if (this.gearbox && this.controlled)
+        this.gearbox.update(dt, this.speed, this.throttle, this.specs.acceleration);
+      else if (this.gearbox && !this.parked)
+        this.gearbox.update(dt, this.speed, this.coasting ? 0 : null, this.specs.acceleration);
+      this.bike.dashboard(
+        this.speed,
+        this.gearbox,
+        dt,
+        (this.controlled || !this.parked) && !this.coasting && this.mesh.visible,
+      );
+      // Only the player's own updates know the brakes and throttle; others' bikes judge by
+      // the slowing and the pull.
+      this.braking = false;
+      this.throttle = null;
+    } else
+      for (const wheel of this.wheels) {
+        wheel.rotation.x -= (this.speed * dt) / this.wheelRadius;
+        if (wheel.position.z < 0) wheel.rotation.y = this.steering * 0.28;
+      }
     if (this.steeringWheel && this.controlled)
       this.steeringWheel.quaternion
         .copy(this.steeringRest)

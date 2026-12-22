@@ -90,6 +90,64 @@ export class ChaseCamera {
     this.camera.quaternion.slerpQuaternions(this.glideFrom, this.glideTo, t * t * (3 - 2 * t));
   }
   private readonly glideTo = new THREE.Quaternion();
+  /**
+   * Riding pillion with a gun: over the passenger's right shoulder like the aim on foot,
+   * free to turn all the way round while the bike goes on underneath. The view is kept
+   * relative to the bike, so it never trails behind at speed.
+   */
+  private gunnerView(
+    dt: number,
+    vehicle: Vehicle,
+    character: Character,
+    input: Input,
+    city: City,
+    viewAngle: number,
+    speedFov: number,
+  ) {
+    const aiming = character.aiming;
+    const scoped = aiming && character.arsenal.slot === 5;
+    this.updateSway(dt, scoped && !character.vitals.dead, input.boost);
+    const pitch = input.pitch - character.recoil + this.sway.y;
+    const aimAngle = viewAngle + this.sway.x;
+    this.forward.set(
+      -Math.sin(aimAngle) * Math.cos(pitch),
+      -Math.sin(pitch),
+      -Math.cos(aimAngle) * Math.cos(pitch),
+    );
+    const focus = vehicle.position;
+    vehicle.eye(this.target, true);
+    this.target.y -= 0.12;
+    this.desired
+      .copy(this.target)
+      .addScaledVector(this.forward, scoped ? -0.05 : aiming ? -1.7 : -3.3);
+    if (!scoped) {
+      this.desired.x += Math.cos(viewAngle) * (aiming ? 0.55 : 0.5);
+      this.desired.z -= Math.sin(viewAngle) * (aiming ? 0.55 : 0.5);
+      this.desired.y += aiming ? 0.12 : 0.4;
+    }
+    const distance = this.target.distanceTo(this.desired);
+    this.ray.set(this.target, this.desired.clone().sub(this.target).normalize());
+    const blocked = city.rayDistance(this.target, this.ray.direction, distance, 0.3);
+    const clear = blocked < distance ? Math.max(0.2, blocked - 0.2) : distance;
+    this.ray.at(clear, this.desired);
+    this.desired.y = Math.max(
+      this.desired.y,
+      city.groundAt(this.desired.x, this.desired.z, focus.y) + 0.45,
+    );
+    this.desired.sub(focus);
+    if (!this.initialized || clear < distance - 0.1 || scoped) this.offset.copy(this.desired);
+    else this.offset.lerp(this.desired, 1 - Math.exp(-dt * 16));
+    this.initialized = true;
+    this.camera.position.copy(focus).add(this.offset);
+    this.camera.lookAt(this.eye.copy(this.camera.position).addScaledVector(this.forward, 100));
+    this.camera.fov = damp(
+      this.camera.fov,
+      aiming ? character.arsenal.weapon.aimFov : 60 + speedFov * 0.5,
+      14,
+      dt,
+    );
+    this.camera.updateProjectionMatrix();
+  }
   private seat(vehicle: Vehicle | null) {
     if (this.seated === vehicle) return;
     this.seated?.setSeatView(false);
@@ -106,6 +164,8 @@ export class ChaseCamera {
     starter: Vehicle,
     /** Riding as a passenger: the first-person seat is the one beside the driver. */
     passenger = false,
+    /** On a bike's pillion with a gun: the view looks over their shoulder, anywhere. */
+    gunner = false,
   ) {
     if (welcome) {
       this.seat(null);
@@ -120,7 +180,7 @@ export class ChaseCamera {
     const focus = vehicle ? vehicle.position : character.position;
     const heading = vehicle ? vehicle.angle : this.angle;
     if (vehicle) this.angle += angleDelta(this.angle, heading) * (1 - Math.exp(-dt * 4));
-    if (!input.dragging && !input.locked)
+    if (!input.dragging && !input.locked && !gunner)
       input.orbit = damp(input.orbit, 0, vehicle && Math.abs(vehicle.speed) > 2 ? 2.5 : 0, dt);
     const viewAngle = this.angle + input.orbit;
     this.seat(vehicle && this.firstPerson ? vehicle : null);
@@ -210,6 +270,10 @@ export class ChaseCamera {
     }
     // A little extra field of view sells speed; much more makes the car shrink away.
     const speedFov = Math.min(7, Math.abs(vehicle.speed) * 0.1) + (vehicle.boosting ? 3 : 0);
+    if (gunner && !this.firstPerson) {
+      this.gunnerView(dt, vehicle, character, input, city, viewAngle, speedFov);
+      return;
+    }
     if (this.firstPerson) {
       // The driver's seat: locked to the body (so it pitches and rolls with the car), with
       // the mouse free to look around until the car picks up speed again.
