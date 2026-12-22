@@ -181,7 +181,7 @@ test('regional terrain keeps the city flat, changes elevation and grounds every 
 
 test("cars are shown under made-up names, never a carmaker's trademark", () => {
   const makers =
-    /audi|ferrari|nissan|gt-?r\b|mazda|rx-?7|dodge|challenger|hemi|delorean|dmc|rolls|royce/i;
+    /audi|ferrari|nissan|gt-?r\b|mazda|rx-?7|dodge|challenger|hemi|delorean|dmc|rolls|royce|kawasaki|ninja|zx-?10/i;
   for (const type of Object.values(VEHICLE_TYPES)) {
     expect(type.name).not.toMatch(makers);
     expect(type.drive).not.toMatch(makers);
@@ -682,8 +682,72 @@ test('seats: driver on the left, passenger mirrored, the back seats behind, a pi
   const bike = new Vehicle(scene, 1, 0xffffff, { x: 0, z: 0 }, 0, 'motorcycle');
   const rider = bike.seatEye(0, new THREE.Vector3()),
     pillion = bike.seatEye(1, new THREE.Vector3());
+  // The pillion sits on the centre line behind the rider, a little higher up.
   expect(pillion.x).toBeCloseTo(rider.x, 5);
-  expect(pillion.z).toBeCloseTo(rider.z + 0.55, 5);
+  expect(pillion.z).toBeGreaterThan(rider.z + 0.3);
+  expect(pillion.y).toBeGreaterThan(rider.y);
+});
+
+test('the sport bike: fastest of all, its gears, lean, wheelie, stand, and falling with nobody on it', () => {
+  const scene = new THREE.Scene(),
+    world = new CollisionWorld([]);
+  const bike = new Vehicle(scene, 1, 0xffffff, { x: 0, z: 0 }, 0, 'motorcycle');
+  const rig = bike.bike!,
+    box = bike.gearbox!;
+  // Modelled in code: no download, both wheels turn, and it outruns every car.
+  expect(VEHICLE_TYPES.motorcycle.model).toBeNull();
+  expect(bike.wheels).toEqual([rig.front, rig.rear]);
+  for (const type of Object.values(VEHICLE_TYPES))
+    if (type !== VEHICLE_TYPES.motorcycle)
+      expect(VEHICLE_TYPES.motorcycle.speed).toBeGreaterThan(type.speed);
+  // Parked: stand down and leaning a little on it; ridden: the stand goes up.
+  bike.parked = true;
+  for (let i = 0; i < 60; i++) bike.animate(1 / 60);
+  expect(rig.stand.quaternion.angleTo(new THREE.Quaternion())).toBeGreaterThan(0.5);
+  expect(bike.body.rotation.z).toBeGreaterThan(0.1);
+  bike.parked = false;
+  bike.controlled = true;
+  // Away hard: the front lifts, the gears go up, the revs stay under the redline.
+  let lifted = 0;
+  const gears = new Set<number>();
+  const spin = rig.rear.rotation.x;
+  for (let i = 0; i < 240; i++) {
+    bike.update(1 / 60, drive, world);
+    lifted = Math.max(lifted, bike.body.rotation.x);
+    gears.add(box.gear);
+    expect(box.rpm).toBeLessThanOrEqual(14200);
+  }
+  expect(lifted).toBeGreaterThan(0.05);
+  expect(gears.size).toBeGreaterThanOrEqual(3);
+  expect(rig.rear.rotation.x).not.toBeCloseTo(spin);
+  // Into a turn it leans in (a left turn leans left, positive about −z ahead).
+  for (let i = 0; i < 90; i++) bike.update(1 / 60, { ...drive, steer: 1 }, world);
+  expect(bike.body.rotation.z).toBeGreaterThan(0.3);
+  // Off the throttle at speed: the overrun.
+  for (let i = 0; i < 30; i++) bike.update(1 / 60, { ...drive, throttle: 0 }, world);
+  expect(box.overrun).toBeGreaterThan(0);
+  // Jumped off at speed: it goes over on its side.
+  bike.controlled = false;
+  bike.coasting = true;
+  for (let i = 0; i < 90; i++) bike.animate(1 / 60);
+  expect(rig.fallen).toBeGreaterThan(0.9);
+  expect(Math.abs(bike.body.rotation.z)).toBeGreaterThan(1.2);
+  // A pillion's aim crosses the wire; nobody else's does.
+  const base = {
+    x: 0,
+    y: 0,
+    z: 0,
+    angle: 0,
+    speed: 0,
+    weapon: 1,
+    aiming: false,
+    dead: false,
+    health: 100,
+    wanted: 0,
+  };
+  const sent = parseState({ ...base, ride: 'player-1.1', aim: { yaw: 9, pitch: 0.2 } })!;
+  expect(sent.aim).toEqual({ yaw: Math.PI, pitch: 0.2 });
+  expect(parseState({ ...base, aim: { yaw: 1, pitch: 0 } })!.aim).toBeUndefined();
 });
 
 test('a car placed from network updates turns with its driver instead of sliding sideways', () => {

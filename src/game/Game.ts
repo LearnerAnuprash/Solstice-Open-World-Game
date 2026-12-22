@@ -23,7 +23,8 @@ import { DrivingEffects } from '../rendering/DrivingEffects.js';
 import { City } from '../world/City.js';
 import { Vehicle } from '../entities/Vehicle.js';
 import { Avatar } from '../entities/Avatar.js';
-import { seatOccupant } from '../entities/Seats.js';
+import { seatOccupant, type SeatAim } from '../entities/Seats.js';
+import { releaseWeapon, weaponModel } from '../entities/WeaponModel.js';
 import { Character } from '../entities/Character.js';
 import { Traffic } from '../entities/Traffic.js';
 import { Pedestrians, type Foe, type Walker } from '../entities/Pedestrians.js';
@@ -108,7 +109,7 @@ const JUMP_SPEED = 6;
 /** Leaving the world reloads the page into the main menu (and, solo, skips signing in). */
 export const MENU_FLAG = 'solstice.menu';
 export const SOLO_FLAG = 'solstice.solo';
-import { angleDelta, distance2D } from '../core/math.js';
+import { angleDelta, damp, distance2D } from '../core/math.js';
 import { crowdAppearance } from '../core/Appearance.js';
 import type { Action, Atmosphere, Position2D } from '../core/types.js';
 
@@ -508,7 +509,14 @@ export class Game implements MissionWorld {
         kind: this.vehicle.kind,
         color: this.vehicle.color,
       };
-    else if (this.riding?.netId) state.ride = this.riding.netId;
+    else if (this.riding?.netId) {
+      state.ride = this.riding.netId;
+      // A pillion gunner: others see the gun turned where they are aiming.
+      if (this.gunner) {
+        const { yaw, pitch } = this.gunnerAim(this.riding);
+        state.aim = { yaw: Math.round(yaw * 100) / 100, pitch: Math.round(pitch * 100) / 100 };
+      }
+    }
     if (this.character.emote && !car) state.emote = this.character.emote;
     if (this.heists.drilling && !state.dead && !car) state.drill = true;
     const cops = this.copSnapshot();
@@ -1378,7 +1386,16 @@ export class Game implements MissionWorld {
         );
       return;
     }
-    if (this.riding && action !== 'interact' && action !== 'passenger' && action !== 'camera')
+    // A passenger only gets in and out and looks around; on a bike's pillion they can also
+    // pick a weapon and reload it.
+    const pillion = !!this.riding?.bike && (action.startsWith('weapon') || action === 'reload');
+    if (
+      this.riding &&
+      !pillion &&
+      action !== 'interact' &&
+      action !== 'passenger' &&
+      action !== 'camera'
+    )
       return;
     if (action === 'interact') this.interact();
     else if (action === 'passenger') this.rideAlong();
@@ -2698,12 +2715,24 @@ export class Game implements MissionWorld {
         if (this.stopping) this.pullUp(dt, car);
       } else if (this.riding) {
         // A passenger goes where the driver takes them.
-        this.character.melee.reset();
-        this.character.vitals.update(dt, false);
-        this.character.arsenal.update(dt, false);
+        const character = this.character;
+        character.melee.reset();
+        character.vitals.update(dt, false);
         const car = this.riding;
-        this.character.position.set(car.position.x, car.position.y + 0.3, car.position.z);
-        this.character.angle = car.angle;
+        character.position.set(car.position.x, car.position.y + 0.3, car.position.z);
+        character.angle = car.angle;
+        // On a bike's pillion, a gun fires at anyone around: aimed by the camera, from the
+        // gun in the passenger's hands.
+        const gunner = this.gunner;
+        character.aiming = gunner && this.input.aiming && !character.arsenal.reloading;
+        character.recoil = damp(character.recoil, 0, 12, dt);
+        character.attackPose = Math.max(0, character.attackPose - dt);
+        const trigger = gunner && (this.input.firing || this.input.has('KeyF'));
+        if (character.arsenal.update(dt, trigger)) this.shoot(this.gunMuzzle(car));
+        if (character.arsenal.dry) {
+          character.arsenal.dry = false;
+          if (gunner) this.dryFire(character.arsenal.weapon);
+        }
       } else if (this.boarding.active) {
         this.character.melee.reset();
         this.character.arsenal.update(dt, false);
@@ -2733,33 +2762,7 @@ export class Game implements MissionWorld {
           this.character.arsenal.update(dt, false);
           if (trigger) this.character.attack();
           this.melee();
-        } else if (this.character.arsenal.update(dt, trigger)) {
-          this.combat.fire(
-            this.character,
-            this.graphics.camera,
-            this.crowd,
-            this.city,
-            this.monsters,
-          );
-          this.audio.attack(this.character.arsenal.weapon);
-          if (this.character.arsenal.weapon.magazine) {
-            this.lastShot = this.elapsed;
-            this.heists.gunfire(this.character.position);
-            this.crowd.scare(this.character.position, 35);
-            for (const agent of this.agents.near(
-              this.character.position,
-              30,
-              (a) => a.role !== 'police' && a.role !== 'gang' && a.mode === 'idle',
-            ))
-              if (
-                agent.role !== 'contact' ||
-                agent.position.distanceTo(this.character.position) < 15
-              )
-                this.agents.provoke(agent);
-            if (this.combat.lastShot)
-              this.net.shot(this.combat.lastShot.from, this.combat.lastShot.to);
-          }
-        }
+        } else if (this.character.arsenal.update(dt, trigger)) this.shoot();
         if (this.character.arsenal.dry) {
           this.character.arsenal.dry = false;
           this.dryFire(this.character.arsenal.weapon);
@@ -3103,12 +3106,13 @@ export class Game implements MissionWorld {
         !this.started,
         this.starter,
         !this.vehicle && !!this.riding,
+        this.gunner,
       );
       this.updateOccupant(dt);
+      this.net.aboard = (this.vehicle ?? this.riding)?.netId ?? null;
       // The scope brought to the eye and taken away, and the shooter's held breath.
       const scoped =
-        !this.vehicle &&
-        !this.riding &&
+        ((!this.vehicle && !this.riding) || this.gunner) &&
         !this.character.vitals.dead &&
         this.character.aiming &&
         this.character.arsenal.slot === SNIPER;
@@ -3118,9 +3122,21 @@ export class Game implements MissionWorld {
     }
     this.revealClimber();
     if (this.session) this.updateOnline(dt);
-    this.hud.updateVitals(this.character, this.vehicle, this.respawnTimer, this.combat);
+    // A pillion gunner has the crosshair and ammunition, as on foot; other passengers do not.
+    this.hud.updateVitals(
+      this.character,
+      this.vehicle ?? (this.gunner ? null : this.riding),
+      this.respawnTimer,
+      this.combat,
+    );
     const car = this.vehicle ?? this.riding;
-    this.audio.update(car?.speed ?? 0, !!this.vehicle && this.input.throttle > 0, !!car, frozen);
+    this.audio.update(
+      car?.speed ?? 0,
+      !!this.vehicle && this.input.throttle > 0,
+      !!car,
+      frozen,
+      car?.gearbox ?? null,
+    );
     let siren = 0;
     for (const unit of this.police.units)
       if (unit.car.siren)
@@ -3245,13 +3261,73 @@ export class Game implements MissionWorld {
     }
   }
   private readonly listenerForward = new THREE.Vector3();
+  /**
+   * The player's gun going off, on foot or from a pillion (`from`: its muzzle): the shot,
+   * its sound, and everyone around hearing it.
+   */
+  private shoot(from?: THREE.Vector3) {
+    const weapon = this.character.arsenal.weapon;
+    this.combat.fire(
+      this.character,
+      this.graphics.camera,
+      this.crowd,
+      this.city,
+      this.monsters,
+      from,
+    );
+    this.audio.attack(weapon);
+    if (!weapon.magazine) return;
+    const at = this.character.position;
+    this.lastShot = this.elapsed;
+    this.heists.gunfire(at);
+    this.crowd.scare(at, 35);
+    for (const agent of this.agents.near(
+      at,
+      30,
+      (a) => a.role !== 'police' && a.role !== 'gang' && a.mode === 'idle',
+    ))
+      if (agent.role !== 'contact' || agent.position.distanceTo(at) < 15)
+        this.agents.provoke(agent);
+    if (this.combat.lastShot) this.net.shot(this.combat.lastShot.from, this.combat.lastShot.to);
+  }
+  /** Riding on a bike's pillion with a gun in hand: the passenger who can shoot. */
+  private get gunner() {
+    return (
+      !this.vehicle &&
+      !!this.riding?.bike &&
+      !!this.character.arsenal.weapon.magazine &&
+      !this.character.vitals.dead
+    );
+  }
+  private readonly muzzle = new THREE.Vector3();
+  /** Where the pillion's shots leave from: the muzzle of the gun they hold. */
+  private gunMuzzle(car: Vehicle) {
+    const gun = this.occupantGun.children[0];
+    if (!gun || !this.occupant?.root.visible) return car.eye(this.muzzle, true);
+    gun.updateWorldMatrix(true, false);
+    return gun.localToWorld(this.muzzle.fromArray(gun.userData.muzzle ?? [0, 0.1, -0.4]));
+  }
+  private readonly aimView = new THREE.Vector3();
+  /** Where the pillion's gun points, from the camera: round from the bike's heading, and up. */
+  private gunnerAim(car: Vehicle) {
+    const view = this.graphics.camera.getWorldDirection(this.aimView);
+    return {
+      yaw: angleDelta(car.angle, Math.atan2(-view.x, -view.z)),
+      pitch: Math.asin(THREE.MathUtils.clamp(view.y, -1, 1)),
+    };
+  }
   /** The player in their seat: the walking character hides while seated, and this sits instead. */
   private occupant: Avatar | null = null;
   private occupantLook = '';
+  /** The gun in the seated player's hands, on a bike's pillion; and which one it is. */
+  private readonly occupantGun = new THREE.Group();
+  private occupantSlot = -1;
   private updateOccupant(dt: number) {
     const car = this.vehicle ?? this.riding;
-    // Not while looking out from the seat: the head would sit on the camera.
-    if (!car?.referenceModel || !this.assetsReady || car.inSeatView) {
+    const gunner = this.gunner;
+    // Not while looking out from the seat (the head would sit on the camera), nor through a scope.
+    const scoped = gunner && this.character.aiming && this.character.arsenal.slot === SNIPER;
+    if (!car?.referenceModel || !this.assetsReady || car.inSeatView || scoped) {
       if (this.occupant) this.occupant.root.visible = false;
       return;
     }
@@ -3260,9 +3336,31 @@ export class Game implements MissionWorld {
       this.occupant?.dispose();
       this.occupant = new Avatar(this.referenceAssets, this.character.appearance);
       this.occupantLook = look;
+      this.occupantSlot = -1;
     }
+    const slot = gunner ? this.character.arsenal.slot : -1;
+    if (slot !== this.occupantSlot) {
+      releaseWeapon(this.occupantGun);
+      if (slot >= 0) {
+        this.occupantGun.add(weaponModel(WEAPONS[slot], this.referenceAssets));
+        this.occupant.mountWeapon(this.occupantGun);
+      }
+      this.occupantSlot = slot;
+    }
+    this.occupantGun.visible = gunner;
     this.occupant.root.visible = true;
-    seatOccupant(this.occupant, car, this.vehicle ? 0 : this.passengerSeat(car), dt);
+    let aim: SeatAim | null = null;
+    if (gunner) {
+      const { yaw, pitch } = this.gunnerAim(car);
+      aim = {
+        yaw,
+        pitch,
+        armed: true,
+        aiming: true,
+        attack: Math.min(1, this.character.attackPose / 0.16),
+      };
+    }
+    seatOccupant(this.occupant, car, this.vehicle ? 0 : this.passengerSeat(car), dt, aim);
   }
   /** A passenger's seat: in the order they got in, after the driver's. */
   private passengerSeat(car: Vehicle) {

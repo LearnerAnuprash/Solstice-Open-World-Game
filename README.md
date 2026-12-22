@@ -33,7 +33,7 @@ npm run dev
 | Shift              | Nitro in a car, sprint on foot, hold your breath in the sniper scope                                                       |
 | Space              | Handbrake in a car, jump on foot, leap at or push off a tree                                                               |
 | E                  | Get in or out of a vehicle (at speed, jump out), climb a tree or ladder, take the stairs to a roof, shop, rob, drill, rest |
-| Q                  | Ride along as a passenger (online)                                                                                         |
+| Q                  | Ride along as a passenger (online). Behind the rider on a bike, pick a gun and shoot in any direction                      |
 | Y / N              | Accept or decline a job someone offers you                                                                                 |
 | Mouse              | Look around                                                                                                                |
 | Right mouse (hold) | Aim, look through the sniper scope, or guard with a sword or fists                                                         |
@@ -86,7 +86,7 @@ npm run dev
 | Shift            | 驾车时使用氮气加速，步行时冲刺，使用狙击镜时屏住呼吸                             |
 | 空格键           | 驾车时拉手刹，步行时跳跃，跳向树干或从树上跳开                                   |
 | E                | 上下车（高速行驶时跳车）、爬树或爬梯子、走楼梯上屋顶、购物、抢劫、钻开金库、休息 |
-| Q                | 作为乘客搭车（在线）                                                             |
+| Q                | 作为乘客搭车（在线）。坐在摩托车后座时，可以拿出枪朝任意方向射击                 |
 | Y / N            | 接受或拒绝别人给你的任务                                                         |
 | 移动鼠标         | 环顾四周                                                                         |
 | 按住鼠标右键     | 瞄准、使用狙击镜，或用剑或拳头格挡                                               |
@@ -133,29 +133,29 @@ npm run dev
 
 ### नियन्त्रणहरू
 
-| कि                         | काम                                                                                                 |
-| -------------------------- | --------------------------------------------------------------------------------------------------- |
-| W A S D / एरो कि           | गाडी चलाउने वा हिँड्ने                                                                                  |
-| Shift                      | गाडीमा नाइट्रो, पैदल हुँदा दौडने, स्नाइपर स्कोप हेर्दा सास रोक्ने                                              |
-| Space                      | गाडीमा ह्यान्डब्रेक, पैदल हुँदा उफ्रने, रूखमा हाम फाल्ने वा रूखबाट हाम फाल्ने                                      |
-| E                          | गाडी चढ्ने वा ओर्लने (वेगमा हाम फाल्ने), रूख वा भर्‍याङ चढ्ने, सिँढीबाट छतमा जाने, किन्ने, लुट्ने, ड्रिल गर्ने, आराम गर्ने |
-| Q                          | यात्रु भएर गाडीमा बस्ने (अनलाइन)                                                                        |
-| Y / N                      | कसैले दिएको काम स्वीकार वा अस्वीकार गर्ने                                                                 |
-| माउस चलाउने                 | वरिपरि हेर्ने                                                                                          |
-| माउसको दायाँ बटन (थिचिराख्ने) | निसाना लगाउने, स्नाइपर स्कोप हेर्ने, वा तरबार वा मुक्काले बचाउ गर्ने                                           |
-| माउसको बायाँ बटन / F        | गोली हान्ने वा प्रहार गर्ने (लगातार प्रहारका लागि थिचिराख्नुहोस्)                                            |
-| X                          | गुल्टिएर छल्ने                                                                                          |
-| माउसको ह्वील                | आफूसँग भएका हतियार बदल्ने                                                                               |
-| 1 देखि 9                    | आफूसँग भएको हतियार छान्ने (1 सधैँ मुक्का हो)                                                                |
-| R                          | गोली भर्ने                                                                                            |
-| C                          | क्यामेरा बदल्ने: नजिक, टाढा वा फर्स्ट पर्सन                                                                |
-| H                          | हर्न; प्रहरीको गाडी वा एम्बुलेन्समा आपत्कालीन बत्ती बाल्ने वा निभाउने                                          |
-| Tab (थिचिराख्ने)             | नक्सा                                                                                                |
-| G                          | हाउभाउ: नाच्ने, बस्ने, कुरा गर्ने, घुँडा टेक्ने, टुक्रुक्क बस्ने                                                      |
-| Enter                      | च्याट (अनलाइन): `/c` आफ्नो टोलीलाई, `/w नाम` एक जनालाई मात्र, `/help` मद्दत                             |
-| P / J                      | खेलाडीको सूची र टोली / मिलेर गर्ने काम (अनलाइन)                                                          |
-| V (थिचिराख्ने)               | टोलीसँग जहाँबाट पनि र नजिकका खेलाडीसँग बोल्ने (अनलाइन)                                                    |
-| Escape                     | माउस छोड्ने, पज मेनु खोल्ने                                                                               |
+| कि                         | काम                                                                                                  |
+| -------------------------- | ---------------------------------------------------------------------------------------------------- |
+| W A S D / एरो कि           | गाडी चलाउने वा हिँड्ने                                                                                   |
+| Shift                      | गाडीमा नाइट्रो, पैदल हुँदा दौडने, स्नाइपर स्कोप हेर्दा सास रोक्ने                                               |
+| Space                      | गाडीमा ह्यान्डब्रेक, पैदल हुँदा उफ्रने, रूखमा हाम फाल्ने वा रूखबाट हाम फाल्ने                                       |
+| E                          | गाडी चढ्ने वा ओर्लने (वेगमा हाम फाल्ने), रूख वा भर्‍याङ चढ्ने, सिँढीबाट छतमा जाने, किन्ने, लुट्ने, ड्रिल गर्ने, आराम गर्ने  |
+| Q                          | यात्रु भएर गाडीमा बस्ने (अनलाइन)। मोटरसाइकलको पछाडिको सिटमा बसेर बन्दुक निकालेर जुनसुकै दिशामा गोली चलाउन सकिन्छ |
+| Y / N                      | कसैले दिएको काम स्वीकार वा अस्वीकार गर्ने                                                                  |
+| माउस चलाउने                 | वरिपरि हेर्ने                                                                                           |
+| माउसको दायाँ बटन (थिचिराख्ने) | निसाना लगाउने, स्नाइपर स्कोप हेर्ने, वा तरबार वा मुक्काले बचाउ गर्ने                                            |
+| माउसको बायाँ बटन / F        | गोली हान्ने वा प्रहार गर्ने (लगातार प्रहारका लागि थिचिराख्नुहोस्)                                             |
+| X                          | गुल्टिएर छल्ने                                                                                           |
+| माउसको ह्वील                | आफूसँग भएका हतियार बदल्ने                                                                                |
+| 1 देखि 9                    | आफूसँग भएको हतियार छान्ने (1 सधैँ मुक्का हो)                                                                 |
+| R                          | गोली भर्ने                                                                                             |
+| C                          | क्यामेरा बदल्ने: नजिक, टाढा वा फर्स्ट पर्सन                                                                 |
+| H                          | हर्न; प्रहरीको गाडी वा एम्बुलेन्समा आपत्कालीन बत्ती बाल्ने वा निभाउने                                           |
+| Tab (थिचिराख्ने)             | नक्सा                                                                                                 |
+| G                          | हाउभाउ: नाच्ने, बस्ने, कुरा गर्ने, घुँडा टेक्ने, टुक्रुक्क बस्ने                                                       |
+| Enter                      | च्याट (अनलाइन): `/c` आफ्नो टोलीलाई, `/w नाम` एक जनालाई मात्र, `/help` मद्दत                              |
+| P / J                      | खेलाडीको सूची र टोली / मिलेर गर्ने काम (अनलाइन)                                                           |
+| V (थिचिराख्ने)               | टोलीसँग जहाँबाट पनि र नजिकका खेलाडीसँग बोल्ने (अनलाइन)                                                     |
+| Escape                     | माउस छोड्ने, पज मेनु खोल्ने                                                                                |
 
 ### खेललाई सहयोग गर्नुहोस्
 
@@ -192,7 +192,7 @@ npm run dev
 | Shift                              | Nitro en coche, correr a pie, contener la respiración al usar la mira                                                                      |
 | Espacio                            | Freno de mano en coche, saltar a pie, saltar hacia un árbol o desde él                                                                     |
 | E                                  | Subir o bajar de un vehículo (en marcha, saltar), trepar a un árbol o una escalera, subir a la azotea, comprar, robar, taladrar, descansar |
-| Q                                  | Ir de pasajero (en línea)                                                                                                                  |
+| Q                                  | Ir de pasajero (en línea). Detrás del piloto en la moto, saca un arma y dispara en cualquier dirección                                     |
 | Y / N                              | Aceptar o rechazar un trabajo que te ofrezcan                                                                                              |
 | Mover el ratón                     | Mirar alrededor                                                                                                                            |
 | Botón derecho del ratón (mantener) | Apuntar, usar la mira del rifle de francotirador o cubrirse con la espada o los puños                                                      |
@@ -247,7 +247,7 @@ Les touches correspondent à leur position sur un clavier QWERTY : sur un clavie
 | Maj                    | Nitro en voiture, sprint à pied, retenir son souffle dans la lunette                                                                                    |
 | Espace                 | Frein à main en voiture, saut à pied, sauter vers un arbre ou depuis un arbre                                                                           |
 | E                      | Monter dans un véhicule ou en descendre (en marche, sauter), grimper à un arbre ou à une échelle, accéder au toit, acheter, braquer, percer, se reposer |
-| Q                      | Monter comme passager (en ligne)                                                                                                                        |
+| Q                      | Monter comme passager (en ligne). Derrière le pilote sur la moto, sortez une arme et tirez dans toutes les directions                                   |
 | Y / N                  | Accepter ou refuser une mission qu'on vous propose                                                                                                      |
 | Déplacer la souris     | Regarder autour de soi                                                                                                                                  |
 | Clic droit (maintenir) | Viser, utiliser la lunette du fusil de précision, ou parer avec une épée ou les poings                                                                  |

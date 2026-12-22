@@ -28,6 +28,179 @@ const GUN_SOUNDS: Record<string, Sample> = {
 /** Recorded shots ring for a second or two: past this many at once, new ones are skipped. */
 const MAX_VOICES = 18;
 
+/** What the bike's engine is doing, from its gearbox (see Gearbox.ts). */
+export interface EngineState {
+  rpm: number;
+  /** 0 off the throttle to 1 wide open. */
+  load: number;
+  /** The ignition is cut: an upshift, or the limiter. */
+  cut: boolean;
+  /** Seconds since the throttle was shut with the revs up. */
+  overrun: number;
+}
+
+/**
+ * One engine cycle of an inline four (two turns of the crank, four firings) as harmonics
+ * of the cycle: the firing orders (every fourth) carry the note, and the small mismatch
+ * between cylinders puts in the half and odd orders that make it rasp rather than hum.
+ * `rough` raises those, `bright` is how far up the harmonics reach.
+ */
+function engineCycle(context: AudioContext, rough: number, bright: number) {
+  const count = 96;
+  const real = new Float32Array(count + 1),
+    imag = new Float32Array(count + 1);
+  let seed = 11;
+  const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  for (let k = 1; k <= count; k++) {
+    const amplitude =
+      (k % 4 === 0
+        ? 1 / (1 + (k / 4 - 1) * 0.28)
+        : k % 2 === 0
+          ? (0.3 * rough) / (1 + k * 0.05)
+          : (0.13 * rough) / (1 + k * 0.045)) * Math.exp(-k / bright);
+    const phase = random() * Math.PI * 2;
+    real[k] = amplitude * Math.cos(phase);
+    imag[k] = amplitude * Math.sin(phase);
+  }
+  return context.createPeriodicWave(real, imag);
+}
+
+/**
+ * The sport bike's engine, synthesized: the firing harmonics pitched by the revs, through
+ * an exhaust's fixed resonances (a boom low down, a rasp higher up) so the note keeps its
+ * body from idle to the redline, with intake roar under load, the ignition cut on each
+ * upshift, and pops and crackles on the overrun.
+ */
+class BikeVoice {
+  readonly output: GainNode;
+  private readonly drive: OscillatorNode;
+  private readonly coast: OscillatorNode;
+  private readonly driveGain: GainNode;
+  private readonly coastGain: GainNode;
+  private readonly rasp: BiquadFilterNode;
+  private readonly tone: BiquadFilterNode;
+  private readonly ignition: GainNode;
+  private readonly intake: BiquadFilterNode;
+  private readonly intakeGain: GainNode;
+  private nextPop = 0;
+  constructor(
+    private readonly context: AudioContext,
+    private readonly noise: AudioBuffer,
+    destination: AudioNode,
+  ) {
+    const c = context;
+    this.output = c.createGain();
+    this.output.gain.value = 0;
+    this.output.connect(destination);
+    this.ignition = c.createGain();
+    this.ignition.connect(this.output);
+    // Exhaust: cut the rumble below hearing, boom at the pipe's note, rasp at the can's.
+    const floor = c.createBiquadFilter();
+    floor.type = 'highpass';
+    floor.frequency.value = 32;
+    const boom = c.createBiquadFilter();
+    boom.type = 'peaking';
+    boom.frequency.value = 118;
+    boom.Q.value = 0.9;
+    boom.gain.value = 6;
+    this.rasp = c.createBiquadFilter();
+    this.rasp.type = 'peaking';
+    this.rasp.frequency.value = 1900;
+    this.rasp.Q.value = 1.1;
+    this.rasp.gain.value = 3;
+    this.tone = c.createBiquadFilter();
+    this.tone.type = 'lowpass';
+    this.tone.frequency.value = 1200;
+    this.tone.Q.value = 0.6;
+    const grit = c.createWaveShaper();
+    const curve = new Float32Array(1024);
+    for (let i = 0; i < curve.length; i++) {
+      const x = (i / (curve.length - 1)) * 2 - 1;
+      curve[i] = Math.tanh(x * 2.2) / Math.tanh(2.2);
+    }
+    grit.curve = curve;
+    grit.oversample = '2x';
+    grit.connect(floor);
+    floor.connect(boom);
+    boom.connect(this.rasp);
+    this.rasp.connect(this.tone);
+    this.tone.connect(this.ignition);
+    // On the throttle the full set of harmonics; off it, softer and lumpier.
+    this.drive = c.createOscillator();
+    this.drive.setPeriodicWave(engineCycle(c, 0.8, 58));
+    this.coast = c.createOscillator();
+    this.coast.setPeriodicWave(engineCycle(c, 1.6, 20));
+    this.driveGain = c.createGain();
+    this.coastGain = c.createGain();
+    this.drive.connect(this.driveGain);
+    this.coast.connect(this.coastGain);
+    this.driveGain.connect(grit);
+    this.coastGain.connect(grit);
+    this.drive.start();
+    this.coast.start();
+    // The airbox drawing in: a roar that opens with the throttle.
+    const air = c.createBufferSource();
+    const hiss = c.createBuffer(1, c.sampleRate * 2, c.sampleRate);
+    const data = hiss.getChannelData(0);
+    for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+    air.buffer = hiss;
+    air.loop = true;
+    this.intake = c.createBiquadFilter();
+    this.intake.type = 'bandpass';
+    this.intake.Q.value = 0.8;
+    this.intakeGain = c.createGain();
+    this.intakeGain.gain.value = 0;
+    air.connect(this.intake);
+    this.intake.connect(this.intakeGain);
+    this.intakeGain.connect(this.ignition);
+    air.start();
+  }
+  update(engine: EngineState | null) {
+    const now = this.context.currentTime;
+    if (!engine) {
+      this.output.gain.setTargetAtTime(0, now, 0.15);
+      return;
+    }
+    const { rpm, load, cut } = engine;
+    const revs = Math.min(1, rpm / 14000);
+    // The oscillators turn once per engine cycle: two turns of the crank.
+    const cycle = rpm / 120;
+    this.drive.frequency.setTargetAtTime(cycle, now, 0.02);
+    this.coast.frequency.setTargetAtTime(cycle, now, 0.02);
+    this.driveGain.gain.setTargetAtTime(0.25 + load * 0.75, now, 0.04);
+    this.coastGain.gain.setTargetAtTime((1 - load) * 0.7, now, 0.04);
+    this.tone.frequency.setTargetAtTime(700 + rpm * 0.32 + load * 2600, now, 0.04);
+    this.rasp.gain.setTargetAtTime(2 + load * 5, now, 0.05);
+    this.intake.frequency.setTargetAtTime(500 + rpm * 0.13, now, 0.05);
+    this.intakeGain.gain.setTargetAtTime(load * (0.05 + revs * 0.12), now, 0.05);
+    this.ignition.gain.setTargetAtTime(cut ? 0.18 : 1, now, cut ? 0.006 : 0.02);
+    this.output.gain.setTargetAtTime(0.16 * (0.55 + load * 0.3 + revs * 0.35), now, 0.06);
+    // Unburnt fuel lighting in the pipe once the throttle shuts: a spell of pops.
+    if (engine.overrun > 0.05 && engine.overrun < 1.6 && now >= this.nextPop) {
+      this.pop(now, 0.6 + Math.random() * 0.6 * revs);
+      this.nextPop = now + 0.035 + Math.random() * (0.08 + engine.overrun * 0.2);
+    }
+  }
+  private pop(at: number, volume: number) {
+    const c = this.context;
+    const source = c.createBufferSource();
+    source.buffer = this.noise;
+    source.playbackRate.value = 0.6 + Math.random() * 0.8;
+    const band = c.createBiquadFilter();
+    band.type = 'bandpass';
+    band.frequency.value = 500 + Math.random() * 1600;
+    band.Q.value = 1.4;
+    const gain = c.createGain();
+    gain.gain.setValueAtTime(0.0001, at);
+    gain.gain.exponentialRampToValueAtTime(2.6 * volume, at + 0.002);
+    gain.gain.exponentialRampToValueAtTime(0.0001, at + 0.05 + Math.random() * 0.04);
+    source.connect(band);
+    band.connect(gain);
+    gain.connect(this.output);
+    source.start(at, Math.random() * 0.02, 0.1);
+  }
+}
+
 export class AudioEngine {
   private context: AudioContext | null = null;
   private master: GainNode | null = null;
@@ -35,6 +208,7 @@ export class AudioEngine {
   private overtone: OscillatorNode | null = null;
   private motorGain: GainNode | null = null;
   private windGain: GainNode | null = null;
+  private bike: BikeVoice | null = null;
   enabled = true;
   async start() {
     if (this.context) {
@@ -79,6 +253,7 @@ export class AudioEngine {
     wind.connect(this.windGain);
     this.windGain.connect(this.master);
     wind.start();
+    this.bike = new BikeVoice(context, this.makeNoise(context), this.master);
     this.loadSamples(context);
     await context.resume();
   }
@@ -180,7 +355,14 @@ export class AudioEngine {
       data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (context.sampleRate * 0.05));
     return noise;
   }
-  update(speed: number, throttle: boolean, inCar: boolean, paused: boolean) {
+  /** `engine`: on a bike, its engine, which then plays instead of the car's motor. */
+  update(
+    speed: number,
+    throttle: boolean,
+    inCar: boolean,
+    paused: boolean,
+    engine: EngineState | null = null,
+  ) {
     if (
       !this.context ||
       !this.master ||
@@ -196,7 +378,12 @@ export class AudioEngine {
     const rpm = 36 + (s % 12) * 5 + s * 0.3;
     this.motor.frequency.setTargetAtTime(rpm, now, 0.1);
     this.overtone.frequency.setTargetAtTime(rpm * 2.01, now, 0.1);
-    this.motorGain.gain.setTargetAtTime(inCar ? (throttle ? 0.14 : 0.06) : 0.008, now, 0.1);
+    this.motorGain.gain.setTargetAtTime(
+      engine ? 0 : inCar ? (throttle ? 0.14 : 0.06) : 0.008,
+      now,
+      0.1,
+    );
+    this.bike?.update(paused ? null : engine);
     this.windGain.gain.setTargetAtTime(0.06 + s * 0.004, now, 0.3);
   }
   tone(frequency: number, duration: number, volume = 0.16, type: OscillatorType = 'sine') {

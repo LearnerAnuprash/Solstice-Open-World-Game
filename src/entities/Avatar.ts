@@ -375,6 +375,27 @@ export class Avatar {
     this.ikTurn.slerp(this.identity, 1 - weight);
     this.rotateWorld(hand, this.ikTurn);
   }
+  private readonly barrel = new THREE.Vector3();
+  private readonly share = new THREE.Quaternion();
+  /**
+   * Turn the chest so the gun in hand points along `direction` (world), after the pose
+   * and any turns: for a seated gunner, whose lean would otherwise tip the barrel down.
+   * The barrel runs along the weapon's own −z; the upper spine shares the turn.
+   */
+  aimGun(direction: THREE.Vector3, weight = 1) {
+    if (!this.weapon || weight <= 0) return;
+    this.weapon.updateWorldMatrix(true, false);
+    this.weapon.getWorldQuaternion(this.handWorld);
+    this.barrel.set(0, 0, -1).applyQuaternion(this.handWorld);
+    this.ikTurn.setFromUnitVectors(this.barrel, this.aim.copy(direction).normalize());
+    this.ikTurn.slerp(this.identity, 1 - weight);
+    // Halves of one turn about one axis add up to the whole of it.
+    this.share.copy(this.identity).slerp(this.ikTurn, 0.5);
+    for (const name of ['spine_02', 'spine_03']) {
+      const bone = this.joints.get(name)?.bone;
+      if (bone) this.rotateWorld(bone, this.share);
+    }
+  }
   /** A direction given in the avatar's own frame (−z ahead, +x to its right), in the world. */
   private own(x: number, y: number, z: number, target: THREE.Vector3) {
     this.root.getWorldQuaternion(this.aimWorld);
@@ -521,9 +542,26 @@ export class Avatar {
    * to the reach (1). Call after `pose`; the hand keeps the animation's own turn.
    */
   reach(side: 'l' | 'r', target: THREE.Vector3, pole: THREE.Vector3, weight = 1) {
-    const upper = this.joints.get(`upperarm_${side}`)?.bone;
-    const lower = this.joints.get(`lowerarm_${side}`)?.bone;
-    const hand = this.joints.get(`hand_${side}`)?.bone;
+    this.twoJoint(`upperarm_${side}`, `lowerarm_${side}`, `hand_${side}`, target, pole, weight);
+  }
+  /**
+   * Put a foot on a point in the world (a footpeg, the ground), the knee bending toward
+   * `pole`, like `reach` does for a hand.
+   */
+  plant(side: 'l' | 'r', target: THREE.Vector3, pole: THREE.Vector3, weight = 1) {
+    this.twoJoint(`thigh_${side}`, `calf_${side}`, `foot_${side}`, target, pole, weight);
+  }
+  private twoJoint(
+    first: string,
+    second: string,
+    end: string,
+    target: THREE.Vector3,
+    pole: THREE.Vector3,
+    weight: number,
+  ) {
+    const upper = this.joints.get(first)?.bone;
+    const lower = this.joints.get(second)?.bone;
+    const hand = this.joints.get(end)?.bone;
     if (!upper || !lower || !hand || weight <= 0) return;
     const [a, b, c, direction, elbow, bend] = this.ik;
     hand.updateWorldMatrix(true, false);
@@ -562,11 +600,21 @@ export class Avatar {
     this.ikTurn.slerp(this.identity, 1 - weight);
     this.rotateWorld(lower, this.ikTurn);
   }
-  /** Sit still in a vehicle seat. */
-  seat(pose: SeatPose, dt: number) {
+  /**
+   * Sit still in a vehicle seat. On a bike's pillion a gun can be held and aimed
+   * (`extra`: armed, aiming, attack, pitch); the arms are then the gun's, not the pose's.
+   */
+  seat(pose: SeatPose, dt: number, extra: Partial<RigState> = {}) {
     const seated = SEATED[pose];
-    this.pose(0, 0, false, 0, false, dt, { clip: seated.clip, still: true });
-    if (this.animator) for (const [joint, angle] of seated.turns) this.turn(joint, angle);
+    const armed = !!extra.armed;
+    this.pose(0, 0, armed, extra.attack ?? 0, false, dt, {
+      ...extra,
+      clip: seated.clip,
+      still: true,
+    });
+    if (!this.animator) return;
+    for (const [joint, angle] of seated.turns)
+      if (!armed || !/^(upperarm|lowerarm)_/.test(joint)) this.turn(joint, angle);
   }
   /**
    * Holding on to a trunk or a branch: knees out around the wood and drawn up against it,
