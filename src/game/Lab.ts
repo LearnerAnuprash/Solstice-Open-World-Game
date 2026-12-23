@@ -105,6 +105,8 @@ export class Lab {
   private readonly fingers = new THREE.Vector3();
   private readonly palmUp = new THREE.Vector3();
   private readonly matrix = new THREE.Matrix4();
+  /** He is out: on a job with the crew, or in worse company. */
+  away = false;
   constructor(
     private readonly scene: THREE.Scene,
     readonly venue: Venue,
@@ -344,8 +346,9 @@ export class Lab {
     const player = context.player;
     const distance = Math.hypot(player.x - this.position.x, player.z - this.position.z);
     const awake = distance < AWAKE;
-    krosto.root.visible = this.group.visible = awake;
-    if (!awake) return;
+    krosto.root.visible = awake && !this.away;
+    this.group.visible = awake;
+    if (!awake || this.away) return;
     krosto.setShadows(distance < 35);
     const inside = this.inside(player);
     if (inside && !this.greeted) {
@@ -742,7 +745,7 @@ const glass = new THREE.MeshStandardMaterial({
 });
 
 /** Laboratory glass with a coloured liquid in it, modelled by turning a profile. */
-function flaskMesh(kind: 'round' | 'conical' | 'tube' | 'beaker', color: number) {
+export function flaskMesh(kind: 'round' | 'conical' | 'tube' | 'beaker', color: number) {
   const outline: [number, number][] =
     kind === 'round'
       ? [

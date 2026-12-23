@@ -1,6 +1,13 @@
 import * as THREE from 'three';
-import { truckAt, type CrewMission } from '../../shared/protocol.js';
+import {
+  truckAt,
+  type CoopState,
+  type CrewMission,
+  type MissionMark,
+} from '../../shared/protocol.js';
 import { Vehicle } from '../entities/Vehicle.js';
+import type { VehicleKind } from '../entities/VehicleTypes.js';
+import type { MissionScene } from './MissionScene.js';
 import type { Monsters } from '../entities/Monsters.js';
 import type { Multiplayer } from '../net/Multiplayer.js';
 import type { City } from '../world/City.js';
@@ -19,6 +26,12 @@ export interface CrewWorld {
   readonly wanted: Wanted;
   readonly focus: Position2D;
   readonly onFoot: boolean;
+  /** Where this player is, up and down included, and which way they face. */
+  readonly body: { x: number; y: number; z: number; angle: number };
+  readonly holding: boolean;
+  readonly stage: MissionScene;
+  /** A voice on the radio. */
+  radio(who: string, text: string): void;
   dress(vehicle: Vehicle): void;
   toast(text: string): void;
 }
@@ -68,6 +81,24 @@ export class CrewPlay {
     this.loot.visible = false;
     world.scene.add(this.loot);
   }
+  /** The place at hand where this player can work, holding E. */
+  private get job(): MissionMark | null {
+    if (!this.net.online || !this.world.onFoot) return null;
+    const { x, y, z } = this.world.body;
+    return (
+      this.net.coop?.marks?.find(
+        (m) =>
+          m.use &&
+          !m.done &&
+          Math.hypot(m.x - x, m.z - z) < m.radius &&
+          (m.y === undefined || Math.abs(m.y - y) < 4),
+      ) ?? null
+    );
+  }
+  /** Working at it: the server counts the time. */
+  get working() {
+    return this.world.holding && !!this.job;
+  }
   private get net() {
     return this.world.net;
   }
@@ -88,6 +119,8 @@ export class CrewPlay {
     );
   }
   prompt(driving = false): Prompt | null {
+    const job = this.job;
+    if (job) return { text: `Hold E · ${job.label ?? 'Work'}`, progress: this.net.coop?.bar };
     const mission = this.startHere();
     // Only a race is started from the driver's seat.
     if (!mission || (driving && !mission.race)) return null;
@@ -106,6 +139,7 @@ export class CrewPlay {
   }
   /** E at a start marker (Y from the car, for a race) starts it for the whole crew. */
   interact(driving = false) {
+    if (this.job) return true;
     const mission = this.startHere();
     if (!mission || !this.inCrew || (driving && !mission.race)) return false;
     this.net.send({ type: 'crew-start', mission: mission.id });
@@ -139,10 +173,14 @@ export class CrewPlay {
       }
     }
     if (!coop) this.alarmed = '';
+    const line = coop?.radio;
+    if (line && line.id !== this.heard) this.world.radio(line.who, line.text);
+    this.heard = line?.id ?? '';
+    this.world.stage.update(dt, coop, this.world.focus, this.carrierAt(coop));
     this.updateTruck(dt);
     this.world.monsters.siege = coop?.siege ?? null;
     const loot = coop?.loot;
-    this.loot.visible = !!loot;
+    this.loot.visible = !!loot && !coop?.guest;
     if (loot) {
       this.loot.position.set(
         loot.x,
@@ -151,6 +189,13 @@ export class CrewPlay {
       );
       this.loot.rotation.y += dt * 1.5;
     }
+  }
+  private heard = '';
+  /** Where whoever carries the mission's prize walks; null while they are in a car. */
+  private carrierAt(coop: CoopState | null) {
+    if (!coop?.carrier) return null;
+    if (coop.carrier === this.net.self?.id) return this.world.onFoot ? this.world.body : null;
+    return this.net.walking(coop.carrier);
   }
   private updateTruck(dt: number) {
     const truck = this.net.online ? this.net.coop?.truck : undefined;
@@ -163,7 +208,14 @@ export class CrewPlay {
     }
     if (!this.truck) {
       const at = truckAt(truck, this.net.clock);
-      this.truck = new Vehicle(this.world.scene, 8000, 0x9aa3a8, at, at.angle, 'van');
+      this.truck = new Vehicle(
+        this.world.scene,
+        8000,
+        0x9aa3a8,
+        at,
+        at.angle,
+        (truck.kind ?? 'van') as VehicleKind,
+      );
       this.truck.remote = true;
       this.world.dress(this.truck);
     }
@@ -195,6 +247,16 @@ export class CrewPlay {
           detail: `${mission.tagline} ${missionPay(mission)}, for a crew of ${mission.crew} or more. Meet here ${mission.race ? 'in your own cars and press Y' : 'and press E'}.`,
         });
     if (!coop) return blips;
+    for (const mark of coop.marks ?? [])
+      if (!mark.done && (mark.x !== coop.target?.x || mark.z !== coop.target.z))
+        blips.push({
+          x: mark.x,
+          z: mark.z,
+          color: CREW_COLOR,
+          label: '•',
+          title: mark.label ?? coop.title,
+          detail: coop.objective,
+        });
     if (coop.target)
       blips.push({
         x: coop.target.x,
@@ -213,8 +275,10 @@ export class CrewPlay {
         color: '#ffd34d',
         label: '▣',
         edge: true,
-        title: 'Armored truck',
-        detail: 'Drive alongside to force it off the road.',
+        title: coop.truck?.kind ? 'The car to follow' : 'Armored truck',
+        detail: coop.truck?.kind
+          ? 'Stay close enough to see it and far enough not to be seen.'
+          : 'Drive alongside to force it off the road.',
       });
     const car = coop.car ? net.cars.get(coop.car) : undefined;
     if (car)
@@ -223,7 +287,7 @@ export class CrewPlay {
         z: car.vehicle.position.z,
         color: CREW_COLOR,
         label: '⛟',
-        title: 'Getaway car',
+        title: coop.id === 'getaway' ? 'Getaway car' : 'Your ride',
         detail: 'One drives (E), everyone else rides along (Q).',
       });
     if (coop.loot)
@@ -254,6 +318,8 @@ export class CrewPlay {
   clear() {
     for (const marker of this.starts.values()) marker.visible = false;
     this.world.monsters.siege = null;
+    this.world.stage.clear();
+    this.heard = '';
     this.loot.visible = false;
     if (this.truck) {
       this.truck.mesh.removeFromParent();
