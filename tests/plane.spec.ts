@@ -135,7 +135,14 @@ test('taxi: it steers with its nose wheel and brakes', () => {
 test('every parked aircraft stands clear of walls and of the others', () => {
   const traffic = new Traffic(new THREE.Scene());
   const craft = traffic.vehicles.filter((v) => v.air);
-  expect(craft.map((v) => v.kind).sort()).toEqual(['helicopter', 'helicopter', 'plane', 'plane']);
+  expect(craft.map((v) => v.kind).sort()).toEqual([
+    'helicopter',
+    'helicopter',
+    'helicopter',
+    'plane',
+    'plane',
+    'plane',
+  ]);
   for (const v of craft) {
     const hull = v.footprint();
     hull.halfWidth = v.kind === 'plane' ? 6.6 : 5.2;
