@@ -314,6 +314,36 @@ export function hatMesh(kind: NonNullable<OutfitStyle['hat']>, color: number, to
       -0.005,
     );
     add(new THREE.CylinderGeometry(0.114, 0.114, 0.035, 16), 0, top - 0.09, -0.005);
+  } else if (kind === 'helmet') {
+    const shell = add(
+      new THREE.SphereGeometry(0.142, 22, 14, 0, Math.PI * 2, 0, 1.95),
+      0,
+      top - 0.1,
+      0,
+    );
+    shell.scale.set(0.98, 1.02, 1.14);
+    material.roughness = 0.3;
+    const visor = add(
+      new THREE.SphereGeometry(0.147, 20, 8, Math.PI * 0.18, Math.PI * 0.64, 1.2, 0.62),
+      0,
+      top - 0.1,
+      0.002,
+      new THREE.MeshStandardMaterial({
+        color: 0x0a0e13,
+        metalness: 0.5,
+        roughness: 0.12,
+        transparent: true,
+        opacity: 0.72,
+      }),
+    );
+    visor.scale.set(0.98, 1.02, 1.16);
+    add(
+      new THREE.TorusGeometry(0.137, 0.008, 6, 24).rotateX(Math.PI / 2),
+      0,
+      top - 0.15,
+      0,
+      new THREE.MeshStandardMaterial({ color: 0x1f5fd0, roughness: 0.5 }),
+    ).scale.set(0.98, 1, 1.14);
   } else {
     const crown = kind === 'police' ? 0.07 : 0.055;
     add(

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { Avatar } from './Avatar.js';
+import type { OfficerKit } from '../../shared/police.js';
 import { UNIFORMS, type OutfitStyle } from '../../shared/outfits.js';
 import { weaponModel, releaseWeapon } from './WeaponModel.js';
 import { WEAPONS } from '../game/Weapons.js';
@@ -76,6 +77,10 @@ export interface Agent {
   link: AgentLink | null;
   /** The slot in WEAPONS they carry. */
   carries: number;
+  /** An officer's kit: how they shoot. Null for everyone else. */
+  kit: OfficerKit | null;
+  /** Rounds left in the burst being fired. */
+  burst: number;
   /** Free-form tag for the system that spawned it (a venue id, mission id, police unit…). */
   tag: string;
 }
@@ -93,6 +98,8 @@ export interface SpawnOptions {
   temporary?: boolean;
   /** The slot in WEAPONS an armed one carries; a pistol, or a gang's SMG, unless given. */
   carries?: number;
+  /** An officer's equipment; it sets their gun, uniform and health too. */
+  kit?: OfficerKit;
   link?: AgentLink;
   appearance?: Appearance;
   outfit?: OutfitStyle;
@@ -137,7 +144,11 @@ export class Agents {
     this.assets = assets;
     for (const agent of this.list) this.dress(agent);
   }
-  spawn(options: SpawnOptions) {
+  spawn(given: SpawnOptions) {
+    const { kit } = given;
+    const options = kit
+      ? { ...given, carries: kit.carries, outfit: UNIFORMS[kit.uniform], health: kit.health }
+      : given;
     const id = this.nextId++;
     const armed = options.armed ?? FIGHTERS.has(options.role);
     const agent: Agent = {
@@ -154,8 +165,8 @@ export class Agents {
       armed,
       fireTimer: 1 + Math.random(),
       accuracy: options.role === 'police' ? 0.55 : options.role === 'guard' ? 0.5 : 0.4,
-      damage: options.role === 'gang' ? 7 : 8,
-      range: 42,
+      damage: kit?.damage ?? (options.role === 'gang' ? 7 : 8),
+      range: kit?.range ?? 42,
       speed: 0,
       timer: 0,
       talking: 0,
@@ -176,6 +187,8 @@ export class Agents {
       strafeTime: 0,
       link: options.link ?? null,
       carries: options.carries ?? (options.role === 'gang' ? 4 : 1),
+      kit: kit ?? null,
+      burst: 0,
       tag: options.tag ?? '',
     };
     agent.maxHealth = agent.health;
@@ -453,7 +466,9 @@ export class Agents {
       case 'fight': {
         eye.set(agent.position.x, agent.position.y + 1.45, agent.position.z);
         const aimPoint = new THREE.Vector3(target.x, target.y + (vehicle ? 0.9 : 1.2), target.z);
-        const visible = distance < agent.range && this.lineOfSight(eye, aimPoint);
+        // Someone overhead is as far as they are high.
+        const reach = Math.hypot(distance, target.y - agent.position.y);
+        const visible = reach < agent.range && this.lineOfSight(eye, aimPoint);
         if (!visible || distance > agent.range * 0.7) {
           // Close in: run straight at the player, sliding along walls.
           this.walk(agent, target.x, target.z, distance > 20 ? 5.6 : 3.6, dt, 6);
@@ -479,11 +494,13 @@ export class Agents {
           agent.fireTimer <= 0 &&
           Math.abs(angleDelta(agent.angle, facePlayer)) < 0.5
         ) {
-          agent.fireTimer = 0.75 + Math.random() * 0.9;
+          const { kit } = agent;
+          agent.burst = agent.burst > 0 ? agent.burst - 1 : (kit?.burst ?? 1) - 1;
+          agent.fireTimer =
+            kit && agent.burst > 0 ? kit.gap : (kit?.rest ?? 0.75) + Math.random() * 0.9;
           agent.attack = 0.16;
           const moving = Math.min(1, Math.abs(vehicle?.speed ?? character.speed) / 14);
-          const chance =
-            agent.accuracy * (1 - distance / (agent.range * 1.15)) * (1 - moving * 0.55);
+          const chance = agent.accuracy * (1 - reach / (agent.range * 1.15)) * (1 - moving * 0.55);
           const hit = Math.random() < chance;
           if (hit) character.vitals.damage(agent.damage * (vehicle ? 0.6 : 1), 'attack');
           const miss = hit ? 0 : 1.2 + Math.random() * 1.5;

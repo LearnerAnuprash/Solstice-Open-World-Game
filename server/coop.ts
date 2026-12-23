@@ -4,6 +4,7 @@
 import {
   VAULT_STACKS,
   flies,
+  twoWheeled,
   truckAt,
   type BankView,
   type CarInfo,
@@ -393,9 +394,7 @@ export class CoopMission {
   /** Sitting at the wheel of their own car, not a bike, by the start line. */
   private lined(m: Member) {
     const car = m.driving ? this.world.car(m.driving) : undefined;
-    return (
-      !!car && car.kind !== 'motorcycle' && !flies(car.kind) && near(m, this.job.start, ASSEMBLE)
-    );
+    return !!car && !twoWheeled(car.kind) && !flies(car.kind) && near(m, this.job.start, ASSEMBLE);
   }
   /** A race goes on whoever drops out of it; it is over when nobody is left to finish. */
   private race(crew: Member[], now: number) {

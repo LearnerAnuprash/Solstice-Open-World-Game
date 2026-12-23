@@ -1218,10 +1218,20 @@ describe('shared world', () => {
     maya.move(0, 0);
     leo.move(30, 0);
     await new Promise((r) => setTimeout(r, 50));
-    const cops = { cars: [10, 0, 5, 1, 12], officers: [12, 0, 6, 0.5, 3, 1] };
+    const cops = { cars: [10, 0, 5, 1, 12, 1], officers: [12, 0, 6, 0.5, 3, 1, 3] };
     maya.move(0, 0, { wanted: 2, cops });
     const seen = await leo.next('state', (m) => !!m.cops);
     assert.deepEqual(seen.cops, cops);
+    // An older game's shape, or a kind that is not there, is left out; the rest arrives.
+    for (const [x, wrong] of [
+      [1, { cars: [10, 0, 5, 1, 12], officers: [12, 0, 6, 0.5, 3, 1] }],
+      [2, { cars: [10, 0, 5, 1, 12, 99], officers: [] }],
+      [3, { cars: [], officers: [12, 0, 6, 0.5, 3, 1, 2.5] }],
+    ] as const) {
+      maya.move(x, 0, { wanted: 2, cops: wrong });
+      const state = await leo.next('state', (m) => m.x === x);
+      assert.equal(state.cops, undefined);
+    }
     maya.send({ type: 'ped', event: { kind: 'hit', i: 5, damage: 150, dx: 1, dz: 0 } });
     const ped = await leo.next('ped');
     assert.deepEqual(ped.event, { kind: 'hit', i: 5, damage: 150, dx: 1, dz: 0 });

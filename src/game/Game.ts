@@ -1,3 +1,4 @@
+import { isPolice, OFFICER_KITS, POLICE_KINDS } from '../../shared/police.js';
 import { SEA_LEVEL, ashore } from '../../shared/airport.js';
 import { terrainHeight } from '../world/Terrain.js';
 import { pushCircle, separation } from '../core/Footprint.js';
@@ -571,12 +572,13 @@ export class Game {
     if (!units.length && !officers.length) return null;
     const r = (v: number) => Math.round(v * 10) / 10;
     return {
-      cars: units.flatMap(({ car }) => [
+      cars: units.flatMap(({ car, kind }) => [
         r(car.position.x),
         r(car.position.y),
         r(car.position.z),
         r(car.angle),
         r(car.speed),
+        POLICE_KINDS.indexOf(kind),
       ]),
       officers: officers.flatMap((o) => [
         r(o.position.x),
@@ -585,6 +587,7 @@ export class Game {
         r(o.angle),
         r(o.speed),
         o.mode === 'dead' ? 2 : o.mode === 'fight' ? 1 : 0,
+        Math.max(0, OFFICER_KITS.indexOf(o.kit!)),
       ]),
     };
   }
@@ -2211,7 +2214,7 @@ export class Game {
       );
     // Taking a cruiser off its patrol, or in front of officers, is a crime.
     if (
-      car.kind === 'police' &&
+      isPolice(car.kind) &&
       (patrol ||
         this.police.officers.some(
           (o) => o.mode !== 'dead' && o.position.distanceTo(this.character.position) < 40,
@@ -3164,7 +3167,7 @@ export class Game {
         z: unit.car.position.z,
         color: flash,
         dot: true,
-        title: 'Police cruiser',
+        title: unit.car.name,
         detail: 'After you. Break line of sight to lose them.',
       });
     for (const officer of this.police.officers)
@@ -3361,7 +3364,11 @@ export class Game {
           car === this.victim ||
           (!car.parked && !car.controlled && !car.coasting && !car.netId && !!car.mesh.parent),
       )
-      .concat(this.race.rivals);
+      .concat(
+        this.race.rivals,
+        this.police.driven,
+        this.net.copCars.filter((car) => Math.abs(car.speed) > 0.6),
+      );
   }
   /** The loudest aircraft around: how near, how fast it turns and how hard it works. */
   private nearestRotor(): RotorSound | null {
