@@ -81,7 +81,7 @@ for (const job of scripted)
           }
           const under = Math.max(
             city.groundAt(gate.x, gate.z, 0),
-            city.deckAt(gate.x, gate.y, gate.z),
+            city.deckAt(gate.x, gate.z, gate.y),
           );
           if (gate.y - gate.radius * 0.5 < under + 3)
             wrong.push(`${name} gate ${g}: ${gate.y} m, over ground at ${under.toFixed(0)} m`);
@@ -91,7 +91,7 @@ for (const job of scripted)
             const x = from.x + (gate.x - from.x) * t,
               z = from.z + (gate.z - from.z) * t,
               y = from.y + (gate.y - from.y) * t;
-            const land = city.deckAt(x, y, z);
+            const land = city.deckAt(x, z, y);
             if (land > y - 5) {
               wrong.push(
                 `${name} to gate ${g}: ${land.toFixed(0)} m of land at ${x.toFixed(0)}, ${z.toFixed(0)}`,

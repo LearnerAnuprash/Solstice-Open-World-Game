@@ -15,6 +15,8 @@
 
 Solstice is an open-world game that runs in your browser. Drive along the waterfront, walk into shops, banks and apartments, rob a vault and lose the police, climb to the rooftops, explore mountains and forests, or hunt creatures in medieval villages to unlock swords. Play solo, or sign in and share the city with other players.
 
+Fly helicopters and planes from the airport, or gather a crew for fifteen missions where everyone has a part: one reads the order while another mixes the chemicals, one spots while another shoots, and one flies while the rest watch the radar. Missions need a crew of two or more (the bank job takes three). Press P to invite someone and J to see them all.
+
 ### Play
 
 - **Online:** open [solstice.social](https://solstice.social) in a desktop browser. You need a keyboard and a mouse.
@@ -70,6 +72,8 @@ How the game works, and how to build and deploy it: [AGENTS.md](AGENTS.md). Cred
 ### 游戏简介
 
 Solstice 是一款在浏览器中运行的开放世界游戏。你可以沿着海滨驾车，走进商店、银行和公寓，抢劫金库并甩掉警察，爬上屋顶，探索高山和森林，或者在中世纪村庄里猎杀怪物来解锁宝剑。可以单人游玩，也可以登录后与其他玩家共享同一座城市。
+
+你还可以从机场驾驶直升机和飞机，或者组队完成十五个任务，每个人都有自己的分工：一人念顺序，另一人调配药剂；一人观察，另一人射击；一人驾驶，其他人留意雷达。任务需要两人或以上的队伍（银行劫案需要三人）。按 P 邀请玩家，按 J 查看所有任务。
 
 ### 开始游玩
 
@@ -127,6 +131,8 @@ npm run dev
 
 Solstice ब्राउजरमै चल्ने खुला संसारको खेल हो। समुद्र किनारको सडकमा गाडी चलाउनुहोस्, पसल, बैंक र अपार्टमेन्टभित्र जानुहोस्, बैंकको भल्ट लुटेर प्रहरीलाई छल्नुहोस्, घरका छतमा चढ्नुहोस्, पहाड र जङ्गल घुम्नुहोस्, वा मध्ययुगीन गाउँहरूमा राक्षसहरूको सिकार गरेर तरबार अनलक गर्नुहोस्। एक्लै खेल्न सकिन्छ, वा साइन इन गरेर अरू खेलाडीसँग एउटै सहरमा खेल्न सकिन्छ।
 
+विमानस्थलबाट हेलिकप्टर र विमान उडाउनुहोस्, वा टोली बनाएर पन्ध्रवटा मिसन खेल्नुहोस्, जहाँ सबैको आफ्नै काम हुन्छ: एउटाले क्रम पढ्छ र अर्कोले रसायन मिसाउँछ, एउटाले हेर्छ र अर्कोले गोली चलाउँछ, एउटाले उडाउँछ र अरूले रडार हेर्छन्। मिसनका लागि दुई वा बढी जनाको टोली चाहिन्छ (बैंक लुट्न तीन जना)। निम्तो दिन P र सबै मिसन हेर्न J थिच्नुहोस्।
+
 ### कसरी खेल्ने
 
 - **अनलाइन:** कम्प्युटरको ब्राउजरमा [solstice.social](https://solstice.social) खोल्नुहोस्। किबोर्ड र माउस चाहिन्छ।
@@ -183,6 +189,8 @@ Solstice मन पर्‍यो भने [Patreon](https://www.patreon.com/c
 
 Solstice es un juego de mundo abierto que funciona en el navegador. Conduce por el paseo marítimo, entra en tiendas, bancos y apartamentos, roba una cámara acorazada y despista a la policía, sube a las azoteas, explora montañas y bosques, o caza criaturas en aldeas medievales para desbloquear espadas. Juega en solitario o inicia sesión y comparte la ciudad con otros jugadores.
 
+Pilota helicópteros y aviones desde el aeropuerto, o reúne un equipo para quince misiones en las que todos tienen su papel: uno lee el orden mientras otro mezcla los productos, uno observa mientras otro dispara, y uno pilota mientras los demás vigilan el radar. Las misiones necesitan un equipo de dos o más (el golpe al banco, de tres). Pulsa P para invitar a alguien y J para verlas todas.
+
 ### Jugar
 
 - **En línea:** abre [solstice.social](https://solstice.social) en un navegador de escritorio. Necesitas teclado y ratón.
@@ -238,6 +246,8 @@ Cómo funciona el juego y cómo compilarlo y desplegarlo: [AGENTS.md](AGENTS.md)
 ### À propos du jeu
 
 Solstice est un jeu en monde ouvert qui fonctionne dans le navigateur. Roulez le long du front de mer, entrez dans les magasins, les banques et les appartements, braquez une chambre forte et semez la police, grimpez sur les toits, explorez montagnes et forêts, ou chassez des créatures dans des villages médiévaux pour débloquer des épées. Jouez en solo, ou connectez-vous et partagez la ville avec d'autres joueurs.
+
+Pilotez hélicoptères et avions depuis l'aéroport, ou réunissez une équipe pour quinze missions où chacun a son rôle : l'un lit l'ordre pendant que l'autre mélange les produits, l'un observe pendant que l'autre tire, l'un pilote pendant que les autres surveillent le radar. Les missions demandent une équipe de deux ou plus (trois pour le casse de la banque). Appuyez sur P pour inviter quelqu'un et sur J pour toutes les voir.
 
 ### Jouer
 

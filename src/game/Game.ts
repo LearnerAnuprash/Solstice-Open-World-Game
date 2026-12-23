@@ -306,7 +306,7 @@ export class Game {
   /** The solo clock: the game hour (0 up to 24). Online the world's clock is used. */
   private hour = this.save.data.hour;
   /** The hour and look the sky was last lit for: it is relit only as it changes. */
-  private lit = { hour: -1, phase: '' };
+  private lit = { hour: -1, phase: '', dark: false };
   /**
    * Online, progress saves itself: what was sent last and when, whether something
    * important is waiting, and when to look again.
@@ -1806,11 +1806,18 @@ export class Game {
    * in Settings. The sky changes slowly, so it is relit every couple of game minutes.
    */
   private showTime(hour: number, force = false) {
-    const light = daylight(hour);
-    if (force || Math.abs(hour - this.lit.hour) > 0.02 || light.phase !== this.lit.phase) {
+    // A crew that cut the city's power has it dark, whatever the hour, and no window lit.
+    const dark = !!this.net.coop?.dark;
+    const light = daylight(dark ? 0 : hour);
+    if (
+      force ||
+      dark !== this.lit.dark ||
+      Math.abs(hour - this.lit.hour) > 0.02 ||
+      light.phase !== this.lit.phase
+    ) {
       this.graphics.setDaylight(light);
-      this.city.setNight(light.night);
-      this.lit = { hour, phase: light.phase };
+      this.city.setNight(dark ? 0 : light.night);
+      this.lit = { hour, phase: light.phase, dark };
       const select = element<HTMLSelectElement>('time-setting');
       if (document.activeElement !== select) select.value = light.phase;
     }

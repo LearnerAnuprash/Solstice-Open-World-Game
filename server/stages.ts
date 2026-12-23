@@ -1,7 +1,7 @@
 // Scripted crew missions. A mission is a list of stages, and a stage is data: what kind of
 // thing it asks for, where, and what is said on the radio meanwhile. `ScriptRun` plays one
 // through from what players report, on the server, so it only moves on when the crew has
-// really done it. The missions themselves are in scripts.ts.
+// really done it. The missions themselves are in missions/.
 import {
   alongPath,
   flies,
@@ -62,6 +62,8 @@ interface Common {
   /** A gun (its slot in WEAPONS) everyone has from here to the end, whoever owns one. */
   lend?: number;
   squads?: readonly Squad[];
+  /** The city has no power while this lasts. */
+  dark?: boolean;
   /**
    * What only one of the crew is told: whoever took the place of that label earlier, or
    * else one of them at random. `{answer}` is the right order, or who to shoot.
@@ -174,6 +176,8 @@ export interface Script {
   /** Walls its gunmen keep out of and cannot see through. */
   walls?: readonly Wall[];
   stages: readonly Stage[];
+  /** What stands somewhere from the first stage to the last. */
+  scenery?: readonly Place[];
 }
 
 const TICK = 0.5;
@@ -595,6 +599,7 @@ export class ScriptRun {
     const stage = this.stage;
     state.objective = stage.objective;
     if (this.lent !== undefined) state.lend = this.lent;
+    if (stage.dark) state.dark = true;
     if (stage.seconds)
       state.remaining = Math.min(
         state.remaining,
@@ -612,6 +617,7 @@ export class ScriptRun {
       ...(place.prop ? { prop: place.prop } : {}),
       ...extra,
     });
+    if (this.script.scenery) state.scenery = this.script.scenery.map((place) => mark(place));
     const head = (place: Place) => {
       state.target = { x: place.x, z: place.z, radius: place.radius };
     };
