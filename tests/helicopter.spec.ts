@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 import * as THREE from 'three';
 import type { Controls } from '../src/core/types.js';
+import { Traffic } from '../src/entities/Traffic.js';
 import { Vehicle } from '../src/entities/Vehicle.js';
 import { City } from '../src/world/City.js';
 import { AIRPORT } from '../shared/airport.js';
@@ -108,6 +109,21 @@ test('it lands on a tower roof, over a hundred meters up', () => {
   expect(air.grounded).toBe(true);
   expect(air.condition).toBe(100);
   expect(vehicle.position.y).toBeCloseTo(tower.roof!, 0);
+});
+
+test('the one in the hangar lifts off and flies out under the roof unharmed', () => {
+  const stand = new Traffic(new THREE.Scene()).vehicles.find(
+    (v) => v.kind === 'helicopter' && v.position.z > 0,
+  )!;
+  const { vehicle, air, fly } = craft({ x: stand.position.x, z: stand.position.z }, stand.angle);
+  const ground = vehicle.position.y;
+  fly(3.5);
+  for (let i = 0; i < 600 && vehicle.position.y < ground + 2; i++)
+    vehicle.update(1 / 60, keys({ brake: true }), city);
+  expect(vehicle.position.y).toBeLessThan(ground + 6);
+  expect(fly(8, { throttle: 1 })).toBe(0);
+  expect(vehicle.position.x).toBeLessThan(-1150);
+  expect(air.condition).toBe(100);
 });
 
 test('flying into a building breaks it', () => {
