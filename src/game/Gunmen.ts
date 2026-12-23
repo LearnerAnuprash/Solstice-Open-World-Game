@@ -1,11 +1,42 @@
 import * as THREE from 'three';
 import type { Agent, Agents } from '../entities/Agents.js';
 import type { City } from '../world/City.js';
-import { GUNMAN_FIELDS, GUNMAN_KING } from '../../shared/npcs.js';
+import {
+  GUNMAN_AGENT,
+  GUNMAN_FIELDS,
+  GUNMAN_GUARD,
+  GUNMAN_KING,
+  GUNMAN_MERC,
+  GUNMAN_VIP,
+} from '../../shared/npcs.js';
+import { UNIFORMS, type OutfitStyle } from '../../shared/outfits.js';
+import type { Appearance } from '../core/Appearance.js';
 
 /** Who the server's people are to the rest of the game. */
 export const GUARD_TAG = 'bank',
-  KING_TAG = 'kings';
+  KING_TAG = 'kings',
+  /** Someone a mission brought: nobody calls the police over them. */
+  MISSION_TAG = 'mission';
+/** Dyes for the coats of several men who otherwise look alike, in the order of their looks. */
+export const COATS = [0xb3202c, 0x2f6fd0, 0x2f9a4f, 0xe0b020, 0xf4f1ea] as const;
+const STATESMAN: Appearance = {
+  body: 'male',
+  complexion: 'light',
+  hair: 'parted',
+  hairColor: 'silver',
+  beard: false,
+  outfit: 'labcoat',
+};
+const KINDS: Record<
+  number,
+  { role: 'gang' | 'guard' | 'banker'; name: string; tag: string; outfit?: OutfitStyle }
+> = {
+  [GUNMAN_GUARD]: { role: 'guard', name: 'GUARD', tag: GUARD_TAG },
+  [GUNMAN_KING]: { role: 'gang', name: 'PURPLE KING', tag: KING_TAG },
+  [GUNMAN_MERC]: { role: 'gang', name: 'MERCENARY', tag: MISSION_TAG, outfit: UNIFORMS.merc },
+  [GUNMAN_AGENT]: { role: 'guard', name: 'AGENT', tag: MISSION_TAG, outfit: UNIFORMS.agent },
+  [GUNMAN_VIP]: { role: 'banker', name: 'PRESIDENT VOSS', tag: MISSION_TAG },
+};
 
 /**
  * The bank's guards and the Purple Kings as the server runs them: this draws each where the
@@ -23,24 +54,36 @@ export class Gunmen {
   report(rows: readonly number[]) {
     const seen = new Set<number>();
     for (let k = 0; k + GUNMAN_FIELDS <= rows.length; k += GUNMAN_FIELDS) {
-      const [id, kind, x, z, angle, speed, health, gun, fighting] = rows.slice(
+      const [id, kind, x, z, angle, speed, health, gun, fighting, floor, look] = rows.slice(
         k,
         k + GUNMAN_FIELDS,
       );
       seen.add(id);
       let agent = this.men.get(id);
       if (!agent) {
-        const king = kind === GUNMAN_KING;
+        const { outfit, ...who } = KINDS[kind] ?? KINDS[GUNMAN_GUARD];
+        const vip = kind === GUNMAN_VIP;
+        const dress = vip
+          ? {
+              appearance: STATESMAN,
+              outfit: {
+                parts: UNIFORMS.doctor.parts,
+                peasant: UNIFORMS.doctor.peasant,
+                tint: COATS[look % COATS.length],
+              },
+            }
+          : outfit
+            ? { outfit }
+            : {};
         agent = this.agents.spawn({
-          role: king ? 'gang' : 'guard',
-          name: king ? 'PURPLE KING' : 'GUARD',
+          ...who,
+          ...dress,
           x,
           // The bank's floor is a step up from the street.
-          y: this.city.groundAt(x, z, 1.2),
+          y: this.city.groundAt(x, z, Math.max(1.2, floor + 0.6)),
           z,
           angle,
-          tag: king ? KING_TAG : GUARD_TAG,
-          armed: true,
+          armed: !vip,
           carries: gun,
           health: Math.max(1, health),
           link: { x, z, angle, speed, hit: (damage) => this.hurt(id, damage) },

@@ -51,8 +51,11 @@ export const LIMITS = Object.freeze({
   /** Police and pedestrian news only reaches players this close (m). */
   newsRange: 450,
   /** Police in one snapshot: cruisers and officers. */
-  copCars: 6,
-  copOfficers: 12,
+  copCars: 8,
+  copOfficers: 16,
+  /** How many entries POLICE_KINDS and OFFICER_KITS have (this file imports nothing). */
+  copKinds: 5,
+  copKits: 5,
   /** Hits on creatures and gunmen a player can land in a second. */
   creatureHits: 25,
   /** People in one player's fights at once, in a `brawl` message. */
@@ -81,7 +84,12 @@ export function hourAt(start: number, seconds: number) {
 }
 
 /** Passenger seats besides the driver's. */
-export const passengerSeats = (kind: string) => (kind === 'motorcycle' ? 1 : 3);
+/** Kinds that fly: they are tilted by their pilots, not by the ground. */
+export const flies = (kind: string) => kind === 'helicopter' || kind === 'plane';
+/** A tank: on tracks, with a gun that points where its driver looks. */
+export const armored = (kind: string) => kind === 'panzer';
+export const twoWheeled = (kind: string) => kind === 'motorcycle' || kind === 'policebike';
+export const passengerSeats = (kind: string) => (twoWheeled(kind) || armored(kind) ? 1 : 3);
 
 export interface Appearance {
   body: string;
@@ -122,6 +130,8 @@ export interface PlayerState {
   cops?: CopSnapshot;
   /** Up a tree. */
   climb?: ClimbPose;
+  /** Falling a long way, or under a parachute. */
+  dive?: DivePose;
   /**
    * A melee blow or dodge roll in progress: the move's name, a count that tells two alike
    * apart, and how far into its clip it is (s).
@@ -133,10 +143,20 @@ export interface PlayerState {
   ready?: boolean;
   /** Getting into or out of a car, or thrown to the ground. */
   scene?: ScenePose;
+  /** Flying: how the aircraft they pilot is tilted. */
+  air?: Attitude;
   /** Working the drill at the bank's vault. */
   drill?: boolean;
   /** The sender's clock (seconds) when this was taken, so others can replay it smoothly. */
   t?: number;
+}
+
+/** A player falling through the air, and how the body lies (radians). */
+export interface DivePose {
+  /** The parachute: 0 packed (free fall) to 1 open. */
+  open: number;
+  pitch: number;
+  roll: number;
 }
 
 /**
@@ -154,19 +174,30 @@ export interface ClimbPose {
 }
 
 /**
- * Flat numbers to keep snapshots small. `cars`: x, y, z, angle, speed per cruiser.
- * `officers`: x, y, z, angle, speed, mode per officer (0 walking, 1 aiming, 2 down).
+ * Flat numbers to keep snapshots small. `cars`: x, y, z, angle, speed, kind per vehicle
+ * (its place in POLICE_KINDS). `officers`: x, y, z, angle, speed, mode (0 walking, 1 aiming,
+ * 2 down), kit per officer (their place in OFFICER_KITS).
  */
 export interface CopSnapshot {
   cars: number[];
   officers: number[];
+  /** Where each tank among the cars points its gun, in their order: yaw and pitch. */
+  guns?: number[];
 }
 
+/** How an aircraft is tilted (radians) and how fast its engine turns (0 to 1). */
+export interface Attitude {
+  pitch: number;
+  roll: number;
+  power: number;
+}
 export interface CarPose {
   x: number;
   y: number;
   z: number;
   angle: number;
+  /** An aircraft in the air. */
+  air?: Attitude;
 }
 /** A car everyone in the world sees: parked where it was left, or driven by someone. */
 export interface CarInfo extends CarPose {
@@ -305,8 +336,39 @@ export interface TruckState {
   at: number;
   speed: number;
   stopped: boolean;
+  /** A road with an end, rather than a loop. */
+  open?: boolean;
+  /** What it looks like, when it is not the armored truck. */
+  kind?: string;
 }
 
+/** A place in a crew mission. */
+export interface MissionMark {
+  x: number;
+  z: number;
+  /** Its height, for a roof or a gate in the air. */
+  y?: number;
+  radius: number;
+  label?: string;
+  /** Taken, or finished with. */
+  done?: boolean;
+  /** Hold E here. */
+  use?: boolean;
+  /** Fly or drive through it. */
+  gate?: boolean;
+  /** What stands there. */
+  prop?:
+    | 'case'
+    | 'crate'
+    | 'flask'
+    | 'machine'
+    | 'panel'
+    | 'rifle'
+    | 'papers'
+    | 'recorder'
+    | 'podium'
+    | 'wreck';
+}
 /** A crew mission in progress, as each member sees it. */
 export interface CoopState {
   id: string;
@@ -329,6 +391,24 @@ export interface CoopState {
   /** Who carries the loot, and where it lies when nobody does. */
   carrier?: string | null;
   loot?: { x: number; z: number } | null;
+  /** Places that matter now: to stand on, to work at, to fly through. */
+  marks?: MissionMark[];
+  /** What the mission has put somewhere for as long as it lasts. */
+  scenery?: MissionMark[];
+  /** The city's power is out. */
+  dark?: boolean;
+  /** What only this member knows, for them to pass on. */
+  tell?: string;
+  /** What is being said on the radio; a new `id` is a new line. */
+  radio?: { id: string; who: string; text: string };
+  /** Something to keep an eye on, 0 to 1: `good` if more of it is better. */
+  meter?: { label: string; value: number; good?: boolean };
+  /** Radar sees whatever flies higher than this (m). */
+  ceiling?: number;
+  /** A gun everyone in the crew has for as long as this lasts (its slot in WEAPONS). */
+  lend?: number;
+  /** Who the carrier is bringing along, when it is a person. */
+  guest?: string;
   /** Creatures keep coming around this place. */
   siege?: { x: number; z: number; radius: number };
   /** A race: the grid, the countdown and who is where (see shared/race.ts for the course). */
@@ -390,8 +470,22 @@ export function alongLoop(route: number[], s: number): { x: number; z: number; a
   return { x: route[0], z: route[1], angle: 0 };
 }
 
+/** Meters from the first point of a road to its last. */
+export function pathLength(route: readonly number[]) {
+  let total = 0;
+  for (let i = 2; i < route.length; i += 2)
+    total += Math.hypot(route[i] - route[i - 2], route[i + 1] - route[i - 1]);
+  return total;
+}
+/** Position on a road from its first point to its last, where it ends. */
+export function alongPath(route: number[], s: number) {
+  return alongLoop(route, Math.max(0, Math.min(s, pathLength(route) - 0.01)));
+}
 export const truckAt = (truck: TruckState, clock: number) =>
-  alongLoop(truck.route, truck.stopped ? truck.s : truck.s + truck.speed * (clock - truck.at));
+  (truck.open ? alongPath : alongLoop)(
+    truck.route,
+    truck.stopped ? truck.s : truck.s + truck.speed * (clock - truck.at),
+  );
 
 /** A crew mission's card and its start marker. */
 export interface CrewMission {
@@ -486,9 +580,13 @@ export type ServerMessage =
   /** The street people player `id` is fighting (BRAWL_FIELDS per entry). */
   | { type: 'brawl'; id: string; list: number[] }
   /** Another player hurt an officer who is after this one, at (x, z). */
+  /** Another player's shell on its way; `live` if it may hurt this one. */
+  | { type: 'shell'; from: number[]; way: number[]; live: boolean }
   | { type: 'cop-hit'; x: number; z: number; damage: number }
   /** A car nobody is driving any more, still rolling. */
   | ({ type: 'car-roll'; id: string; speed: number } & CarPose)
+  /** It blew up: `car-gone` follows. Whoever is aboard dies with it. */
+  | ({ type: 'car-wrecked'; id: string } & CarPose)
   | { type: 'error'; reason: string };
 
 export type RtcSignal =
@@ -516,6 +614,8 @@ export type ClientMessage =
   | { type: 'car-exit'; id: string; pose: CarPose }
   /** The car this player jumped out of is still rolling. */
   | { type: 'car-roll'; id: string; pose: CarPose; speed: number }
+  /** The aircraft this player was flying (or jumped out of) blew up here. */
+  | { type: 'car-wreck'; id: string; pose: CarPose }
   | { type: 'ped'; event: PedEvent }
   /** The street people this player is fighting (BRAWL_FIELDS per entry). */
   | { type: 'brawl'; list: number[] }
@@ -524,6 +624,8 @@ export type ClientMessage =
   /** This player hurt guard or King `i`. */
   | { type: 'gunman-hit'; i: number; damage: number }
   /** This player hurt an officer who is after player `owner`, at (x, z). */
+  /** A tank fired: this player's own, or (`police`) the one after them. */
+  | { type: 'shell'; from: number[]; way: number[]; police: boolean }
   | { type: 'cop-hit'; owner: string; x: number; z: number; damage: number }
   /** This player killed one of a shop's or the bank's staff. */
   | { type: 'staff-down'; id: string }
@@ -613,8 +715,8 @@ export function parseState(m: Obj): PlayerState | null {
       kind: m.vehicle.kind,
       color: (m.vehicle.color as number) & 0xffffff,
     };
-  else if (carId(m.ride)) {
-    state.ride = m.ride;
+  else if (carId(m.ride)) state.ride = m.ride;
+  if (state.ride || armored(state.vehicle?.kind ?? '')) {
     const aim = m.aim;
     if (isObj(aim) && finite(aim.yaw) && finite(aim.pitch))
       state.aim = {
@@ -622,6 +724,8 @@ export function parseState(m: Obj): PlayerState | null {
         pitch: Math.max(-1.5, Math.min(1.5, aim.pitch)),
       };
   }
+  const air = state.vehicle && parseAttitude(m.air);
+  if (air) state.air = air;
   if (str(m.emote, 24) && /^[a-z]+$/.test(m.emote)) state.emote = m.emote;
   const cops = parseCops(m.cops);
   if (cops) state.cops = cops;
@@ -647,6 +751,13 @@ export function parseState(m: Obj): PlayerState | null {
       clip: Math.max(0, Math.min(SCENE_CLIPS.length - 1, Math.floor(scene.clip))),
       at: Math.max(0, Math.min(10, scene.at)),
       pitch: within(scene.pitch, 40),
+    };
+  const dive = m.dive;
+  if (isObj(dive) && finite(dive.open) && finite(dive.pitch) && finite(dive.roll))
+    state.dive = {
+      open: Math.max(0, Math.min(1, dive.open)),
+      pitch: within(dive.pitch, 1.6),
+      roll: within(dive.roll, 1.6),
     };
   const climb = m.climb;
   if (
@@ -674,20 +785,42 @@ function numbers(v: unknown, size: number, count: number): number[] | null {
   if (!v.every(finite)) return null;
   return (v as number[]).map((n) => Math.round(within(n, 5000) * 10) / 10);
 }
+/** Numbers per vehicle and per officer in a CopSnapshot. */
+export const COP_CAR = 6,
+  COP_OFFICER = 7;
 function parseCops(v: unknown): CopSnapshot | null {
   if (!isObj(v)) return null;
-  const cars = numbers(v.cars, 5, LIMITS.copCars);
-  const officers = numbers(v.officers, 6, LIMITS.copOfficers);
-  return cars && officers && (cars.length || officers.length) ? { cars, officers } : null;
+  const cars = numbers(v.cars, COP_CAR, LIMITS.copCars);
+  const officers = numbers(v.officers, COP_OFFICER, LIMITS.copOfficers);
+  if (!cars || !officers) return null;
+  // Each row ends in a place in a list; one that is not there spoils the whole snapshot.
+  const listed = (rows: number[], size: number, length: number) =>
+    rows.every((n, i) => (i + 1) % size || (Number.isInteger(n) && n >= 0 && n < length));
+  if (!listed(cars, COP_CAR, LIMITS.copKinds)) return null;
+  if (!listed(officers, COP_OFFICER, LIMITS.copKits)) return null;
+  if (!cars.length && !officers.length) return null;
+  const guns = v.guns === undefined ? null : numbers(v.guns, 2, LIMITS.copCars);
+  return guns ? { cars, officers, guns } : { cars, officers };
+}
+
+function parseAttitude(v: unknown): Attitude | null {
+  if (!isObj(v) || !finite(v.pitch) || !finite(v.roll) || !finite(v.power)) return null;
+  return {
+    pitch: within(v.pitch, 1.6),
+    roll: within(v.roll, Math.PI),
+    power: Math.max(0, Math.min(1, v.power)),
+  };
 }
 
 function parsePose(v: unknown): CarPose | null {
   if (!isObj(v) || !finite(v.x) || !finite(v.y) || !finite(v.z) || !finite(v.angle)) return null;
+  const air = parseAttitude(v.air);
   return {
     x: within(v.x, 5000),
-    y: within(v.y, 500),
+    y: within(v.y, 1000),
     z: within(v.z, 5000),
     angle: Math.atan2(Math.sin(v.angle), Math.cos(v.angle)),
+    ...(air ? { air } : {}),
   };
 }
 
@@ -889,6 +1022,10 @@ export function parseClientMessage(raw: unknown): ClientMessage | null {
         ? { type: 'car-roll', id: m.id, pose, speed: within(m.speed, 150) }
         : null;
     }
+    case 'car-wreck': {
+      const pose = parsePose(m.pose);
+      return carId(m.id) && pose ? { type: 'car-wreck', id: m.id, pose } : null;
+    }
     case 'brawl': {
       const list = numbers(m.list, 6, LIMITS.brawlers);
       return list ? { type: 'brawl', list } : null;
@@ -896,6 +1033,10 @@ export function parseClientMessage(raw: unknown): ClientMessage | null {
     case 'gunman-hit':
       return finite(m.i) && Number.isInteger(m.i) && m.i > 0 && finite(m.damage)
         ? { type: 'gunman-hit', i: m.i, damage: Math.max(0, Math.min(250, m.damage)) }
+        : null;
+    case 'shell':
+      return vec3(m.from) && vec3(m.way)
+        ? { type: 'shell', from: m.from as number[], way: m.way as number[], police: !!m.police }
         : null;
     case 'cop-hit':
       return str(m.owner, 64) && finite(m.x) && finite(m.z) && finite(m.damage)

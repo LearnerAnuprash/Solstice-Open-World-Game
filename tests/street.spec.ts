@@ -332,7 +332,7 @@ test('the server walks its gunmen round the same walls, and past the same cash, 
   // Reinforcements run in from the street and up onto the bank's floor, a step higher.
   const agents = new Agents(new THREE.Scene(), city);
   const men = new Gunmen(agents, city, () => {});
-  const row = (z: number) => [9, GUNMAN_GUARD, -211, z, 0, 4, 100, 1, 1];
+  const row = (z: number) => [9, GUNMAN_GUARD, -211, z, 0, 4, 100, 1, 1, 0, 0];
   const player = { position: new THREE.Vector3(-211, 1.2, -190), vitals: {} } as Character;
   const seconds = (n: number) => {
     for (let i = 0; i < n * 60; i++) agents.update(1 / 60, player, null, player.position);

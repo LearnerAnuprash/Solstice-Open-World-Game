@@ -184,6 +184,13 @@ export const LINES = {
     "Light 'em up!",
     'Who sent you?',
   ],
+  merc: [
+    'Contact! Weapons free!',
+    'They are here for the package. Drop them!',
+    'Spread out and flank!',
+    'Nobody said they would shoot back!',
+  ],
+  agent: ['Shots fired! Cover the president!', 'Gun! Get down!', 'Hold it right there!'],
   teller: ["Please, the vault's on a time lock!", 'Take whatever you want!', 'Everyone get down!'],
 };
 export const pick = <T>(list: readonly T[]) => list[Math.floor(Math.random() * list.length)];

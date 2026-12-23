@@ -4,6 +4,7 @@ import { BIOME_COLORS, SNOW_LINE, biomeAt, type Biome } from './Terrain.js';
 const SNOW = new THREE.Color(0xeef2f6);
 
 const LAYER: Record<Biome, number> = {
+  coast: 2,
   city: 0,
   countryside: 0,
   forest: 1,

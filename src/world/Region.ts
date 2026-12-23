@@ -19,6 +19,7 @@ import { PRISM } from './Architecture.js';
 import { seededRandom } from '../core/math.js';
 import { buildGunStall } from './Venues.js';
 import type { Species } from './Vegetation.js';
+import { buildAirport } from './Airport.js';
 import { buildBackcountry } from './Backcountry.js';
 
 /** Inside the region as it was first laid out (see CORE). */
@@ -300,6 +301,8 @@ export function createRegion(city: City) {
   wilds(city, rocks, nearRoad);
   buildBackcountry(city, offRoad);
   buildRaceTracks(city, rocks);
+  // Last of all, so that nothing already on the map moves for it.
+  for (const road of buildAirport(city)) addRoad(city, roadSamples(road));
 }
 
 /**
@@ -440,7 +443,7 @@ function wilds(
       terrainHeight(x, z + 4) - terrainHeight(x, z - 4),
     ) / 8;
   for (let i = 0; i < 16000; i++) {
-    const x = WORLD.minX + 40 + rng() * (WORLD.maxX - WORLD.minX - 80),
+    const x = CORE.minX + 40 + rng() * (WORLD.maxX - CORE.minX - 80),
       z = WORLD.minZ + 40 + rng() * (WORLD.maxZ - WORLD.minZ - 80);
     const roll = rng(),
       scale = rng();

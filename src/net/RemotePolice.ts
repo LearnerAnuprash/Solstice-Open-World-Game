@@ -7,7 +7,8 @@ import { WEAPONS } from '../game/Weapons.js';
 import { crowdAppearance } from '../core/Appearance.js';
 import { angleDelta, damp } from '../core/math.js';
 import type { ReferenceAssets } from '../assets/ReferenceAssets.js';
-import type { CopSnapshot } from '../../shared/protocol.js';
+import { OFFICER_KITS, POLICE_KINDS } from '../../shared/police.js';
+import { COP_CAR, COP_OFFICER, type CopSnapshot } from '../../shared/protocol.js';
 
 interface Pose {
   x: number;
@@ -27,6 +28,8 @@ interface Officer {
   angle: number;
   target: Pose;
   mode: number;
+  /** Their place in OFFICER_KITS. */
+  kit: number;
 }
 
 /** Seconds without news before another player's police are taken away. */
@@ -48,33 +51,56 @@ export class RemotePolice {
   ) {}
   apply(snapshot: CopSnapshot) {
     this.age = 0;
-    const cars = snapshot.cars.length / 5;
+    const cars = snapshot.cars.length / COP_CAR;
     while (this.cars.length > cars) this.cars.pop()!.car.mesh.removeFromParent();
     for (let i = 0; i < cars; i++) {
-      const [x, y, z, angle, speed] = snapshot.cars.slice(i * 5, i * 5 + 5);
+      const [x, y, z, angle, speed, k] = snapshot.cars.slice(i * COP_CAR, (i + 1) * COP_CAR);
+      const kind = POLICE_KINDS[k];
       const target = { x, y, z, angle, speed };
-      let cruiser = this.cars[i];
+      let cruiser: Cruiser | undefined = this.cars[i];
+      if (cruiser && cruiser.car.kind !== kind) {
+        cruiser.car.mesh.removeFromParent();
+        cruiser = undefined;
+      }
       if (!cruiser) {
-        const car = new Vehicle(this.scene, this.nextId++, 0xffffff, { x, z }, angle, 'police');
+        const car = new Vehicle(this.scene, this.nextId++, 0xffffff, { x, z }, angle, kind);
         car.position.y = y;
         car.siren = true;
         car.remote = true;
         this.assets?.dressVehicle(car);
         cruiser = { car, target };
-        this.cars.push(cruiser);
+        this.cars[i] = cruiser;
       }
       cruiser.target = target;
     }
-    const officers = snapshot.officers.length / 6;
+    let gun = 0;
+    for (const { car } of this.cars) {
+      if (!car.armor) continue;
+      const [yaw = 0, pitch = 0] = snapshot.guns?.slice(gun * 2, gun * 2 + 2) ?? [];
+      car.armor.aim(yaw, pitch);
+      gun++;
+    }
+    const officers = snapshot.officers.length / COP_OFFICER;
     while (this.officers.length > officers) this.remove(this.officers.pop()!);
     for (let i = 0; i < officers; i++) {
-      const [x, y, z, angle, speed, mode] = snapshot.officers.slice(i * 6, i * 6 + 6);
+      const [x, y, z, angle, speed, mode, kit] = snapshot.officers.slice(
+        i * COP_OFFICER,
+        (i + 1) * COP_OFFICER,
+      );
       const target = { x, y, z, angle, speed };
-      let officer = this.officers[i];
+      let officer: Officer | undefined = this.officers[i];
+      if (officer && officer.kit !== kit) {
+        this.remove(officer);
+        officer = undefined;
+      }
       if (!officer && this.assets) {
-        const avatar = new Avatar(this.assets, crowdAppearance(9000 + i * 7), UNIFORMS.police);
+        const avatar = new Avatar(
+          this.assets,
+          crowdAppearance(9000 + i * 7),
+          UNIFORMS[OFFICER_KITS[kit].uniform],
+        );
         const weapon = new THREE.Group();
-        weapon.add(weaponModel(WEAPONS[1], this.assets));
+        weapon.add(weaponModel(WEAPONS[OFFICER_KITS[kit].carries], this.assets));
         avatar.mountWeapon(weapon);
         this.scene.add(avatar.root);
         officer = {
@@ -84,8 +110,9 @@ export class RemotePolice {
           angle,
           target,
           mode,
+          kit,
         };
-        this.officers.push(officer);
+        this.officers[i] = officer;
       }
       if (officer) {
         officer.target = target;
@@ -111,6 +138,7 @@ export class RemotePolice {
       car.position.z += (target.z - car.position.z) * rate;
       car.angle += angleDelta(car.angle, target.angle) * rate;
       car.speed = damp(car.speed, target.speed, 6, dt);
+      if (car.bike) car.parked = Math.abs(target.speed) < 0.3;
       car.orient((x, z) => ground(x, z, car.position.y + 0.5));
       car.animate(dt);
     }

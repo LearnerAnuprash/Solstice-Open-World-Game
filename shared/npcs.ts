@@ -29,8 +29,8 @@ export const STREETS: readonly number[] = Object.freeze(
 
 /** How far (m) from a player the server reports traffic and creatures. */
 export const NPC_RANGE = Object.freeze({
-  /** Guards and Kings: far enough to see who is shooting. */
-  gunmen: 170,
+  /** Guards, Kings and mercenaries: as far as a sniper's shot counts. */
+  gunmen: 260,
   traffic: 420,
   creatures: 480,
 });
@@ -183,9 +183,14 @@ export const VILLAGE_WALLS: readonly (readonly [number, number, number, number])
 // ----- the bank's guards and the Purple Kings --------------------------------------------
 
 /** Numbers per gunman in a snapshot: id, kind, x, z, angle, speed, health, gun, fighting. */
-export const GUNMAN_FIELDS = 9;
+export const GUNMAN_FIELDS = 11;
 export const GUNMAN_GUARD = 0;
 export const GUNMAN_KING = 1;
+/** Hired guns, close protection in suits, and people who are only there to be seen. */
+export const GUNMAN_MERC = 2,
+  GUNMAN_AGENT = 3,
+  GUNMAN_VIP = 4;
+export type GunmanKind = 0 | 1 | 2 | 3 | 4;
 
 /** A wall as minX, maxX, minZ, maxZ; `low` ones stop feet but not bullets. */
 export type Wall = readonly [number, number, number, number, boolean?];

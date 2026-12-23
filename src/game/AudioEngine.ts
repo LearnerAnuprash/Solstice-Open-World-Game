@@ -201,7 +201,120 @@ class BikeVoice {
   }
 }
 
+/** An aircraft to be heard. */
+export interface RotorSound {
+  /** 1 aboard or right beside it, toward 0 with distance. */
+  near: number;
+  /** Rotor speed, 0 to 1. */
+  power: number;
+  /** How hard the blades are working: climbing and pulling away they slap. */
+  load: number;
+  /** Heard from inside the cabin: duller. */
+  inside: boolean;
+  /** Two propellers rather than a rotor: a steady drone. */
+  plane?: boolean;
+}
+
+/**
+ * A helicopter, synthesized: air chopped at the rate the blades pass (the thump low down,
+ * the slap above it), and the turbine's whine over the top, which is mostly lost with
+ * distance while the thump carries.
+ */
+class RotorVoice {
+  private readonly output: GainNode;
+  private readonly chop: OscillatorNode;
+  private readonly thump: OscillatorNode;
+  private readonly slap: BiquadFilterNode;
+  private readonly slapGain: GainNode;
+  private readonly tone: BiquadFilterNode;
+  private readonly whine: OscillatorNode;
+  private readonly whine2: OscillatorNode;
+  private readonly whineGain: GainNode;
+  constructor(
+    private readonly context: AudioContext,
+    destination: AudioNode,
+  ) {
+    const c = context;
+    this.output = c.createGain();
+    this.output.gain.value = 0;
+    this.tone = c.createBiquadFilter();
+    this.tone.type = 'lowpass';
+    this.tone.frequency.value = 2400;
+    this.tone.connect(this.output);
+    this.output.connect(destination);
+    // Noise through a gate the chopping oscillator opens and shuts.
+    const hiss = c.createBuffer(1, c.sampleRate * 2, c.sampleRate);
+    const data = hiss.getChannelData(0);
+    for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+    const air = c.createBufferSource();
+    air.buffer = hiss;
+    air.loop = true;
+    this.slap = c.createBiquadFilter();
+    this.slap.type = 'bandpass';
+    this.slap.frequency.value = 260;
+    this.slap.Q.value = 0.7;
+    const gate = c.createGain();
+    gate.gain.value = 0.12;
+    this.chop = c.createOscillator();
+    this.chop.type = 'sine';
+    // A sharp rise and a slow fall for each blade.
+    const real = new Float32Array(10),
+      imag = new Float32Array(10);
+    for (let k = 1; k < 10; k++) real[k] = 0.75 / k ** 0.8;
+    this.chop.setPeriodicWave(c.createPeriodicWave(real, imag));
+    this.slapGain = c.createGain();
+    this.slapGain.gain.value = 0.5;
+    this.chop.connect(this.slapGain);
+    this.slapGain.connect(gate.gain);
+    air.connect(this.slap);
+    this.slap.connect(gate);
+    gate.connect(this.tone);
+    this.thump = c.createOscillator();
+    this.thump.setPeriodicWave(c.createPeriodicWave(real, imag));
+    const low = c.createBiquadFilter();
+    low.type = 'lowpass';
+    low.frequency.value = 95;
+    const lowGain = c.createGain();
+    lowGain.gain.value = 0.55;
+    this.thump.connect(low);
+    low.connect(lowGain);
+    lowGain.connect(this.tone);
+    this.whine = c.createOscillator();
+    this.whine.type = 'triangle';
+    this.whine2 = c.createOscillator();
+    this.whine2.type = 'sine';
+    this.whineGain = c.createGain();
+    this.whineGain.gain.value = 0;
+    this.whine.connect(this.whineGain);
+    this.whine2.connect(this.whineGain);
+    this.whineGain.connect(this.tone);
+    air.start();
+    for (const o of [this.chop, this.thump, this.whine, this.whine2]) o.start();
+  }
+  update(sound: RotorSound | null) {
+    const now = this.context.currentTime;
+    if (!sound) {
+      this.output.gain.setTargetAtTime(0, now, 0.25);
+      return;
+    }
+    const { near, power, load, inside, plane } = sound;
+    // Four blades at five or six turns a second.
+    // (propellers blur into a note, falling and rising with the throttle).
+    const beat = plane ? 24 + power * 46 + load * 16 : 2 + power * 19;
+    this.chop.frequency.setTargetAtTime(beat, now, 0.1);
+    this.thump.frequency.setTargetAtTime(beat, now, 0.1);
+    this.slap.frequency.setTargetAtTime(plane ? 420 : 170 + power * 130 + load * 190, now, 0.15);
+    this.slapGain.gain.setTargetAtTime(0.35 + load * 0.5, now, 0.15);
+    this.whine.frequency.setTargetAtTime(240 + power * 1150, now, 0.15);
+    this.whine2.frequency.setTargetAtTime(410 + power * 2230, now, 0.15);
+    this.whineGain.gain.setTargetAtTime((plane ? 0 : inside ? 0.05 : 0.03) * near * near, now, 0.2);
+    this.tone.frequency.setTargetAtTime(inside ? 900 : 350 + near * 2600, now, 0.2);
+    this.output.gain.setTargetAtTime(near * (0.25 + power * 0.75) * 0.75, now, 0.12);
+  }
+}
+
 export class AudioEngine {
+  private helicopter: RotorVoice | null = null;
   private context: AudioContext | null = null;
   private master: GainNode | null = null;
   private motor: OscillatorNode | null = null;
@@ -254,6 +367,7 @@ export class AudioEngine {
     this.windGain.connect(this.master);
     wind.start();
     this.bike = new BikeVoice(context, this.makeNoise(context), this.master);
+    this.helicopter = new RotorVoice(context, this.master);
     this.loadSamples(context);
     await context.resume();
   }
@@ -385,6 +499,44 @@ export class AudioEngine {
     );
     this.bike?.update(paused ? null : engine);
     this.windGain.gain.setTargetAtTime(0.06 + s * 0.004, now, 0.3);
+  }
+  /** The nearest helicopter, or null for none. */
+  rotor(sound: RotorSound | null) {
+    this.helicopter?.update(sound);
+  }
+  /** A tank's gun going off: the crack, the thump in the chest, and the roll of it. */
+  cannon(distance: number) {
+    const near = 1 / (1 + distance / 70);
+    const late = Math.min(1.2, distance / 340);
+    this.burst(late, 0.07, 3200, 1.9 * near * near, { q: 0.5 });
+    this.burst(late, 0.5, 95, 3.6 * near, { q: 0.7, sweep: 0.45 });
+    this.burst(late + 0.05, 1.6, 210, 0.9 * near, { q: 0.4, sweep: 0.4, type: 'lowpass' });
+  }
+  /** A tank's sight settling on you. */
+  lockOn() {
+    for (let i = 0; i < 3; i++) setTimeout(() => this.tone(880, 0.09, 0.09, 'square'), i * 190);
+  }
+  /** A parachute snatching open. */
+  canopy() {
+    this.burst(0, 0.5, 300, 0.7, { q: 0.5, sweep: 2.6 });
+    this.burst(0.42, 0.22, 150, 1.3, { q: 0.7, type: 'lowpass' });
+    this.burst(0.5, 0.7, 900, 0.25, { q: 0.8, sweep: 0.5 });
+  }
+  /** Something big going up, `distance` meters away: a crack, a boom and falling debris. */
+  explosion(distance: number) {
+    const near = 1 / (1 + distance / 60);
+    const late = Math.min(1.5, distance / 340);
+    this.burst(late, 0.18, 1600, 1.6 * near * near, { q: 0.5, sweep: 0.3 });
+    this.burst(late, 1.1, 130, 3.2 * near, { q: 0.6, sweep: 0.35 });
+    this.burst(late + 0.12, 0.38, 420, 1.1 * near, { q: 0.4, type: 'lowpass' });
+    if (distance < 120)
+      for (let i = 0; i < 6; i++)
+        this.burst(
+          late + 0.35 + Math.random() * 0.9,
+          0.09,
+          1500 + Math.random() * 2600,
+          0.35 * near,
+        );
   }
   tone(frequency: number, duration: number, volume = 0.16, type: OscillatorType = 'sine') {
     if (!this.context || !this.master || !this.enabled) return;

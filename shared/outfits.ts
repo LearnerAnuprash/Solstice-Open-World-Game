@@ -29,7 +29,7 @@ export interface OutfitStyle {
   ranger?: Colorway;
   /** Multiplies the cloth's colour, for a uniform's dye. */
   tint?: number;
-  hat?: 'cap' | 'police' | 'beanie';
+  hat?: 'cap' | 'police' | 'beanie' | 'helmet';
   hatColor?: number;
   /** Embroidered over a lab coat's breast. */
   label?: string;
@@ -173,6 +173,21 @@ export const UNIFORMS = {
     hat: 'police',
     hatColor: 0x1b2233,
   },
+  /** A motorcycle officer. */
+  rider: {
+    parts: ['peasant-arms', 'peasant-body', 'ranger-legs', 'ranger-boots', 'ranger-belts'],
+    peasant: 3,
+    ranger: 2,
+    hat: 'helmet',
+    hatColor: 0xf1f3f2,
+  },
+  /** The police's tactical team: black armor and a visored helmet. */
+  tactical: {
+    parts: [...SCOUT, 'ranger-bracers', 'ranger-belts', 'ranger-kneepads', 'ranger-pauldron'],
+    ranger: 2,
+    hat: 'helmet',
+    hatColor: 0x16191e,
+  },
   guard: {
     parts: ['peasant-arms', 'ranger-body', 'ranger-legs', 'ranger-boots'],
     peasant: 1,
@@ -185,6 +200,14 @@ export const UNIFORMS = {
   /** The cheerleaders at the crew race: a matching kit in the race's red. */
   cheer: { parts: PEASANT, peasant: 1, tint: 0xff6a55 },
   gang: { parts: [...SCOUT, 'ranger-hood', 'ranger-bracers'], ranger: 2 },
+  /** Hired guns: the scout's kit, hooded, in dry colors. */
+  merc: { parts: [...SCOUT, 'ranger-hood', 'ranger-bracers'], ranger: 2, tint: 0xb9a47c },
+  /** Close protection: dark and plain. */
+  agent: {
+    parts: ['peasant-arms', 'ranger-body', 'ranger-legs', 'ranger-boots'],
+    peasant: 1,
+    ranger: 2,
+  },
   doctor: {
     parts: ['labcoat', 'peasant-body', 'peasant-legs', 'peasant-feet'],
     peasant: 2,

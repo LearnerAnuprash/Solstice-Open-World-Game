@@ -1,3 +1,6 @@
+import { isPolice, OFFICER_KITS, POLICE_KINDS } from '../../shared/police.js';
+import { SEA_LEVEL, ashore } from '../../shared/airport.js';
+import { terrainHeight } from '../world/Terrain.js';
 import { pushCircle, separation } from '../core/Footprint.js';
 import { buildMedievalVillages } from '../world/MedievalVillage.js';
 import { dressScenery } from '../world/Scenery.js';
@@ -22,6 +25,7 @@ import { Blood } from '../rendering/Blood.js';
 import { DrivingEffects } from '../rendering/DrivingEffects.js';
 import { City } from '../world/City.js';
 import { Vehicle } from '../entities/Vehicle.js';
+import type { Aircraft } from '../entities/Aircraft.js';
 import { Avatar } from '../entities/Avatar.js';
 import { seatOccupant, type SeatAim } from '../entities/Seats.js';
 import { releaseWeapon, weaponModel } from '../entities/WeaponModel.js';
@@ -44,14 +48,15 @@ import { CROWD_LIMIT } from '../entities/ReferenceCrowd.js';
 import { Boutique } from './Boutique.js';
 import { canWear, outfitById, outfitPrice } from '../../shared/outfits.js';
 import { Minimap, LEGEND, type Blip } from '../ui/Minimap.js';
-import { AudioEngine } from './AudioEngine.js';
+import { AudioEngine, type RotorSound } from './AudioEngine.js';
 import { Combat, type HitKind } from './Combat.js';
 import { impactDamage } from './Vitals.js';
 import { meleeWeapon, STRIKE, WHOOSH } from './Melee.js';
 import { Wanted, Police } from './Police.js';
 import { Boarding } from './Boarding.js';
 import { Coasting } from './Coasting.js';
-import { Gunmen } from './Gunmen.js';
+import { Gunmen, MISSION_TAG } from './Gunmen.js';
+import { MissionScene } from './MissionScene.js';
 import { DROPPED_ROUNDS, PISTOL, Pickups } from './Pickups.js';
 import { Shifts } from './Shifts.js';
 import { Wounds } from './Wounds.js';
@@ -62,7 +67,7 @@ import { BRAWL_FIELDS, PATROL_CARS, TRAFFIC_CARS } from '../../shared/npcs.js';
 import { Voice, type VoiceMode } from './Voice.js';
 import { Dialogue, LINES, pick, type Speaker } from './Dialogue.js';
 import * as THREE from 'three';
-import { Multiplayer } from '../net/Multiplayer.js';
+import { Multiplayer, seedOf } from '../net/Multiplayer.js';
 import type { VoiceMode as VoiceChatMode } from '../net/VoiceChat.js';
 import { Social } from '../ui/Social.js';
 import { signOut, type Session } from '../ui/Login.js';
@@ -94,6 +99,8 @@ import { PHASE_HOURS, clockText, daylight } from '../core/Daylight.js';
 const COMPASS_POINTS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'] as const;
 /** Meters from the camera beyond which cars are not drawn. */
 const VEHICLE_SIGHT = 350;
+/** Throttle shut, wheel brakes on. */
+const SHUT_DOWN = Object.freeze({ throttle: -1, steer: 0, boost: false, brake: false });
 /** Both feet off, handbrake up. */
 const PULLING_UP = Object.freeze({ throttle: 0, steer: 0, boost: false, brake: true });
 /** The vault until the server says otherwise. */
@@ -130,6 +137,11 @@ const NAMES = [
   'SAM',
   'IRIS',
 ];
+
+/** What a shell somebody else fires does at its heart: a straight hit is survived, just. */
+const SHELL_POWER = 140;
+/** To two decimals, for what is sent to others. */
+const r2 = (n: number) => Math.round(n * 100) / 100;
 
 /** Orchestrates systems; each system owns its geometry, state, and update logic. */
 export class Game {
@@ -294,7 +306,7 @@ export class Game {
   /** The solo clock: the game hour (0 up to 24). Online the world's clock is used. */
   private hour = this.save.data.hour;
   /** The hour and look the sky was last lit for: it is relit only as it changes. */
-  private lit = { hour: -1, phase: '' };
+  private lit = { hour: -1, phase: '', dark: false };
   /**
    * Online, progress saves itself: what was sent last and when, whether something
    * important is waiting, and when to look again.
@@ -465,6 +477,25 @@ export class Game {
       get onFoot() {
         return !game.vehicle && !game.riding;
       },
+      get body() {
+        const { x, y, z } = game.character.position;
+        return { x, y, z, angle: game.character.angle };
+      },
+      get holding() {
+        return game.input.has('KeyE') && !game.character.vitals.dead;
+      },
+      arsenal: this.character.arsenal,
+      stage: new MissionScene(this.graphics.scene, this.city, this.agents, () =>
+        this.assetsReady ? this.referenceAssets : null,
+      ),
+      radio: (who, text) => {
+        // Every voice its own, the same each time.
+        const seed = ([...who].reduce((n, c) => n + c.charCodeAt(0), 0) * 0.6180339) % 1;
+        this.dialogue.interrupt(
+          { name: `${who} · RADIO`, voice: { body: 'male', seed, urgent: false } },
+          text,
+        );
+      },
       dress: (vehicle) => {
         if (this.assetsReady) this.referenceAssets.dressVehicle(vehicle);
       },
@@ -538,13 +569,16 @@ export class Game {
       state.angle = car.angle;
       state.speed = car.speed;
     }
-    if (this.vehicle?.netId)
+    if (this.vehicle?.netId) {
       state.vehicle = {
         id: this.vehicle.netId,
         kind: this.vehicle.kind,
         color: this.vehicle.color,
       };
-    else if (this.riding?.netId) {
+      if (this.vehicle.air) state.air = this.vehicle.air.attitude();
+      const { armor } = this.vehicle;
+      if (armor) state.aim = { yaw: r2(armor.yaw), pitch: r2(armor.pitch) };
+    } else if (this.riding?.netId) {
       state.ride = this.riding.netId;
       // A pillion gunner: others see the gun turned where they are aiming.
       if (this.gunner) {
@@ -553,7 +587,7 @@ export class Game {
       }
     }
     if (this.character.emote && !car) state.emote = this.character.emote;
-    if (this.heists.drilling && !state.dead && !car) state.drill = true;
+    if ((this.heists.drilling || this.crewPlay.working) && !state.dead && !car) state.drill = true;
     const cops = this.copSnapshot();
     if (cops) state.cops = cops;
     return state;
@@ -564,13 +598,18 @@ export class Game {
     const officers = this.police.officers.slice(0, LIMITS.copOfficers);
     if (!units.length && !officers.length) return null;
     const r = (v: number) => Math.round(v * 10) / 10;
+    const guns = units.flatMap(({ car }) =>
+      car.armor ? [r(car.armor.yaw), r(car.armor.pitch)] : [],
+    );
     return {
-      cars: units.flatMap(({ car }) => [
+      ...(guns.length ? { guns } : {}),
+      cars: units.flatMap(({ car, kind }) => [
         r(car.position.x),
         r(car.position.y),
         r(car.position.z),
         r(car.angle),
         r(car.speed),
+        POLICE_KINDS.indexOf(kind),
       ]),
       officers: officers.flatMap((o) => [
         r(o.position.x),
@@ -579,6 +618,7 @@ export class Game {
         r(o.angle),
         r(o.speed),
         o.mode === 'dead' ? 2 : o.mode === 'fight' ? 1 : 0,
+        Math.max(0, OFFICER_KITS.indexOf(o.kit!)),
       ]),
     };
   }
@@ -628,6 +668,19 @@ export class Game {
     };
     this.police.onVehicle = (vehicle, added) =>
       added ? this.addVehicle(vehicle) : this.removeVehicle(vehicle);
+    this.police.onTankAim = (_tank, aiming) => {
+      if (!aiming || this.elapsed - this.tankWarned < 4) return;
+      this.tankWarned = this.elapsed;
+      this.audio.lockOn();
+      this.hud.toast('The tank has you in its sights · Keep moving');
+    };
+    this.police.onTankFire = (from, way) => {
+      this.launch(from, way, false, true, SHELL_POWER);
+      if (this.net.online) this.net.shell(from, way, true);
+    };
+    this.net.onShell = (from, way, live) => this.launch(from, way, false, live, SHELL_POWER);
+    this.combat.sheltered = () => !!this.vehicle?.armor;
+    this.combat.onBlast = (at, _power, mine, live) => this.blasted(at, mine, live);
     // The street crowd is shared online: what happens to people here, others see too.
     this.crowd.onEvent = (event) => {
       if (this.net.online) this.net.send({ type: 'ped', event });
@@ -700,6 +753,16 @@ export class Game {
       if (vehicle === this.riding) this.leaveRide(false);
       this.removeVehicle(vehicle);
     };
+    this.net.onWreck = (at, vehicle) => {
+      if (vehicle && vehicle === this.riding) this.thrownFromWreck(vehicle);
+      this.combat.flash(at);
+      this.audio.explosion(distance2D(at, this.graphics.camera.position));
+    };
+    this.character.onCanopy = () => {
+      this.audio.canopy();
+      this.camera.shake(0.5);
+    };
+    this.coasting.onWreck = (car) => this.wreck(car);
     this.net.onCarGone = (id, vehicle) => {
       // Still driving it: share it again so the others keep seeing it.
       if (vehicle === this.vehicle && this.net.online)
@@ -742,7 +805,7 @@ export class Game {
       this.audio.gunshot(1 - Math.min(1, from.distanceTo(this.focus) / 140));
     };
     this.net.onHit = (damage, from, blow) => {
-      if (this.character.vitals.dead) return;
+      if (this.character.vitals.dead || this.vehicle?.armor) return;
       if (this.character.vitals.damage(damage, blow ? 'melee' : 'attack', blow ?? undefined))
         this.hud.toast(`${from} hit you`);
     };
@@ -851,14 +914,22 @@ export class Game {
       const distance = aim.length();
       if (this.city.rayDistance(from, aim.divideScalar(distance), distance) < distance - 0.6)
         return;
-      character.vitals.damage(damage * (seated ? 0.6 : 1), 'attack');
+      if (!this.vehicle?.armor) character.vitals.damage(damage * (seated ? 0.6 : 1), 'attack');
     };
     this.net.onGunmanDown = (i, mine) => {
       const agent = this.gunmen.down(i);
-      if (agent && mine) this.crime('agent', true, agent);
+      if (agent && mine && agent.tag !== MISSION_TAG) this.crime('agent', true, agent);
     };
     // Another player's fight with the officers after this one, and this one's with theirs.
     this.net.onCopHit = (x, z, damage) => {
+      // Only a blast is that heavy: a crewmate's rocket on the tank after this player.
+      const tank = this.police.units.find(
+        ({ car }) => car.armor && Math.hypot(car.position.x - x, car.position.z - z) < 6,
+      );
+      if (tank && damage >= 200) {
+        if (this.police.hurtTank(tank.car, damage >= 250 ? 34 : 14)) this.tankDown(tank.car);
+        return;
+      }
       const officer = this.police.officers
         .filter((o) => o.mode !== 'dead' && Math.hypot(o.position.x - x, o.position.z - z) < 6)
         .sort(
@@ -1003,6 +1074,7 @@ export class Game {
         setTimeout(() => resolve(false), 12000);
       });
     net.onWelcome = (first, progress) => {
+      this.character.canopy = seedOf(net.self?.id ?? '');
       this.pickups.clear();
       if (first) {
         this.applyProgress(progress);
@@ -1404,9 +1476,9 @@ export class Game {
         );
       return;
     }
-    // A passenger only gets in and out and looks around; on a bike's pillion they can also
-    // pick a weapon and reload it.
-    const pillion = !!this.riding?.bike && (action.startsWith('weapon') || action === 'reload');
+    // A passenger only gets in and out and looks around; on a bike's pillion or aboard an
+    // aircraft they can also pick a weapon and reload it.
+    const pillion = !!this.riding?.open && (action.startsWith('weapon') || action === 'reload');
     if (
       this.riding &&
       !pillion &&
@@ -1734,11 +1806,18 @@ export class Game {
    * in Settings. The sky changes slowly, so it is relit every couple of game minutes.
    */
   private showTime(hour: number, force = false) {
-    const light = daylight(hour);
-    if (force || Math.abs(hour - this.lit.hour) > 0.02 || light.phase !== this.lit.phase) {
+    // A crew that cut the city's power has it dark, whatever the hour, and no window lit.
+    const dark = !!this.net.coop?.dark;
+    const light = daylight(dark ? 0 : hour);
+    if (
+      force ||
+      dark !== this.lit.dark ||
+      Math.abs(hour - this.lit.hour) > 0.02 ||
+      light.phase !== this.lit.phase
+    ) {
       this.graphics.setDaylight(light);
-      this.city.setNight(light.night);
-      this.lit = { hour, phase: light.phase };
+      this.city.setNight(dark ? 0 : light.night);
+      this.lit = { hour, phase: light.phase, dark };
       const select = element<HTMLSelectElement>('time-setting');
       if (document.activeElement !== select) select.value = light.phase;
     }
@@ -2088,7 +2167,8 @@ export class Game {
   }
   /** A car of this game's own that is no longer shared goes back where it came from. */
   private returnCar(car: Vehicle) {
-    if (car === this.starter) car.teleport(SPAWN, SPAWN.angle);
+    if (car.armor) this.tankDown(car);
+    else if (car === this.starter) car.teleport(SPAWN, SPAWN.angle);
     else this.traffic.restore(car);
   }
   /** The street car's id that every player's city shares, if it is one. */
@@ -2096,7 +2176,9 @@ export class Game {
     return car === this.starter || this.traffic.vehicles.includes(car) ? car.id : undefined;
   }
   private pose(car: Vehicle): CarPose {
-    return { x: car.position.x, y: car.position.y, z: car.position.z, angle: car.angle };
+    const { x, y, z } = car.position;
+    const air = car.air?.grounded === false ? { air: car.air.attitude() } : {};
+    return { x, y, z, angle: car.angle, ...air };
   }
   /** The driver about to be dragged out of the car being boarded, while still in it. */
   private victim: Vehicle | null = null;
@@ -2182,9 +2264,19 @@ export class Game {
           ? `${car.name} · The keys are yours · Friends can ride along with Q`
           : `${car.name} · The keys are yours.`,
     );
+    if (car.armor)
+      this.hud.toast('The gun follows your view · Left click fires · Right click zooms');
+    if (car.kind === 'plane')
+      this.hud.toast(
+        'W S throttle · A D steer and bank · Space nose up · Shift nose down · take off past 120 km/h',
+      );
+    if (car.kind === 'helicopter')
+      this.hud.toast(
+        'Space climbs · Shift descends · W S tilt · A D turn · ← → slide · let go to hover',
+      );
     // Taking a cruiser off its patrol, or in front of officers, is a crime.
     if (
-      car.kind === 'police' &&
+      isPolice(car.kind) &&
       (patrol ||
         this.police.officers.some(
           (o) => o.mode !== 'dead' && o.position.distanceTo(this.character.position) < 40,
@@ -2192,10 +2284,191 @@ export class Game {
     )
       this.wanted.report(2);
   }
+  /** When E was last pressed high up: jumping takes a second press, to be sure. */
+  private daredevil = -Infinity;
+  /** Out onto the ground, or, in the air, out of the door. */
+  private leaveAircraft(air: Aircraft, step: () => void, jump: () => void) {
+    if (air.grounded && Math.abs(this.vehicle?.speed ?? 0) > 2) this.stopping = true;
+    else if (air.grounded) step();
+    else if (air.height < 5 || this.elapsed - this.daredevil < 2.5) jump();
+    else {
+      this.daredevil = this.elapsed;
+      this.hud.toast(`${Math.round(air.height)} m up · Press E again to jump out.`);
+    }
+  }
+  /** It came down too hard: it blows up, and whoever is aboard with it. */
+  private wreck(car: Vehicle) {
+    const at = car.position.clone();
+    at.y += 1.2;
+    const aboard = car === this.vehicle || car === this.riding;
+    if (car === this.vehicle) {
+      if (car.netId && this.net.online) this.net.exit(car.netId, this.pose(car));
+      this.vehicle = null;
+      this.stopping = false;
+      car.controlled = false;
+    }
+    if (aboard) this.thrownFromWreck(car);
+    this.combat.blast(at, this.character, this.crowd, this.city, this.monsters);
+    this.audio.explosion(distance2D(at, this.graphics.camera.position));
+    this.camera.shake(0.9);
+    if (car.netId && this.net.online) this.net.wreck(car);
+    else this.returnCar(car);
+  }
+  private tankWarned = -Infinity;
+  /** Burnt-out tanks: solid, in nobody's way for long, and what second they go at. */
+  private readonly wrecks: { car: Vehicle; until: number }[] = [];
+  /** A tank is finished: it burns where it stands. */
+  private tankDown(car: Vehicle) {
+    this.removeVehicle(car);
+    if (this.wrecks.some((w) => w.car === car)) return;
+    car.stop();
+    car.controlled = false;
+    car.parked = true;
+    car.char();
+    this.graphics.scene.add(car.mesh);
+    this.wrecks.push({ car, until: this.elapsed + 45 });
+    const at = car.position.clone();
+    at.y += 1.6;
+    this.combat.flash(at);
+    this.audio.explosion(distance2D(at, this.graphics.camera.position));
+    this.hud.toast('Tank destroyed');
+  }
+  private clearWrecks() {
+    const next = this.wrecks[0];
+    if (!next || this.elapsed < next.until) return;
+    next.car.mesh.removeFromParent();
+    this.wrecks.shift();
+  }
+  /** A tank's shell on its way, whoever fired it. */
+  private launch(
+    from: THREE.Vector3,
+    way: THREE.Vector3,
+    mine: boolean,
+    live: boolean,
+    power: number,
+  ) {
+    this.audio.cannon(from.distanceTo(this.graphics.camera.position));
+    this.combat.flash(from);
+    this.combat.shell(from, way, {
+      character: this.character,
+      crowd: this.crowd,
+      city: this.city,
+      monsters: this.monsters,
+      power,
+      mine,
+      live,
+      body: (at, along, range) => this.inTheWay(at, along, range, mine),
+    });
+  }
+  private readonly shellGap = new THREE.Vector3();
+  /** How far along its way a shell meets a vehicle, or the player on foot. */
+  private inTheWay(at: THREE.Vector3, along: THREE.Vector3, range: number, mine: boolean) {
+    let nearest = range;
+    const meet = (position: THREE.Vector3, up: number, reach: number) => {
+      this.shellGap.copy(position).sub(at);
+      this.shellGap.y += up;
+      const t = this.shellGap.dot(along);
+      if (t < 0 || t - reach > nearest) return;
+      if (this.shellGap.lengthSq() - t * t < reach * reach)
+        nearest = Math.max(0, Math.min(nearest, t - reach * 0.6));
+    };
+    for (const car of [...this.vehicles, ...this.net.copCars])
+      if (car.mesh.parent && !(mine && car === this.vehicle))
+        meet(car.position, 1, car.armor ? 2 : car.air ? 1.9 : 1.3);
+    if (!mine && !this.vehicle && !this.riding) meet(this.character.position, 0.8, 0.6);
+    return nearest;
+  }
+  /** Aim the tank's gun at what the view is on, and fire it. */
+  private tankGun(car: Vehicle) {
+    const armor = car.armor;
+    if (!armor) return;
+    const { camera } = this.graphics;
+    const at = this.combat.sight(camera, 20, 320, this.crowd, this.city, this.monsters);
+    const way = at.sub(armor.pivot(this.muzzle));
+    armor.aim(Math.atan2(-way.x, -way.z) - car.angle, Math.atan2(way.y, Math.hypot(way.x, way.z)));
+    if (this.stopping || !this.input.firing || !armor.fire()) return;
+    const from = new THREE.Vector3(),
+      along = new THREE.Vector3();
+    armor.muzzle(from, along);
+    this.launch(from, along, true, true, 230);
+    if (this.net.online) this.net.shell(from, along, false);
+    this.camera.shake(0.55);
+    this.lastShot = this.elapsed;
+    this.heists.gunfire(from);
+    this.crowd.scare(car.position, 70);
+    if (this.policeSee(120)) this.wanted.report(4);
+  }
+  /** Something blew up: the noise, the shove, and what it did to armor and aircraft. */
+  private blasted(at: THREE.Vector3, mine: boolean, live: boolean) {
+    const eye = this.graphics.camera.position;
+    this.audio.explosion(at.distanceTo(eye));
+    this.camera.shake(Math.max(0, 0.7 - at.distanceTo(eye) / 60));
+    /** Meters from the blast to a vehicle's hull. */
+    const gap = (car: Vehicle) => {
+      const dx = at.x - car.position.x,
+        dz = at.z - car.position.z;
+      const cos = Math.cos(car.angle),
+        sin = Math.sin(car.angle);
+      const side = Math.max(0, Math.abs(dx * cos - dz * sin) - car.halfWidth),
+        end = Math.max(0, Math.abs(dx * sin + dz * cos) - car.length / 2);
+      return Math.hypot(side, end, Math.max(0, Math.abs(at.y - car.position.y - 1.2) - 1.2));
+    };
+    for (const car of [...this.vehicles]) {
+      // Another player's tank is their own game's business.
+      if (!car.armor || car.remote || gap(car) > 3.5) continue;
+      const hurt = gap(car) < 1 ? 34 : 14;
+      if (this.police.units.some((u) => u.car === car)) {
+        if (mine && this.police.hurtTank(car, hurt)) this.tankDown(car);
+      } else if (car === this.vehicle ? live : !this.net.online)
+        if (car.armor.hurt(hurt)) this.wreck(car);
+    }
+    if (mine)
+      for (const car of this.net.copCars)
+        if (car.armor && gap(car) < 3.5)
+          this.net.hitArmor(car.position.x, car.position.z, gap(car) < 1);
+    const flying = this.vehicle?.air;
+    if (flying && live && !mine && gap(this.vehicle!) < 5)
+      flying.damage(gap(this.vehicle!) < 1.5 ? 65 : 30);
+    // On foot, it throws them.
+    const { character } = this;
+    const near = character.position.distanceTo(at);
+    if (live && near < 5 && !this.vehicle && !this.riding && !this.boarding.active)
+      character.struck(
+        10 * (1 - near / 7),
+        (character.position.x - at.x) * 2,
+        (character.position.z - at.z) * 2,
+      );
+  }
+  private thrownFromWreck(car: Vehicle) {
+    this.riding = null;
+    const { character } = this;
+    character.position.set(car.position.x, car.position.y + 0.3, car.position.z);
+    character.mesh.visible = true;
+    character.vitals.damage(999, 'explosion');
+    this.camera.glide();
+  }
+  /** In the air on their own: how to open the parachute, or steer it. */
+  private divePrompt(): { key: string; text: string } | null {
+    const { dive } = this.character;
+    if (!dive) return null;
+    const { x, y, z } = this.character.position;
+    const height = Math.max(0, Math.round(y - this.city.deckAt(x, z, y)));
+    return dive.opening
+      ? { key: 'S', text: `Slow down to land · ${height} m` }
+      : { key: 'Space', text: `Open your parachute · ${height} m` };
+  }
   /** Pulling up to get out. */
   private stopping = false;
   /** E behind the wheel: stop and climb out, or, too fast for that, jump. */
   private getOut(car: Vehicle) {
+    if (car.air) {
+      this.leaveAircraft(
+        car.air,
+        () => this.leaveDriverSeat(),
+        () => this.jumpOut(car, -1),
+      );
+      return;
+    }
     // On the grid the doors stay shut until the lights go green.
     if (this.race.waiting) return;
     const speed = Math.abs(car.speed);
@@ -2219,7 +2492,7 @@ export class Game {
       this.coasting.release(car);
     } else this.riding = null;
     this.doors.swing(car, side, true, 1.4);
-    if (car.kind !== 'motorcycle') this.audio.door(true);
+    if (!car.open) this.audio.door(true);
     const character = this.character;
     const reach = car.halfWidth + 0.6;
     const cos = Math.cos(car.angle),
@@ -2230,10 +2503,25 @@ export class Game {
       car.position.z - side * sin * reach,
     );
     this.city.resolve(character.position, 0.4, 0, 0, car.position.y);
-    character.position.y =
-      this.city.groundAt(character.position.x, character.position.z, car.position.y + 0.4) + 0.3;
+    const ground = this.city.groundAt(
+      character.position.x,
+      character.position.z,
+      car.position.y + 0.4,
+    );
     character.angle = car.angle;
     character.mesh.visible = true;
+    if (car.air && car.position.y > ground + 2.5) {
+      // Out into the air: it is a long way down.
+      character.position.y = car.position.y + 0.3;
+      character.grounded = false;
+      character.verticalSpeed = car.verticalSpeed;
+      character.drift.set(car.velocity.x, 0, car.velocity.y);
+      this.camera.glide();
+      this.input.clear();
+      this.nearby = null;
+      return;
+    }
+    character.position.y = ground + 0.3;
     character.bail(vx + side * cos * 1.8, vz - side * sin * 1.8);
     // Walking pace is a stumble; at highway speed it can kill.
     character.vitals.damage(Math.max(0, speed - 8) * 2.1, 'fall');
@@ -2342,9 +2630,22 @@ export class Game {
   private leaveRide(notify = true) {
     const car = this.riding;
     if (!car) return;
-    if (notify && !this.character.vitals.dead && Math.abs(car.speed) > 2) {
-      this.jumpOut(car, 1);
-      return;
+    if (notify && !this.character.vitals.dead) {
+      if (car.air && !car.air.grounded) {
+        // Its height is only reckoned on its pilot's game.
+        car.air.height =
+          car.position.y - this.city.deckAt(car.position.x, car.position.z, car.position.y);
+        this.leaveAircraft(
+          car.air,
+          () => undefined,
+          () => this.jumpOut(car, 1),
+        );
+        return;
+      }
+      if (Math.abs(car.speed) > 2) {
+        this.jumpOut(car, 1);
+        return;
+      }
     }
     this.riding = null;
     if (notify && car.netId && this.net.online) this.net.exit(car.netId, this.pose(car));
@@ -2444,6 +2745,26 @@ export class Game {
     this.showTime(this.hour, true);
     this.hud.banner('RESTED', 'Health restored · You slept until 07:00', 'good');
   }
+  /** Out of their depth in the bay: the coast guard puts them, and their car, on dry land. */
+  private rescue() {
+    const { x, z } = this.vehicle?.position ?? this.character.position;
+    const ditched = !!this.vehicle?.air?.ditched;
+    const feet = this.vehicle?.position.y ?? this.character.position.y - 0.3;
+    if (
+      this.riding ||
+      (!ditched && feet > SEA_LEVEL - 0.9) ||
+      terrainHeight(x, z) > SEA_LEVEL - 0.9
+    )
+      return;
+    const land = ashore(x, z);
+    const ground = this.city.groundHeight(land.x, land.z);
+    if (this.vehicle) this.vehicle.teleport(land);
+    this.character.position.set(land.x, ground + 0.3, land.z);
+    this.character.stand(ground);
+    this.character.speed = this.character.verticalSpeed = 0;
+    this.camera.snap();
+    this.hud.toast('The coast guard fished you out of the bay.');
+  }
   /** Lose the police and a slice of cash; used for both death and arrest. */
   private penalty(share: number, cap: number) {
     this.loseLoot(this.character.vitals.dead ? 'Wasted' : 'Busted');
@@ -2503,7 +2824,10 @@ export class Game {
       this.respawnTimer = 3;
       this.cancelBoarding();
       this.input.clear();
-      if (this.vehicle) {
+      if (this.vehicle?.air && !this.vehicle.air.grounded) {
+        // Shot at the controls: it goes down without them.
+        this.jumpOut(this.vehicle, -1);
+      } else if (this.vehicle) {
         this.vehicle.stop();
         this.vehicle.controlled = false;
         this.vehicle.parked = true;
@@ -2646,7 +2970,15 @@ export class Game {
       this.shouted.add(agent.id);
       this.lastShout = this.elapsed;
       const lines =
-        agent.role === 'police' ? LINES.police : agent.role === 'gang' ? LINES.gang : LINES.guard;
+        agent.role === 'police'
+          ? LINES.police
+          : agent.tag === MISSION_TAG
+            ? agent.role === 'gang'
+              ? LINES.merc
+              : LINES.agent
+            : agent.role === 'gang'
+              ? LINES.gang
+              : LINES.guard;
       this.dialogue.interrupt(
         this.speaker(agent, true),
         pick(lines),
@@ -2673,7 +3005,12 @@ export class Game {
     const car = this.vehicle;
     if (!car) return false;
     let hit = false;
-    for (const other of [...this.vehicles, ...this.crewPlay.obstacles, ...this.race.rivals]) {
+    for (const other of [
+      ...this.vehicles,
+      ...this.wrecks.map((w) => w.car),
+      ...this.crewPlay.obstacles,
+      ...this.race.rivals,
+    ]) {
       const rival = this.race.rival(other);
       if (other === car || other === this.riding) continue;
       if (!rival && this.traffic.vehicles.includes(other)) continue;
@@ -2686,6 +3023,13 @@ export class Game {
         car.position.x += push.x * 0.12;
         car.position.z += push.z * 0.12;
         car.speed *= 0.985;
+        continue;
+      }
+      // A tank shoves whatever is in its way aside.
+      if (car.armor && !other.armor && !other.remote) {
+        other.position.x -= push.x;
+        other.position.z -= push.z;
+        car.speed *= 0.97;
         continue;
       }
       car.position.x += push.x;
@@ -2712,7 +3056,11 @@ export class Game {
         this.character.arsenal.update(dt, false);
         const hitBuilding = this.vehicle.update(
           dt,
-          this.stopping ? PULLING_UP : this.race.controls(this.input),
+          this.stopping
+            ? this.vehicle.air
+              ? SHUT_DOWN
+              : PULLING_UP
+            : this.race.controls(this.input),
           this.city,
         );
         // Before the bump pushes the cars apart and takes the speed off.
@@ -2726,6 +3074,10 @@ export class Game {
           this.audio.collision();
           this.vehicle.collisionCooldown = 0.5;
         }
+        if (this.vehicle.air?.wrecked) {
+          this.wreck(this.vehicle);
+          return;
+        }
         // Driving off a roof, garage deck or ledge hurts once the drop is several meters.
         if (this.vehicle.landingImpact > 13) {
           // A race is built on jumps: they shake the car, not the driver.
@@ -2737,6 +3089,7 @@ export class Game {
         // Keep the hidden driver with the car so exits, missions and the network agree.
         const car = this.vehicle;
         this.character.position.set(car.position.x, car.position.y + 0.3, car.position.z);
+        this.tankGun(car);
         // Last: this may put them out on the street.
         if (this.stopping) this.pullUp(dt, car);
       } else if (this.riding) {
@@ -2800,6 +3153,7 @@ export class Game {
           this.character.vitals.health = Math.min(100, this.character.vitals.health + dt * 18);
         this.findNearby();
       }
+      this.rescue();
       const heist = this.heists.update(dt, this.heistContext());
       const home = this.homes.update(
         dt,
@@ -2807,6 +3161,7 @@ export class Game {
         !this.vehicle && !this.riding,
         this.elapsed,
       );
+      if (this.lab) this.lab.away = !!this.net.coop?.guest;
       this.lab?.update(dt, this.labContext());
       this.boutique.update(this.position);
       const crew = this.riding
@@ -2817,6 +3172,7 @@ export class Game {
       const labPrompt =
         this.vehicle || this.riding ? null : (this.lab?.prompt(this.character.position) ?? null);
       this.prompt =
+        this.divePrompt() ??
         this.climb.prompt(this.character.vitals.stamina, this.character.vitals.exhausted) ??
         crew ??
         heist ??
@@ -2835,6 +3191,7 @@ export class Game {
     }
     this.traffic.update(dt, this.position, this.vehicle, this.elapsed, this.city);
     this.coasting.update(dt);
+    this.clearWrecks();
     this.smashProps();
     this.doors.update(dt);
     this.crowd.foe = this.started ? this.asFoe() : null;
@@ -2983,9 +3340,11 @@ export class Game {
   private strikePlayer() {
     const { character } = this;
     const at = character.position;
-    for (const car of this.vehicles) {
+    for (const car of [...this.vehicles, ...this.wrecks.map((w) => w.car)]) {
       if (distance2D(at, car.position) > car.length) continue;
       if (Math.abs(at.y - car.position.y) > 2) continue;
+      // Just jumped out of it, in the air: they part by themselves.
+      if (car.air && !car.air.grounded && !character.grounded) continue;
       // Up on the bonnet, or over the roof: it passes under them.
       if (character.tumble && character.tumble.height > 0.9) continue;
       const speed = Math.abs(car.speed);
@@ -3018,7 +3377,7 @@ export class Game {
         z: unit.car.position.z,
         color: flash,
         dot: true,
-        title: 'Police cruiser',
+        title: unit.car.name,
         detail: 'After you. Break line of sight to lose them.',
       });
     for (const officer of this.police.officers)
@@ -3117,7 +3476,7 @@ export class Game {
         !this.started,
         this.starter,
         !this.vehicle && !!this.riding,
-        this.gunner,
+        this.gunner || !!this.vehicle?.armor,
       );
       this.updateOccupant(dt);
       this.net.aboard = (this.vehicle ?? this.riding)?.netId ?? null;
@@ -3141,10 +3500,11 @@ export class Game {
       this.combat,
     );
     const car = this.vehicle ?? this.riding;
+    this.audio.rotor(frozen ? null : this.nearestRotor());
     this.audio.update(
-      car?.speed ?? 0,
+      car?.speed ?? (this.character.dive ? this.character.verticalSpeed * 1.6 : 0),
       !!this.vehicle && this.input.throttle > 0,
-      !!car,
+      !!car && !car.air,
       frozen,
       car?.gearbox ?? null,
     );
@@ -3214,7 +3574,31 @@ export class Game {
           car === this.victim ||
           (!car.parked && !car.controlled && !car.coasting && !car.netId && !!car.mesh.parent),
       )
-      .concat(this.race.rivals);
+      .concat(
+        this.race.rivals,
+        this.police.driven,
+        this.net.copCars.filter((car) => Math.abs(car.speed) > 0.6),
+      );
+  }
+  /** The loudest aircraft around: how near, how fast it turns and how hard it works. */
+  private nearestRotor(): RotorSound | null {
+    let best: RotorSound | null = null;
+    const eye = this.graphics.camera.position;
+    for (const car of this.vehicles) {
+      if (!car.air || car.air.power < 0.02) continue;
+      const own = car === this.vehicle || car === this.riding;
+      const near = own ? 1 : 1 / (1 + (car.position.distanceTo(eye) / 28) ** 1.4);
+      if (near < 0.02 || (best && best.near > near)) continue;
+      const load = car.air.effort();
+      best = {
+        near,
+        power: car.air.power,
+        load,
+        inside: own && this.camera.firstPerson,
+        plane: car.kind === 'plane',
+      };
+    }
+    return best;
   }
   /** Cars far from the camera are a few pixels across, usually behind buildings: skip them. */
   private cullVehicles() {
@@ -3223,7 +3607,9 @@ export class Game {
     for (const car of this.vehicles) {
       const dx = car.position.x - eye.x,
         dz = car.position.z - eye.z;
-      car.mesh.visible = car === this.vehicle || car === this.riding || dx * dx + dz * dz < sight;
+      // Aircraft stand out against the sky from much further off.
+      const reach = car.air && !car.air.grounded ? sight * 9 : sight;
+      car.mesh.visible = car === this.vehicle || car === this.riding || dx * dx + dz * dz < reach;
     }
   }
   /** Per-frame online work: chat fades, push to talk, 3D voices and the co-op beacon. */
@@ -3260,7 +3646,9 @@ export class Game {
     // A race lines up where its marker stands: its light would be in everyone's eyes.
     const lined =
       this.net.coop?.id === 'race' && !!target && distance2D(target, this.position) < 45;
-    this.coopBeacon.visible = !!target && !lined;
+    // A gate shows itself, and nobody can pick out a coat through a pillar of light.
+    const plain = this.net.coop?.marks?.some((m) => m.gate || m.prop === 'podium');
+    this.coopBeacon.visible = !!target && !lined && !plain;
     if (target) {
       this.coopBeacon.position.set(
         target.x,
@@ -3303,11 +3691,11 @@ export class Game {
       this.agents.provoke(agent);
     if (this.combat.lastShot) this.net.shot(this.combat.lastShot.from, this.combat.lastShot.to);
   }
-  /** Riding on a bike's pillion with a gun in hand: the passenger who can shoot. */
+  /** On a bike's pillion or aboard an aircraft, a gun in hand: the passenger who can shoot. */
   private get gunner() {
     return (
       !this.vehicle &&
-      !!this.riding?.bike &&
+      !!this.riding?.open &&
       !!this.character.arsenal.weapon.magazine &&
       !this.character.vitals.dead
     );

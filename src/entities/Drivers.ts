@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { ReferenceAssets } from '../assets/ReferenceAssets.js';
 import { crowdAppearance } from '../core/Appearance.js';
 import type { Position2D } from '../core/types.js';
+import { isPolice } from '../../shared/police.js';
 import { UNIFORMS } from '../../shared/outfits.js';
 import { Avatar } from './Avatar.js';
 import type { Pedestrians } from './Pedestrians.js';
@@ -55,7 +56,8 @@ export class RoadDrivers {
   }
   /** The traffic car's own driver: a look that goes with its number. */
   private look(car: Vehicle) {
-    return crowdAppearance(this.crowd.driverOf(car.id));
+    const driver = this.crowd.driverOf(car.id);
+    return crowdAppearance(driver < 0 ? car.id : driver);
   }
   /** Where a driver's root is in the world, for lifting them out of the seat. */
   static seat(car: Vehicle, side: -1 | 1, target: THREE.Vector3) {
@@ -102,7 +104,7 @@ export class RoadDrivers {
         }
         seat.car = car;
         seat.avatar.setAppearance(looks);
-        seat.avatar.setOutfit(car.kind === 'police' ? UNIFORMS.police : null);
+        seat.avatar.setOutfit(uniformIn(car.kind));
         seat.avatar.setShadows(false);
       }
       seatOccupant(seat.avatar, car, 0, dt);
@@ -139,6 +141,12 @@ export class RoadDrivers {
     for (const seat of this.seats) seat.avatar.dispose();
     this.scene.remove(this.shirts, this.heads);
   }
+}
+/** What whoever drives one of these wears. */
+function uniformIn(kind: string) {
+  if (!isPolice(kind)) return null;
+  if (kind === 'policebike') return UNIFORMS.rider;
+  return kind === 'swat' ? UNIFORMS.tactical : UNIFORMS.police;
 }
 const SHIRTS = [0x8a4a4e, 0x3c4a5c, 0x6d7f6a, 0xb7a98c, 0x4a3f55, 0x7d8ea3];
 const SKINS = [0xd9af8e, 0x986849, 0xbb8568, 0xe4c0a3];

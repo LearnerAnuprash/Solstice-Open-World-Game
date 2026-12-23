@@ -100,7 +100,7 @@ function closeSeam(g: THREE.BufferGeometry) {
 
 /** The left side's copy of a right-side shape. */
 export function mirrored(g: THREE.BufferGeometry) {
-  const m = g.clone().applyMatrix4(new THREE.Matrix4().makeScale(-1, 1, 1));
+  const m = tidy(g.clone()).applyMatrix4(new THREE.Matrix4().makeScale(-1, 1, 1));
   const index = m.getIndex()!;
   for (let i = 0; i < index.count; i += 3) {
     const b = index.getX(i + 1);

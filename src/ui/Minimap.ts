@@ -9,6 +9,7 @@ import {
   terrainHeight,
   SNOW_LINE,
 } from '../world/Terrain.js';
+import { AIRPORT, SEA_LEVEL } from '../../shared/airport.js';
 import { ROADS } from '../core/config.js';
 import { drawPictogram, type PictogramName } from './Pictograms.js';
 import { element } from './dom.js';
@@ -137,6 +138,13 @@ export const LEGEND: readonly {
     detail: 'Dr. Krosto, his chemicals and his pizza.',
   },
   {
+    color: '#a9d4ff',
+    label: '',
+    icon: 'airport',
+    title: 'Airport',
+    detail: 'Runway, helipads and hangars.',
+  },
+  {
     color: '#c1ee80',
     label: '⌂',
     icon: 'safehouse',
@@ -192,6 +200,7 @@ const AREAS = [
   { name: 'RED MESA', x: 2500, z: 2700 },
   { name: 'SOUTHERN DOWNS', x: 300, z: 2700 },
 ];
+const SEA_COLOR = 0x235062;
 /** Meters of world to a pixel of the painted terrain. */
 const TERRAIN_CELL = 16;
 
@@ -336,6 +345,14 @@ export class Minimap {
             ? 'A log cabin far out in the downs · rest in its bed.'
             : 'A fire lookout above the forest · climb its stairs for the view.',
       });
+    this.staticIcons.push({
+      x: (AIRPORT.terminal.minX + AIRPORT.terminal.maxX) / 2,
+      z: 30,
+      color: '#a9d4ff',
+      icon: 'airport',
+      title: 'Bay City International',
+      detail: 'Runway, helipads and hangars, out in the bay.',
+    });
     this.staticIcons.push({
       x: 2420,
       z: -3260,
@@ -566,7 +583,7 @@ export class Minimap {
       const p = toScreen(area.x, area.z);
       ctx.fillText(area.name, p.x, p.y);
     }
-    const ocean = toScreen(-700, 0);
+    const ocean = toScreen(-1640, 0);
     ctx.save();
     ctx.translate(ocean.x, ocean.y);
     ctx.rotate(-Math.PI / 2);
@@ -626,6 +643,15 @@ export class Minimap {
       ctx.lineWidth = Math.max(8, 4 / zoom);
       ctx.stroke();
     }
+    const { runway, taxiway, apron, links } = AIRPORT;
+    ctx.fillStyle = '#7d8a8a';
+    ctx.fillRect(apron.minX, apron.minZ, apron.maxX - apron.minX, apron.maxZ - apron.minZ);
+    for (const { x, width, fromZ, toZ } of [taxiway, runway]) {
+      ctx.fillStyle = width > 30 ? '#39474c' : '#66737a';
+      ctx.fillRect(x - width / 2, fromZ, width, toZ - fromZ);
+    }
+    ctx.fillStyle = '#66737a';
+    for (const z of links) ctx.fillRect(runway.x + 20, z - 9, taxiway.x - runway.x - 20, 18);
     ctx.fillStyle = '#29404a';
     ctx.fillRect(-625, -625, 1250, 1250);
     ctx.fillStyle = '#56615c';
@@ -777,8 +803,8 @@ export class Minimap {
       for (let px = 0; px < cols; px++) {
         const x = WORLD.minX + (px + 0.5) * TERRAIN_CELL,
           z = WORLD.minZ + (pz + 0.5) * TERRAIN_CELL;
-        const color = BIOME_COLORS[biomeAt({ x, z })];
         const y = height(px, pz);
+        const color = y < SEA_LEVEL ? SEA_COLOR : BIOME_COLORS[biomeAt({ x, z })];
         const slope =
           (height(px + 1, pz + 1) - height(Math.max(0, px - 1), Math.max(0, pz - 1))) /
           (TERRAIN_CELL * 2.8);
