@@ -114,6 +114,21 @@ export abstract class Aircraft {
   }
   /** Seconds from cold to flying. */
   protected readonly warmup: number = 3.2;
+  /** How hard it is working, 0 to 1, for its sound. */
+  effort() {
+    return clamp(
+      0.35 + Math.abs(this.pitch) + Math.max(0, this.vehicle.verticalSpeed) * 0.05,
+      0,
+      1,
+    );
+  }
+  /** One line for the HUD: how high, climbing or sinking, and what is left of the hull. */
+  status() {
+    if (!this.ready && this.grounded) return `ENGINE ${Math.round(this.power * 100)}%`;
+    const climb = this.vehicle.verticalSpeed;
+    const way = climb > 0.7 ? '▲' : climb < -0.7 ? '▼' : '·';
+    return `ALT ${Math.round(this.vehicle.position.y)} M ${way} HULL ${Math.round(this.condition)}%`;
+  }
   /** Up (1) and down (−1). */
   protected lift(input: Controls) {
     return Number(input.brake) - Number(input.boost);

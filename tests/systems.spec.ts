@@ -700,7 +700,7 @@ test('the sport bike: fastest of all, its gears, lean, wheelie, stand, and falli
   expect(VEHICLE_TYPES.motorcycle.model).toBeNull();
   expect(bike.wheels).toEqual([rig.front, rig.rear]);
   for (const type of Object.values(VEHICLE_TYPES))
-    if (type !== VEHICLE_TYPES.motorcycle)
+    if (type !== VEHICLE_TYPES.motorcycle && type.role !== 'air')
       expect(VEHICLE_TYPES.motorcycle.speed).toBeGreaterThan(type.speed);
   // Parked: stand down and leaning a little on it; ridden: the stand goes up.
   bike.parked = true;

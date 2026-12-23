@@ -24,6 +24,7 @@ import {
   type CoopState,
   type CrewInfo,
   type CrewMission,
+  type DivePose,
   type RacerState,
   type Drop,
   type PedEvent,
@@ -33,6 +34,7 @@ import {
   type ServerMessage,
   hourAt,
 } from '../../shared/protocol.js';
+import { hangBody, Parachute } from '../entities/Parachute.js';
 import { VoiceChat } from './VoiceChat.js';
 import { RemotePolice } from './RemotePolice.js';
 
@@ -41,6 +43,8 @@ interface Sample extends PlayerState {
   at: number;
 }
 
+/** A number that goes with a player's id, for the color of their canopy. */
+export const seedOf = (id: string) => [...id].reduce((n, c) => (n * 31 + c.charCodeAt(0)) >>> 0, 7);
 /** Marks a target as an officer chasing another player. */
 const OFFICER = 'officer:';
 
@@ -87,6 +91,14 @@ class RemotePlayer {
   emote: string | undefined;
   /** Hand-over-hand cycle while they climb a tree. */
   climbPhase = 0;
+  /** What a falling body and its canopy hang from. */
+  readonly holder = new THREE.Group();
+  chute: Parachute | null = null;
+  /** Down again: the canopy is gone. */
+  pack() {
+    this.chute?.dispose();
+    this.chute = null;
+  }
   /** The shared car they drive, or ride in. */
   driving: string | null = null;
   riding: string | null = null;
@@ -814,6 +826,10 @@ export class Multiplayer {
           if (info.air) Object.assign(vehicle.air, info.air);
         }
       }
+      if (vehicle.air)
+        vehicle.air.height =
+          vehicle.position.y -
+          this.ground(vehicle.position.x, vehicle.position.z, vehicle.position.y);
       vehicle.orient((x, z) => this.ground(x, z, vehicle.position.y + 0.5));
       vehicle.animate(dt);
     }
@@ -832,6 +848,8 @@ export class Multiplayer {
     if (!remote) return;
     this.remotes.delete(id);
     remote.avatar?.dispose();
+    remote.pack();
+    remote.holder.removeFromParent();
     remote.police?.clear();
     releaseWeapon(remote.weapon);
     remote.tag.removeFromParent();
@@ -927,6 +945,11 @@ export class Multiplayer {
         else avatar.climb(remote.climbPhase, dt);
       } else if (!inside) {
         const sword = WEAPONS[b.weapon]?.kind === 'sword';
+        if (b.dive && !b.dead) {
+          this.hang(remote, avatar, b.dive, dt);
+          return this.nameplate(remote, null, 0);
+        }
+        remote.pack();
         remote.melee.update(dt, b.dead ? undefined : b.move);
         const move = remote.melee.move;
         const scene = remote.sceneAt(b);
@@ -961,6 +984,24 @@ export class Multiplayer {
           );
       }
     }
+    this.nameplate(remote, car ?? null, seat);
+  }
+  /** Falling or under a parachute: the body and its canopy turn together. */
+  private hang(remote: RemotePlayer, avatar: Avatar, dive: DivePose, dt: number) {
+    const { holder } = remote;
+    if (holder.parent !== this.scene) this.scene.add(holder);
+    if (avatar.root.parent !== holder) holder.add(avatar.root);
+    holder.position.copy(remote.position);
+    holder.rotation.y = remote.angle;
+    remote.weapon.visible = false;
+    if (dive.open > 0 && !remote.chute) {
+      remote.chute = new Parachute(seedOf(remote.info.id));
+      holder.add(remote.chute.root);
+    }
+    hangBody(avatar, remote.chute, dive, this.now, dt);
+  }
+  private nameplate(remote: RemotePlayer, car: NetCar | null, seat: number) {
+    const seated = !!car;
     const crewmate = this.isCrewmate(remote.info.id);
     remote.label(this.voice.speaking(remote.info.id), crewmate);
     const at = car ? car.vehicle.position : remote.position;

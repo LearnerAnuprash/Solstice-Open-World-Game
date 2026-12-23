@@ -92,6 +92,8 @@ export class Traffic {
     for (const [x, z, angle, kind, color] of [
       [-1150, -350, -Math.PI / 2, 'helicopter', 0xb3271e],
       [-1150, -400, -Math.PI / 2, 'helicopter', 0x1d5fa8],
+      [-1164, 284, Math.PI / 2, 'plane', 0x1d6f8a],
+      [-1112, 400, Math.PI / 2, 'plane', 0xb8452a],
     ] as const) {
       const craft = new Vehicle(scene, 100 + this.vehicles.length, color, { x, z }, angle, kind);
       craft.parked = true;

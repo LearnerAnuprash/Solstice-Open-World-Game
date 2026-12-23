@@ -9,11 +9,13 @@ import { Arsenal } from '../game/Weapons.js';
 import { Melee, meleeWeapon, type MeleeMove } from '../game/Melee.js';
 import type { DamageKind, DamageSource } from '../game/Vitals.js';
 import { damp, angleDelta } from '../core/math.js';
+import { hangBody, Parachute } from './Parachute.js';
+import { FREEFALL, ROOM, Skydive } from './Skydive.js';
 import { Tumble, placeBody, thrownByCar, type TumblePose } from './Tumble.js';
 import { sceneClip } from '../../shared/protocol.js';
 import type { City } from '../world/City.js';
 import type { Input } from '../core/Input.js';
-import type { ClimbPose, ScenePose } from '../../shared/protocol.js';
+import type { ClimbPose, DivePose, ScenePose } from '../../shared/protocol.js';
 
 const skin = new THREE.MeshStandardMaterial({ color: 0xc99d7c, roughness: 0.9 });
 const shirt = new THREE.MeshStandardMaterial({ color: 0xc3e5cd, roughness: 0.85 });
@@ -234,6 +236,9 @@ export class Character {
   /** Back on their feet, wherever they are (up again, or at the hospital). */
   stand(ground = this.position.y - 0.3 - this.lifted) {
     this.tumble = null;
+    this.dive = null;
+    this.parachute?.dispose();
+    this.parachute = null;
     this.acting = null;
     this.lastBlow = null;
     this.position.y = ground + 0.3;
@@ -304,6 +309,7 @@ export class Character {
       dead: boolean;
       health: number;
       climb?: ClimbPose;
+      dive?: DivePose;
       move?: { name: string; n: number; at: number };
       guard?: boolean;
       ready?: boolean;
@@ -319,6 +325,10 @@ export class Character {
       dead: this.vitals.dead,
       health: this.vitals.health,
     };
+    if (this.dive) {
+      const r = (n: number) => Math.round(n * 100) / 100;
+      state.dive = { open: r(this.dive.open), pitch: r(this.dive.pitch), roll: r(this.dive.roll) };
+    }
     if (this.climbing) {
       const { phase: _phase, ...climb } = this.climbing;
       state.climb = climb;
@@ -366,8 +376,94 @@ export class Character {
       target.set(this.position.x, this.position.y + 1.32, this.position.z);
     return target.set(target.x + facingX * 0.13, target.y + 0.1, target.z + facingZ * 0.13);
   }
+  /** Falling a long way, or under a parachute; null otherwise. */
+  dive: Skydive | null = null;
+  /** The canopy's jolt as it opens, for sound and camera. */
+  onCanopy: (() => void) | null = null;
+  private parachute: Parachute | null = null;
+  /** Space in the air: open the canopy, if there is height left for it. */
+  openCanopy() {
+    if (!this.dive?.pull()) return false;
+    this.onCanopy?.();
+    return true;
+  }
+  private diveFrame(dt: number, input: Input, city: City, view: number) {
+    const dive = this.dive!;
+    const { position } = this;
+    this.acting = null;
+    this.aiming = false;
+    this.emote = null;
+    this.vitals.update(dt, false);
+    this.arsenal.update(dt, false);
+    const body = { position, angle: this.angle, fall: this.verticalSpeed };
+    const alive = !this.vitals.dead;
+    dive.step(
+      dt,
+      body,
+      { throttle: alive ? input.throttle : 0, steer: alive ? input.steer : 0 },
+      view,
+    );
+    this.angle = body.angle;
+    this.verticalSpeed = body.fall;
+    this.speed = 0;
+    city.resolve(position, 0.5, 0, 0, position.y - 0.3);
+    const ground = city.groundAt(position.x, position.z, position.y - 0.3, 1.2) + 0.3;
+    this.weaponMesh.visible = false;
+    if (position.y <= ground) {
+      this.lastLanding = this.verticalSpeed < -14 ? -this.verticalSpeed : 0;
+      if (this.lastLanding) this.vitals.damage((this.lastLanding - 14) * 5.5, 'fall');
+      position.y = ground;
+      this.verticalSpeed = 0;
+      this.drift.set(0, 0, 0);
+      this.grounded = true;
+      this.landed = 0;
+      this.dive = null;
+      this.settleCanopy(dt);
+      return;
+    }
+    this.lie(dt, dive);
+  }
+  /** Which color canopy is theirs. */
+  canopy = 1;
+  /** Lie, or hang, as the fall has it. */
+  private lie(dt: number, dive: Skydive) {
+    this.mesh.rotation.y = this.angle;
+    if (!this.avatar) return;
+    if (dive.open > 0 && !this.parachute) {
+      this.parachute = new Parachute(this.canopy);
+      this.mesh.add(this.parachute.root);
+    }
+    hangBody(this.avatar, this.parachute, dive, dive.time, dt);
+  }
+  /** Back on the ground: upright, the canopy collapsing behind. */
+  private settleCanopy(dt: number) {
+    const root = this.avatar?.root;
+    if (root && !this.dive) {
+      root.rotation.set(0, 0, 0);
+      root.position.set(0, -0.28, 0);
+    }
+    if (!this.parachute) return;
+    this.parachute.update(dt, 0, 0);
+    if (this.parachute.root.visible) return;
+    this.parachute.dispose();
+    this.parachute = null;
+  }
   update(dt: number, input: Input, city: City, cameraAngle: number) {
-    if (this.tumble) return this.tumbleFrame(dt, city);
+    if (this.tumble) {
+      this.dive = null;
+      return this.tumbleFrame(dt, city);
+    }
+    if (this.parachute && !this.dive) this.settleCanopy(dt);
+    if (
+      !this.dive &&
+      !this.grounded &&
+      this.verticalSpeed < FREEFALL &&
+      this.position.y - city.groundAt(this.position.x, this.position.z, this.position.y) > ROOM
+    ) {
+      this.dive = new Skydive(this.drift.x, this.drift.z);
+      this.melee.reset();
+    }
+    if (this.dive) return this.diveFrame(dt, input, city, cameraAngle);
     this.acting = null;
     this.aiming =
       !!input.aiming &&
@@ -543,6 +639,10 @@ export class Character {
 
   jump() {
     if (this.tumble) return;
+    if (this.dive) {
+      this.openCanopy();
+      return;
+    }
     if (this.grounded && this.vitals.stamina >= 10 && !this.vitals.dead && !this.melee.busy) {
       this.verticalSpeed = 7;
       this.grounded = false;

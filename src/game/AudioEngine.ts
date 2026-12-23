@@ -201,7 +201,7 @@ class BikeVoice {
   }
 }
 
-/** A helicopter to be heard. */
+/** An aircraft to be heard. */
 export interface RotorSound {
   /** 1 aboard or right beside it, toward 0 with distance. */
   near: number;
@@ -211,6 +211,8 @@ export interface RotorSound {
   load: number;
   /** Heard from inside the cabin: duller. */
   inside: boolean;
+  /** Two propellers rather than a rotor: a steady drone. */
+  plane?: boolean;
 }
 
 /**
@@ -295,16 +297,17 @@ class RotorVoice {
       this.output.gain.setTargetAtTime(0, now, 0.25);
       return;
     }
-    const { near, power, load, inside } = sound;
+    const { near, power, load, inside, plane } = sound;
     // Four blades at five or six turns a second.
-    const beat = 2 + power * 19;
+    // (propellers blur into a note, falling and rising with the throttle).
+    const beat = plane ? 24 + power * 46 + load * 16 : 2 + power * 19;
     this.chop.frequency.setTargetAtTime(beat, now, 0.1);
     this.thump.frequency.setTargetAtTime(beat, now, 0.1);
-    this.slap.frequency.setTargetAtTime(170 + power * 130 + load * 190, now, 0.15);
+    this.slap.frequency.setTargetAtTime(plane ? 420 : 170 + power * 130 + load * 190, now, 0.15);
     this.slapGain.gain.setTargetAtTime(0.35 + load * 0.5, now, 0.15);
     this.whine.frequency.setTargetAtTime(240 + power * 1150, now, 0.15);
     this.whine2.frequency.setTargetAtTime(410 + power * 2230, now, 0.15);
-    this.whineGain.gain.setTargetAtTime((inside ? 0.05 : 0.03) * near * near, now, 0.2);
+    this.whineGain.gain.setTargetAtTime((plane ? 0 : inside ? 0.05 : 0.03) * near * near, now, 0.2);
     this.tone.frequency.setTargetAtTime(inside ? 900 : 350 + near * 2600, now, 0.2);
     this.output.gain.setTargetAtTime(near * (0.25 + power * 0.75) * 0.75, now, 0.12);
   }
@@ -500,6 +503,12 @@ export class AudioEngine {
   /** The nearest helicopter, or null for none. */
   rotor(sound: RotorSound | null) {
     this.helicopter?.update(sound);
+  }
+  /** A parachute snatching open. */
+  canopy() {
+    this.burst(0, 0.5, 300, 0.7, { q: 0.5, sweep: 2.6 });
+    this.burst(0.42, 0.22, 150, 1.3, { q: 0.7, type: 'lowpass' });
+    this.burst(0.5, 0.7, 900, 0.25, { q: 0.8, sweep: 0.5 });
   }
   /** Something big going up, `distance` meters away: a crack, a boom and falling debris. */
   explosion(distance: number) {

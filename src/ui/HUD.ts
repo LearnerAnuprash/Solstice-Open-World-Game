@@ -286,15 +286,7 @@ export class HUD {
     if (vehicle) {
       const { air } = vehicle;
       this.driveInfo.classList.toggle('flying', !!air);
-      if (air) {
-        const climb = vehicle.verticalSpeed;
-        setText(
-          this.flight,
-          air.power < 0.94 && air.grounded
-            ? `ENGINE ${Math.round(air.power * 100)}%`
-            : `ALT ${Math.round(vehicle.position.y)} M ${climb > 0.7 ? '▲' : climb < -0.7 ? '▼' : '·'} HULL ${Math.round(air.condition)}%`,
-        );
-      }
+      if (air) setText(this.flight, air.status());
       const speed = Math.round(Math.abs(vehicle.speed) * 3.6);
       setText(this.speed, String(speed));
       setText(

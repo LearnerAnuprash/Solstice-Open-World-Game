@@ -1198,6 +1198,22 @@ describe('shared world', () => {
     await leo.next('car-gone', (m) => m.id === id);
   });
 
+  test('someone falling, or under a parachute, is seen that way', async () => {
+    const id = [...instance.hub.worlds[0].players.values()].find((p) => p.name === 'Maya')!.id;
+    const dive = { open: 0.5, pitch: 0.2, roll: -0.1 };
+    maya.move(20, 0, { y: 300, dive });
+    leo.move(30, 0);
+    const seen = await leo.next('state', (m) => m.id === id && m.x === 20);
+    assert.equal(seen.y, 300);
+    assert.deepEqual(seen.dive, dive);
+    maya.move(21, 0, { dive: { open: 40, pitch: 90, roll: 0 } });
+    const bound = await leo.next('state', (m) => m.id === id && m.x === 21);
+    assert.deepEqual(bound.dive, { open: 1, pitch: 1.6, roll: 0 });
+    maya.move(22, 0, { dive: { open: 'yes' } });
+    const plain = await leo.next('state', (m) => m.id === id && m.x === 22);
+    assert.equal(plain.dive, undefined);
+  });
+
   test('police and pedestrians are shared with players nearby', async () => {
     maya.move(0, 0);
     leo.move(30, 0);

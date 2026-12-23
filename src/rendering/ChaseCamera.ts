@@ -209,7 +209,18 @@ export class ChaseCamera {
         this.target.copy(character.position).add(new THREE.Vector3(0, 1.3, 0));
         this.desired
           .copy(this.target)
-          .addScaledVector(this.forward, scoped ? -0.22 : aiming ? -1.65 : far ? -4.8 : -3.2);
+          .addScaledVector(
+            this.forward,
+            scoped
+              ? -0.22
+              : aiming
+                ? -1.65
+                : character.dive
+                  ? -5 - character.dive.open * 6
+                  : far
+                    ? -4.8
+                    : -3.2,
+          );
         // Shoulder offset keeps the character away from the center of the sight.
         if (!scoped)
           this.desired.add(
