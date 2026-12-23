@@ -21,6 +21,12 @@ const steel = new THREE.MeshStandardMaterial({ color: 0x59626b, metalness: 0.7, 
   red = new THREE.MeshStandardMaterial({ color: 0x8f1d24, roughness: 0.9 }),
   navy = new THREE.MeshStandardMaterial({ color: 0x1b2a4d, roughness: 0.9 }),
   gold = new THREE.MeshStandardMaterial({ color: 0xd9a93a, metalness: 0.6, roughness: 0.35 }),
+  skin = new THREE.MeshStandardMaterial({
+    color: 0xcfd3d4,
+    metalness: 0.35,
+    roughness: 0.55,
+    side: THREE.DoubleSide,
+  }),
   glow = new THREE.MeshStandardMaterial({
     color: 0x47e08a,
     emissive: 0x47e08a,
@@ -101,6 +107,56 @@ function build(prop: Prop, index: number, assets: ReferenceAssets | null) {
       }
       break;
     }
+    case 'wreck': {
+      // A small airliner in three pieces, with a wing torn off and scorched ground under it.
+      const scorch = drum(11, 0.04, dark, 0, 0.05, 0);
+      scorch.scale.z = 0.55;
+      scorch.castShadow = false;
+      group.add(scorch);
+      const tube = (length: number, x: number, z: number, yaw: number, roll: number) => {
+        const hull = new THREE.Group();
+        const shell = new THREE.Mesh(
+          new THREE.CylinderGeometry(1.25, 1.25, length, 24, 1, true),
+          skin,
+        );
+        shell.rotation.z = Math.PI / 2;
+        shell.castShadow = true;
+        hull.add(shell);
+        for (let i = 1; i < length; i += 1.1)
+          for (const side of [-1, 1])
+            hull.add(box(0.36, 0.42, 0.05, dark, i - length / 2, 0.2, side * 1.23));
+        for (const side of [-1, 1]) hull.add(box(length, 0.16, 0.05, navy, 0, -0.15, side * 1.24));
+        hull.position.set(x, 0.85, z);
+        hull.rotation.set(roll, yaw, 0.05);
+        group.add(hull);
+        return hull;
+      };
+      const front = tube(5, -9, 0, 0.35, 0.3);
+      const nose = new THREE.Mesh(new THREE.SphereGeometry(1.25, 24, 16), skin);
+      nose.scale.x = 1.5;
+      nose.position.x = -2.5;
+      nose.castShadow = true;
+      front.add(nose, box(0.5, 0.45, 1.7, dark, -3.35, 0.35));
+      tube(7, 0, 1.5, -0.15, -0.2);
+      const tail = tube(5, 10, -2, 0.5, 0.45);
+      const fin = box(1.8, 3, 0.14, navy, 1.7, 1, 0);
+      fin.rotation.z = -0.35;
+      tail.add(fin, box(1.3, 0.12, 5, skin, 1.9, 0.5));
+      const wing = box(2, 0.22, 9, skin, 2, 0.35, 8);
+      wing.rotation.set(0.05, 0.5, 0.12);
+      const engine = drum(0.55, 1.9, steel, -4.5, 0.55, 6);
+      engine.rotation.z = Math.PI / 2;
+      group.add(wing, engine);
+      for (let i = 0; i < 16; i++) {
+        const angle = i * 2.4,
+          far = 4 + ((i * 7) % 9);
+        const scrap = box(0.3 + (i % 4) * 0.22, 0.06, 0.4, i % 3 ? skin : steel);
+        scrap.position.set(Math.cos(angle) * far, 0.12, Math.sin(angle) * far * 0.7);
+        scrap.rotation.set(0.2, angle, 0.15);
+        group.add(scrap);
+      }
+      break;
+    }
     case 'recorder':
       group.add(box(0.75, 0.3, 0.4, orange), drum(0.14, 0.34, orange, 0.5, 0.17, 0));
       group.add(box(0.76, 0.05, 0.41, paper, 0, 0.17));
@@ -143,7 +199,7 @@ export class MissionScene {
   private floor(x: number, z: number, y?: number) {
     return this.city.groundAt(x, z, y ?? 0.6, 1.2);
   }
-  private make(mark: MissionMark, index: number): Shown {
+  private make(mark: MissionMark, index: number, scenery = false): Shown {
     const group = new THREE.Group();
     const gate = !!mark.gate;
     const ring = new THREE.Mesh(
@@ -161,7 +217,7 @@ export class MissionScene {
         toneMapped: false,
       }),
     );
-    group.add(ring);
+    if (!scenery) group.add(ring);
     const prop = mark.prop ? build(mark.prop, index, this.assets()) : null;
     if (prop) group.add(prop);
     const y = gate ? (mark.y ?? 0) : this.floor(mark.x, mark.z, mark.y);
@@ -203,6 +259,11 @@ export class MissionScene {
       // Picked up, or used up; what cannot be carried off stays.
       if (item.prop) item.prop.visible = !mark.done || STAYS.has(mark.prop!);
     });
+    for (const mark of coop?.scenery ?? []) {
+      const key = `${coop!.id}:${mark.x}:${mark.z}`;
+      keep.add(key);
+      if (!this.shown.has(key)) this.shown.set(key, this.make(mark, 0, true));
+    }
     for (const [key, item] of [...this.shown]) if (!keep.has(key)) this.drop(key, item);
     this.bring(coop, carrier);
   }

@@ -7,6 +7,7 @@ import { Traffic } from '../src/entities/Traffic.js';
 import { Vehicle } from '../src/entities/Vehicle.js';
 import { City } from '../src/world/City.js';
 import { AIRPORT, onRunway } from '../shared/airport.js';
+import { MISSIONS } from '../server/coop.js';
 import { withoutPainting } from './helpers/city.js';
 
 let city: City;
@@ -185,3 +186,52 @@ test('free fall is deadly fast; a canopy opened in time is a walk', () => {
   expect(safe.time).toBeGreaterThan(20);
   expect(safe.drift).toBeGreaterThan(80);
 });
+
+/** Every stage of a crew mission flown in a plane, by its real physics, from standing. */
+const flights = MISSIONS.flatMap(({ title, script }) => {
+  const stages = script?.stages ?? [];
+  const planes = new Set(
+    stages.flatMap((s) => s.vehicles ?? []).flatMap((v) => (v.kind === 'plane' ? [v.key] : [])),
+  );
+  return stages.flatMap((stage, i) =>
+    stage.do === 'fly' && planes.has(stage.vehicle) ? [{ title, stage, i }] : [],
+  );
+});
+for (const { title, stage, i } of flights)
+  test(`${title}, stage ${i + 1}: a plane can really fly through its gates`, () => {
+    const [first] = stage.gates;
+    // From the airport it takes off toward the first gate; from the desert, along the strip.
+    const home = first!.x < -1000;
+    const south = first!.z > 0;
+    const { vehicle, air, step } = home
+      ? craft({ x: runway.x, z: south ? runway.fromZ + 30 : runway.toZ - 30 }, south ? Math.PI : 0)
+      : craft({ x: 2080, z: 1800 }, Math.PI / 2);
+    let next = 0,
+      seen = 0,
+      from = vehicle.position.clone();
+    for (let t = 0; t < 60 * 170 && next < stage.gates.length; t++) {
+      const gate = stage.gates[next]!;
+      const { position } = vehicle;
+      const dx = gate.x - position.x,
+        dz = gate.z - position.z,
+        away = Math.hypot(dx, dz);
+      const turn = Math.atan2(-dx, -dz) - vehicle.angle;
+      const off = Math.atan2(Math.sin(turn), Math.cos(turn));
+      const climb = (position.y - from.y) * 60;
+      const want = ((gate.y! - position.y) / Math.max(away, 60)) * Math.max(air.airspeed, 1);
+      from = position.clone();
+      step({
+        // Fast off the ground, then about 220 km/h: nobody threads gates flat out.
+        throttle: air.grounded || air.airspeed < 60 ? 1 : air.airspeed > 64 ? -1 : 0,
+        steer: air.grounded ? 0 : Math.max(-1, Math.min(1, off * 3)),
+        brake: air.grounded ? air.airspeed > 38 : climb < want - 0.6,
+        boost: !air.grounded && climb > want + 0.6,
+      });
+      expect(air.wrecked, `gate ${next} at ${position.x | 0}, ${position.z | 0}`).toBe(false);
+      if (stage.radar) seen = position.y > stage.radar.y ? seen + 1 / 60 : 0;
+      expect(seen, `seen by radar before gate ${next}`).toBeLessThan(stage.radar?.grace ?? 1);
+      if (position.distanceTo(new THREE.Vector3(gate.x, gate.y, gate.z)) < gate.radius * 0.8)
+        next++;
+    }
+    expect(next).toBe(stage.gates.length);
+  });

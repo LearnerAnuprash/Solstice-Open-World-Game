@@ -1,6 +1,8 @@
 // The scripted crew missions, in the order their cards are shown.
 import type { CrewMission } from '../../shared/protocol.ts';
 import type { Script } from '../stages.ts';
+import { BLACK_BOX, RADAR, SKYFALL, WHEELS } from './air.ts';
+import { LIGHTS_OUT, THUNDER } from './ground.ts';
 import { ANTIDOTE, PROFESSOR, VOLATILE } from './krosto.ts';
 import { LAST_SPEECH } from './speech.ts';
 
@@ -13,4 +15,15 @@ export type ScriptedMission = CrewMission & {
   /** One pot for the whole crew: nobody is paid until nobody is wanted. */
   pot?: boolean;
 };
-export const SCRIPTED: readonly ScriptedMission[] = [VOLATILE, ANTIDOTE, PROFESSOR, LAST_SPEECH];
+export const SCRIPTED: readonly ScriptedMission[] = [
+  VOLATILE,
+  ANTIDOTE,
+  PROFESSOR,
+  WHEELS,
+  RADAR,
+  BLACK_BOX,
+  LIGHTS_OUT,
+  THUNDER,
+  SKYFALL,
+  LAST_SPEECH,
+];

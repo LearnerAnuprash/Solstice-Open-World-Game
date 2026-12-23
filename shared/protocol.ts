@@ -358,7 +358,16 @@ export interface MissionMark {
   gate?: boolean;
   /** What stands there. */
   prop?:
-    'case' | 'crate' | 'flask' | 'machine' | 'panel' | 'rifle' | 'papers' | 'recorder' | 'podium';
+    | 'case'
+    | 'crate'
+    | 'flask'
+    | 'machine'
+    | 'panel'
+    | 'rifle'
+    | 'papers'
+    | 'recorder'
+    | 'podium'
+    | 'wreck';
 }
 /** A crew mission in progress, as each member sees it. */
 export interface CoopState {
@@ -384,6 +393,10 @@ export interface CoopState {
   loot?: { x: number; z: number } | null;
   /** Places that matter now: to stand on, to work at, to fly through. */
   marks?: MissionMark[];
+  /** What the mission has put somewhere for as long as it lasts. */
+  scenery?: MissionMark[];
+  /** The city's power is out. */
+  dark?: boolean;
   /** What only this member knows, for them to pass on. */
   tell?: string;
   /** What is being said on the radio; a new `id` is a new line. */
