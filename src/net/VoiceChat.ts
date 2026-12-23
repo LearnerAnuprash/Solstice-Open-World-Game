@@ -1,5 +1,6 @@
 import type { RtcSignal } from '../../shared/protocol.js';
 import { LIMITS } from '../../shared/protocol.js';
+import { keepSounding, reopenOutputs } from '../core/AudioOutput.js';
 
 /**
  * listen: hear others without a microphone (the default online) · push: talk while V is
@@ -39,6 +40,7 @@ export class VoiceChat {
   ice: RTCIceServer[] = [];
   private stream: MediaStream | null = null;
   private context: AudioContext | null = null;
+  private release: (() => void) | null = null;
   private readonly peers = new Map<string, Peer>();
   /** Everyone the server has us paired with, linked or not. */
   private paired = new Set<string>();
@@ -61,13 +63,12 @@ export class VoiceChat {
   /** Hear the crew and players nearby. Call from a click or key press so the browser allows audio. */
   listen() {
     if (this.mode === 'off') this.mode = 'listen';
-    if (!this.context) this.context = new AudioContext();
+    if (!this.context) {
+      this.context = new AudioContext();
+      this.release = keepSounding(this.context);
+    }
     void this.context.resume().catch(() => undefined);
     return true;
-  }
-  /** Browsers start audio suspended until the page is used; call on any input. */
-  wake() {
-    if (this.context?.state === 'suspended') void this.context.resume().catch(() => undefined);
   }
   /** Choose a mode. Talking asks for the microphone; false when refused or missing. */
   async setMode(mode: VoiceMode) {
@@ -81,6 +82,7 @@ export class VoiceChat {
       this.dropMicrophone();
       return true;
     }
+    const opened = !this.stream;
     if (!this.stream) {
       if (!navigator.mediaDevices?.getUserMedia) return false;
       try {
@@ -101,21 +103,26 @@ export class VoiceChat {
     }
     this.mode = mode;
     this.applyMic();
+    if (opened) reopenOutputs();
     return true;
   }
   private dropMicrophone() {
+    const closed = !!this.stream;
     for (const peer of this.peers.values())
       void peer.transceiver?.sender.replaceTrack(null).catch(() => undefined);
     this.stream?.getTracks().forEach((track) => track.stop());
     this.stream = null;
     this.localAnalyser = null;
     this.localLevel = 0;
+    if (closed) reopenOutputs();
   }
   disable() {
     this.mode = 'off';
     this.paired.clear();
     for (const id of [...this.peers.keys()]) this.close(id);
     this.dropMicrophone();
+    this.release?.();
+    this.release = null;
     void this.context?.close();
     this.context = null;
   }

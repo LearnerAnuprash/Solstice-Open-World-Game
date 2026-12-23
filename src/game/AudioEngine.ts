@@ -1,3 +1,4 @@
+import { keepSounding } from '../core/AudioOutput.js';
 import type { Weapon } from './Weapons.js';
 
 /**
@@ -330,6 +331,7 @@ export class AudioEngine {
     }
     const context = new AudioContext();
     this.context = context;
+    keepSounding(context);
     this.master = context.createGain();
     this.master.gain.value = this.enabled ? 0.25 : 0;
     this.master.connect(context.destination);
