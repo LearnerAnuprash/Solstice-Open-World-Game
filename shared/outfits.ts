@@ -182,6 +182,8 @@ export const UNIFORMS = {
   },
   teller: { parts: PEASANT, peasant: 1 },
   clerk: { parts: PEASANT, peasant: 2, hat: 'cap', hatColor: 0xb2382f },
+  /** The cheerleaders at the crew race: a matching kit in the race's red. */
+  cheer: { parts: PEASANT, peasant: 1, tint: 0xff6a55 },
   gang: { parts: [...SCOUT, 'ranger-hood', 'ranger-bracers'], ranger: 2 },
   doctor: {
     parts: ['labcoat', 'peasant-body', 'peasant-legs', 'peasant-feet'],

@@ -156,6 +156,8 @@ export class City {
   readonly rooms: Room[] = [];
   readonly venues: Venue[] = [];
   readonly countryRoads: Position2D[][] = [];
+  /** The Sundust Run's own roads (see RaceTrack): on the map, but no route leads over them. */
+  readonly raceTracks: Position2D[][] = [];
   readonly landmarks: (Position2D & {
     name: string;
     kind: 'bank' | 'school' | 'hospital' | 'police';
@@ -217,7 +219,7 @@ export class City {
       planks: material(0x8a6a4c, { roughness: 0.9 }, { u: 2, v: 2 }),
       corrugated: material(0x8c9397, { metalness: 0.4, roughness: 0.6 }, { u: 3, v: 3 }),
       rock: material(0x8e8a84, { roughness: 0.95 }, { u: 3, v: 3 }),
-      dirt: material(0x8d7458, { roughness: 1 }, { u: 3, v: 3 }),
+      dirt: material(0x8d7458, { roughness: 1, side: THREE.DoubleSide }, { u: 3, v: 3 }),
       glass: material(0xa9c4cf, {
         transparent: true,
         opacity: 0.3,

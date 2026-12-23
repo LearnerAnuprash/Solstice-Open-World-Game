@@ -24,6 +24,7 @@ import {
   type CoopState,
   type CrewInfo,
   type CrewMission,
+  type RacerState,
   type Drop,
   type PedEvent,
   type PlayerInfo,
@@ -245,6 +246,7 @@ export class Multiplayer {
   onInvite: ((from: string, name: string) => void) | null = null;
   onCoop: ((coop: CoopState | null) => void) | null = null;
   onCoopResult: ((title: string, passed: boolean, detail: string) => void) | null = null;
+  onRaceResult: ((racers: RacerState[], purse: number) => void) | null = null;
   onReward: ((cash: number, xp: number, reason: string) => void) | null = null;
   /** A crew reward kept back until the police are lost (0 once it is paid or lost). */
   onHeld: ((cash: number, reason: string) => void) | null = null;
@@ -587,6 +589,9 @@ export class Multiplayer {
         return;
       case 'coop-result':
         this.onCoopResult?.(message.title, message.passed, message.detail);
+        return;
+      case 'race-result':
+        this.onRaceResult?.(message.racers, message.purse);
         return;
       case 'held':
         this.onHeld?.(message.cash, message.reason);

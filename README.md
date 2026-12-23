@@ -34,14 +34,14 @@ npm run dev
 | Space              | Handbrake in a car, jump on foot, leap at or push off a tree                                                               |
 | E                  | Get in or out of a vehicle (at speed, jump out), climb a tree or ladder, take the stairs to a roof, shop, rob, drill, rest |
 | Q                  | Ride along as a passenger (online). Behind the rider on a bike, pick a gun and shoot in any direction                      |
-| Y / N              | Accept or decline a job someone offers you                                                                                 |
+| Y / N              | Accept or decline a job someone offers you. In your car at a race's start line, Y starts the race                          |
 | Mouse              | Look around                                                                                                                |
 | Right mouse (hold) | Aim, look through the sniper scope, or guard with a sword or fists                                                         |
 | Left mouse / F     | Shoot or strike (hold for a combo)                                                                                         |
 | X                  | Dodge roll                                                                                                                 |
 | Mouse wheel        | Switch between the weapons you carry                                                                                       |
 | 1 to 9             | Pick a weapon you carry (1 is always your fists)                                                                           |
-| R                  | Reload                                                                                                                     |
+| R                  | Reload. In a race, put your car back on the road                                                                           |
 | C                  | Change the camera: close, far or first person                                                                              |
 | H                  | Horn, or the emergency lights in a police car or ambulance                                                                 |
 | Tab (hold)         | Map                                                                                                                        |
@@ -87,14 +87,14 @@ npm run dev
 | 空格键           | 驾车时拉手刹，步行时跳跃，跳向树干或从树上跳开                                   |
 | E                | 上下车（高速行驶时跳车）、爬树或爬梯子、走楼梯上屋顶、购物、抢劫、钻开金库、休息 |
 | Q                | 作为乘客搭车（在线）。坐在摩托车后座时，可以拿出枪朝任意方向射击                 |
-| Y / N            | 接受或拒绝别人给你的任务                                                         |
+| Y / N            | 接受或拒绝别人给你的任务；开车停在赛车起点时，按 Y 开始比赛                      |
 | 移动鼠标         | 环顾四周                                                                         |
 | 按住鼠标右键     | 瞄准、使用狙击镜，或用剑或拳头格挡                                               |
 | 鼠标左键 / F     | 射击或攻击（按住可连击）                                                         |
 | X                | 翻滚闪避                                                                         |
 | 鼠标滚轮         | 切换携带的武器                                                                   |
 | 1 到 9           | 选择携带的武器（1 始终是拳头）                                                   |
-| R                | 装弹                                                                             |
+| R                | 装弹；比赛中把车放回路上                                                         |
 | C                | 切换镜头：近距离、远距离或第一人称                                               |
 | H                | 鸣笛；在警车或救护车上开关警灯                                                   |
 | 按住 Tab         | 地图                                                                             |
@@ -140,14 +140,14 @@ npm run dev
 | Space                      | गाडीमा ह्यान्डब्रेक, पैदल हुँदा उफ्रने, रूखमा हाम फाल्ने वा रूखबाट हाम फाल्ने                                       |
 | E                          | गाडी चढ्ने वा ओर्लने (वेगमा हाम फाल्ने), रूख वा भर्‍याङ चढ्ने, सिँढीबाट छतमा जाने, किन्ने, लुट्ने, ड्रिल गर्ने, आराम गर्ने  |
 | Q                          | यात्रु भएर गाडीमा बस्ने (अनलाइन)। मोटरसाइकलको पछाडिको सिटमा बसेर बन्दुक निकालेर जुनसुकै दिशामा गोली चलाउन सकिन्छ |
-| Y / N                      | कसैले दिएको काम स्वीकार वा अस्वीकार गर्ने                                                                  |
+| Y / N                      | कसैले दिएको काम स्वीकार वा अस्वीकार गर्ने। दौडको सुरु रेखामा गाडीभित्र हुँदा Y ले दौड सुरु गर्छ                      |
 | माउस चलाउने                 | वरिपरि हेर्ने                                                                                           |
 | माउसको दायाँ बटन (थिचिराख्ने) | निसाना लगाउने, स्नाइपर स्कोप हेर्ने, वा तरबार वा मुक्काले बचाउ गर्ने                                            |
 | माउसको बायाँ बटन / F        | गोली हान्ने वा प्रहार गर्ने (लगातार प्रहारका लागि थिचिराख्नुहोस्)                                             |
 | X                          | गुल्टिएर छल्ने                                                                                           |
 | माउसको ह्वील                | आफूसँग भएका हतियार बदल्ने                                                                                |
 | 1 देखि 9                    | आफूसँग भएको हतियार छान्ने (1 सधैँ मुक्का हो)                                                                 |
-| R                          | गोली भर्ने                                                                                             |
+| R                          | गोली भर्ने। दौडमा गाडीलाई फेरि सडकमा राख्ने                                                               |
 | C                          | क्यामेरा बदल्ने: नजिक, टाढा वा फर्स्ट पर्सन                                                                 |
 | H                          | हर्न; प्रहरीको गाडी वा एम्बुलेन्समा आपत्कालीन बत्ती बाल्ने वा निभाउने                                           |
 | Tab (थिचिराख्ने)             | नक्सा                                                                                                 |
@@ -193,14 +193,14 @@ npm run dev
 | Espacio                            | Freno de mano en coche, saltar a pie, saltar hacia un árbol o desde él                                                                     |
 | E                                  | Subir o bajar de un vehículo (en marcha, saltar), trepar a un árbol o una escalera, subir a la azotea, comprar, robar, taladrar, descansar |
 | Q                                  | Ir de pasajero (en línea). Detrás del piloto en la moto, saca un arma y dispara en cualquier dirección                                     |
-| Y / N                              | Aceptar o rechazar un trabajo que te ofrezcan                                                                                              |
+| Y / N                              | Aceptar o rechazar un trabajo que te ofrezcan. En tu coche, en la salida de una carrera, Y la empieza                                      |
 | Mover el ratón                     | Mirar alrededor                                                                                                                            |
 | Botón derecho del ratón (mantener) | Apuntar, usar la mira del rifle de francotirador o cubrirse con la espada o los puños                                                      |
 | Botón izquierdo del ratón / F      | Disparar o golpear (mantener para un combo)                                                                                                |
 | X                                  | Esquivar rodando                                                                                                                           |
 | Rueda del ratón                    | Cambiar entre las armas que llevas                                                                                                         |
 | 1 a 9                              | Elegir un arma de las que llevas (1 siempre son los puños)                                                                                 |
-| R                                  | Recargar                                                                                                                                   |
+| R                                  | Recargar. En una carrera, devuelve tu coche a la carretera                                                                                 |
 | C                                  | Cambiar la cámara: cerca, lejos o primera persona                                                                                          |
 | H                                  | Claxon, o luces de emergencia en un coche de policía o una ambulancia                                                                      |
 | Tab (mantener)                     | Mapa                                                                                                                                       |
@@ -248,14 +248,14 @@ Les touches correspondent à leur position sur un clavier QWERTY : sur un clavie
 | Espace                 | Frein à main en voiture, saut à pied, sauter vers un arbre ou depuis un arbre                                                                           |
 | E                      | Monter dans un véhicule ou en descendre (en marche, sauter), grimper à un arbre ou à une échelle, accéder au toit, acheter, braquer, percer, se reposer |
 | Q                      | Monter comme passager (en ligne). Derrière le pilote sur la moto, sortez une arme et tirez dans toutes les directions                                   |
-| Y / N                  | Accepter ou refuser une mission qu'on vous propose                                                                                                      |
+| Y / N                  | Accepter ou refuser une mission qu'on vous propose. Dans votre voiture, sur la ligne de départ d'une course, Y la lance                                 |
 | Déplacer la souris     | Regarder autour de soi                                                                                                                                  |
 | Clic droit (maintenir) | Viser, utiliser la lunette du fusil de précision, ou parer avec une épée ou les poings                                                                  |
 | Clic gauche / F        | Tirer ou frapper (maintenir pour un enchaînement)                                                                                                       |
 | X                      | Esquiver en roulade                                                                                                                                     |
 | Molette                | Changer d'arme parmi celles que vous portez                                                                                                             |
 | 1 à 9                  | Choisir une arme que vous portez (1 correspond toujours aux poings)                                                                                     |
-| R                      | Recharger                                                                                                                                               |
+| R                      | Recharger. En course, remet votre voiture sur la route                                                                                                  |
 | C                      | Changer de caméra : proche, éloignée ou à la première personne                                                                                          |
 | H                      | Klaxon, ou gyrophares dans une voiture de police ou une ambulance                                                                                       |
 | Tab (maintenir)        | Carte                                                                                                                                                   |

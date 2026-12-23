@@ -252,12 +252,13 @@ export class Traffic {
       car.animate(dt);
     }
   }
-  /** The player's car against traffic, body against body. */
-  resolvePlayer(vehicle: Vehicle): boolean {
+  /** The player's car against traffic, body against body, but for cars it is to `spare`. */
+  resolvePlayer(vehicle: Vehicle, spare?: (other: Vehicle) => boolean): boolean {
     let hit = false;
     for (const other of this.vehicles) {
       if (other === vehicle || !other.mesh.parent) continue;
       if (distance2D(vehicle.position, other.position) > vehicle.length + other.length) continue;
+      if (spare?.(other)) continue;
       if (Math.abs(vehicle.position.y - other.position.y) > 2) continue;
       const push = separation(vehicle.footprint(this.shapeA), other.footprint(this.shapeB));
       if (!push) continue;

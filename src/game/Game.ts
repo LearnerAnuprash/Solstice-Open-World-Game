@@ -82,6 +82,8 @@ import {
 } from '../../shared/protocol.js';
 import { RoadGraph } from '../world/RoadGraph.js';
 import { CrewPlay, CREW_COLOR } from './CrewPlay.js';
+import { RaceDay } from './RaceDay.js';
+import { RIVALS } from './PracticeRace.js';
 import { WORLD } from '../world/Terrain.js';
 import { Climb, GRIP, REACH, LADDER_REACH, type ClimbEvent } from './Climbing.js';
 import type { Tree } from '../world/Vegetation.js';
@@ -163,7 +165,11 @@ export class Game implements MissionWorld {
   readonly wounds = new Wounds(this.blood, this.audio, () => this.focus);
   /** Cars with doors that open, and people to drive them. */
   readonly doors = new CarDoors();
-  readonly roadDrivers = new RoadDrivers(this.graphics.scene, this.crowd, TRAFFIC_CARS);
+  readonly roadDrivers = new RoadDrivers(
+    this.graphics.scene,
+    this.crowd,
+    TRAFFIC_CARS + RIVALS.length,
+  );
   /** Getting into and out of cars. */
   readonly boarding = new Boarding({
     character: this.character,
@@ -208,6 +214,8 @@ export class Game implements MissionWorld {
   /** Up a tree, on foot. */
   readonly climb = new Climb();
   readonly crewPlay: CrewPlay;
+  /** The crew's street race, from the grid to the results. */
+  readonly race: RaceDay;
   private roads: RoadGraph | null = null;
   private routeTimer = 0;
   private miniTimer = 0;
@@ -464,6 +472,38 @@ export class Game implements MissionWorld {
       },
       dress: (vehicle) => {
         if (this.assetsReady) this.referenceAssets.dressVehicle(vehicle);
+      },
+      toast: (text) => this.hud.toast(text),
+    });
+    this.race = new RaceDay({
+      net: this.net,
+      scene: this.graphics.scene,
+      city: this.city,
+      audio: this.audio,
+      minimap: this.minimap,
+      get vehicle() {
+        return game.vehicle;
+      },
+      get focus() {
+        return game.focus;
+      },
+      get quality() {
+        return game.graphics.quality;
+      },
+      get solo() {
+        return !game.session;
+      },
+      get best() {
+        return game.save.data.bestTime;
+      },
+      record: (seconds) => this.save.write({ bestTime: seconds }),
+      dress: (vehicle) => {
+        if (this.assetsReady) this.referenceAssets.dressVehicle(vehicle);
+      },
+      behind: (car) => {
+        this.camera.angle = car.angle;
+        this.input.orbit = 0;
+        this.camera.snap();
       },
       toast: (text) => this.hud.toast(text),
     });
@@ -1222,6 +1262,7 @@ export class Game implements MissionWorld {
     this.net.useReference(this.referenceAssets);
     this.lab?.useReference(this.referenceAssets);
     this.boutique.useReference(this.referenceAssets);
+    this.race.useReference(this.referenceAssets);
     buildMedievalVillages(this.city, this.referenceAssets);
     this.homes.useDoors(dressScenery(this.city, this.referenceAssets.scenery));
     this.city.wilds = new WildPlants(
@@ -1375,6 +1416,14 @@ export class Game implements MissionWorld {
     }
     if (!this.started || this.paused || this.character.vitals.dead) return;
     if (action === 'accept' && !this.dialogue.offer && this.social.acceptInvite()) return;
+    // A race is started from the driver's seat.
+    if (
+      action === 'accept' &&
+      !this.dialogue.offering &&
+      this.vehicle &&
+      (this.session ? this.crewPlay.interact(true) : this.race.practice.start())
+    )
+      return;
     if (action === 'accept' || action === 'decline') {
       this.dialogue.answer(action === 'accept');
       return;
@@ -1420,7 +1469,8 @@ export class Game implements MissionWorld {
         }
         this.character.equip(slot);
       }
-    } else if (action === 'reload' && !this.vehicle) this.character.arsenal.reload();
+    } else if (action === 'reload' && this.race.recover()) return;
+    else if (action === 'reload' && !this.vehicle) this.character.arsenal.reload();
     else if (action === 'jump' && !this.vehicle) this.jump();
     else if (
       action === 'dodge' &&
@@ -2173,6 +2223,8 @@ export class Game implements MissionWorld {
   private stopping = false;
   /** E behind the wheel: stop and climb out, or, too fast for that, jump. */
   private getOut(car: Vehicle) {
+    // On the grid the doors stay shut until the lights go green.
+    if (this.race.waiting) return;
     const speed = Math.abs(car.speed);
     if (speed > JUMP_SPEED) this.jumpOut(car, -1);
     else if (speed > 1) this.stopping = true;
@@ -2660,12 +2712,21 @@ export class Game implements MissionWorld {
     const car = this.vehicle;
     if (!car) return false;
     let hit = false;
-    for (const other of [...this.vehicles, ...this.crewPlay.obstacles]) {
-      if (other === car || other === this.riding || this.traffic.vehicles.includes(other)) continue;
+    for (const other of [...this.vehicles, ...this.crewPlay.obstacles, ...this.race.rivals]) {
+      const rival = this.race.rival(other);
+      if (other === car || other === this.riding) continue;
+      if (!rival && this.traffic.vehicles.includes(other)) continue;
       if (distance2D(car.position, other.position) > car.length + other.length) continue;
       if (Math.abs(car.position.y - other.position.y) > 2) continue;
       const push = separation(car.footprint(), other.footprint());
       if (!push) continue;
+      // Racers trade paint: a shove aside and a little speed, so nobody can block the road.
+      if (rival) {
+        car.position.x += push.x * 0.12;
+        car.position.z += push.z * 0.12;
+        car.speed *= 0.985;
+        continue;
+      }
       car.position.x += push.x;
       car.position.z += push.z;
       car.speed *= -0.25;
@@ -2690,12 +2751,14 @@ export class Game implements MissionWorld {
         this.character.arsenal.update(dt, false);
         const hitBuilding = this.vehicle.update(
           dt,
-          this.stopping ? PULLING_UP : this.input,
+          this.stopping ? PULLING_UP : this.race.controls(this.input),
           this.city,
         );
         // Before the bump pushes the cars apart and takes the speed off.
         this.ramPolice(this.vehicle);
-        const hitCar = this.traffic.resolvePlayer(this.vehicle) || this.resolveExtraVehicles();
+        const hitCar =
+          this.traffic.resolvePlayer(this.vehicle, (car) => this.race.rival(car)) ||
+          this.resolveExtraVehicles();
         this.police.collide(this.vehicle);
         // Crashes are cosmetic for the driver: only the sound plays, health is untouched.
         if ((hitBuilding || hitCar) && this.vehicle.collisionCooldown <= 0) {
@@ -2704,7 +2767,9 @@ export class Game implements MissionWorld {
         }
         // Driving off a roof, garage deck or ledge hurts once the drop is several meters.
         if (this.vehicle.landingImpact > 13) {
-          this.character.vitals.damage((this.vehicle.landingImpact - 13) * 5, 'fall');
+          // A race is built on jumps: they shake the car, not the driver.
+          if (!this.race.active)
+            this.character.vitals.damage((this.vehicle.landingImpact - 13) * 5, 'fall');
           this.audio.collision();
         }
         this.distance += Math.abs(this.vehicle.speed) * dt;
@@ -2783,7 +2848,11 @@ export class Game implements MissionWorld {
       );
       this.lab?.update(dt, this.labContext());
       this.boutique.update(this.position);
-      const crew = !this.vehicle && !this.riding ? this.crewPlay.prompt() : null;
+      const crew = this.riding
+        ? null
+        : this.session
+          ? this.crewPlay.prompt(!!this.vehicle)
+          : this.race.practice.prompt();
       const labPrompt =
         this.vehicle || this.riding ? null : (this.lab?.prompt(this.character.position) ?? null);
       this.prompt =
@@ -2842,6 +2911,7 @@ export class Game implements MissionWorld {
       this.arrests(dt);
       this.missions.update(dt);
       this.crewPlay.update(dt);
+      this.race.update(dt);
       this.updateWaypoint(dt);
       this.ambient(dt);
       this.shouts();
@@ -3037,6 +3107,7 @@ export class Game implements MissionWorld {
           title: 'Gang member',
         });
     blips.push(...this.crewPlay.blips());
+    if (!this.session) blips.push(...this.race.practice.blips());
     for (const remote of this.net.blips)
       blips.push({
         x: remote.x,
@@ -3052,6 +3123,8 @@ export class Game implements MissionWorld {
   }
   /** Keep the route line fresh, clear the marker on arrival, and light its beacon. */
   private updateWaypoint(dt: number) {
+    // The course has its own line to follow.
+    if (this.race.active) return;
     const waypoint = this.minimap.waypoint;
     if (waypoint && distance2D(this.position, waypoint) < 18) {
       this.minimap.setWaypoint(null);
@@ -3203,7 +3276,8 @@ export class Game implements MissionWorld {
         (car) =>
           car === this.victim ||
           (!car.parked && !car.controlled && !car.coasting && !car.netId && !!car.mesh.parent),
-      );
+      )
+      .concat(this.race.rivals);
   }
   /** Cars far from the camera are a few pixels across, usually behind buildings: skip them. */
   private cullVehicles() {
@@ -3246,7 +3320,10 @@ export class Game implements MissionWorld {
         marker.z,
       );
     const target = this.net.coop?.target;
-    this.coopBeacon.visible = !!target;
+    // A race lines up where its marker stands: its light would be in everyone's eyes.
+    const lined =
+      this.net.coop?.id === 'race' && !!target && distance2D(target, this.position) < 45;
+    this.coopBeacon.visible = !!target && !lined;
     if (target) {
       this.coopBeacon.position.set(
         target.x,
@@ -3437,6 +3514,7 @@ export class Game implements MissionWorld {
       outfit: this.character.appearance.outfit,
       ownedOutfits: [...this.save.data.outfits],
       mannequins: this.boutique.count,
+      race: this.race.diagnostics,
       krosto: this.lab?.state ?? null,
       reloading: this.character.arsenal.reloading,
       injuredPedestrians: this.crowd.walkers.filter((w) => w.health > 0 && w.injured).length,

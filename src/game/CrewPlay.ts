@@ -6,7 +6,7 @@ import type { Multiplayer } from '../net/Multiplayer.js';
 import type { City } from '../world/City.js';
 import type { Blip } from '../ui/Minimap.js';
 import type { Position2D } from '../core/types.js';
-import { dollars } from '../core/format.js';
+import { missionPay } from '../core/format.js';
 import type { Prompt } from './Heists.js';
 import type { Wanted } from './Police.js';
 
@@ -27,7 +27,7 @@ export const CREW_COLOR = '#ff9f43';
 const START_REACH = 12;
 
 /** A tall beam of light that marks a place from far away. */
-function beam(color: number, radius: number, opacity: number) {
+export function beam(color: number, radius: number, opacity: number) {
   const mesh = new THREE.Mesh(
     new THREE.CylinderGeometry(radius, radius, 90, 24, 1, true),
     new THREE.MeshBasicMaterial({
@@ -87,9 +87,10 @@ export class CrewPlay {
       null
     );
   }
-  prompt(): Prompt | null {
+  prompt(driving = false): Prompt | null {
     const mission = this.startHere();
-    if (!mission) return null;
+    // Only a race is started from the driver's seat.
+    if (!mission || (driving && !mission.race)) return null;
     const members = this.net.crew?.members.length ?? 1;
     if (members < mission.crew)
       return {
@@ -99,14 +100,14 @@ export class CrewPlay {
             : `${mission.title} is a crew mission · invite a player from the list (P)`,
       };
     return {
-      key: 'E',
-      text: `Start ${mission.title} with your crew · ${dollars(mission.reward)} each`,
+      key: driving ? 'Y' : 'E',
+      text: `Start ${mission.title} with your crew · ${missionPay(mission)}`,
     };
   }
-  /** E at a start marker starts the mission for the whole crew. */
-  interact() {
+  /** E at a start marker (Y from the car, for a race) starts it for the whole crew. */
+  interact(driving = false) {
     const mission = this.startHere();
-    if (!mission || !this.inCrew) return false;
+    if (!mission || !this.inCrew || (driving && !mission.race)) return false;
     this.net.send({ type: 'crew-start', mission: mission.id });
     return true;
   }
@@ -191,7 +192,7 @@ export class CrewPlay {
           color: CREW_COLOR,
           label: '★',
           title: `${mission.title} · crew mission`,
-          detail: `${mission.tagline} ${dollars(mission.reward)} and ${mission.xp} XP each, for a crew of ${mission.crew} or more. Meet here and press E.`,
+          detail: `${mission.tagline} ${missionPay(mission)}, for a crew of ${mission.crew} or more. Meet here ${mission.race ? 'in your own cars and press Y' : 'and press E'}.`,
         });
     if (!coop) return blips;
     if (coop.target)
