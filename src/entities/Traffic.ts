@@ -85,6 +85,21 @@ export class Traffic {
       this.vehicles.push(car);
       this.spots.set(car, { x, z, angle: 0 });
     }
+    this.hangar(scene);
+  }
+  /** Aircraft waiting on their stands: the city's, like its parked cars. */
+  private hangar(scene: THREE.Scene) {
+    for (const [x, z, angle, kind, color] of [
+      [-1150, -350, -Math.PI / 2, 'helicopter', 0xb3271e],
+      [-1150, -400, -Math.PI / 2, 'helicopter', 0x1d5fa8],
+      [-1164, 284, Math.PI / 2, 'plane', 0x1d6f8a],
+      [-1112, 400, Math.PI / 2, 'plane', 0xb8452a],
+    ] as const) {
+      const craft = new Vehicle(scene, 100 + this.vehicles.length, color, { x, z }, angle, kind);
+      craft.parked = true;
+      this.vehicles.push(craft);
+      this.spots.set(craft, { x, z, angle });
+    }
   }
   /**
    * A street car someone had taken is the city's again: a parked one goes back to its spot,
@@ -262,6 +277,15 @@ export class Traffic {
       if (Math.abs(vehicle.position.y - other.position.y) > 2) continue;
       const push = separation(vehicle.footprint(this.shapeA), other.footprint(this.shapeB));
       if (!push) continue;
+      // A tank shoves whatever is in its way aside.
+      if (vehicle.armor && !other.armor) {
+        other.position.x -= push.x;
+        other.position.z -= push.z;
+        other.speed *= 0.3;
+        vehicle.speed *= 0.97;
+        hit = true;
+        continue;
+      }
       vehicle.position.x += push.x;
       vehicle.position.z += push.z;
       vehicle.speed *= -0.25;

@@ -1,7 +1,17 @@
 // Armed people the server runs for everyone alike: the guards of Solstice Bank and the
 // Purple Kings on their lot. Each has one position, one health and one target, so every
 // player sees the same fight; the server also decides whether their shots land.
-import { BANK_WALLS, GUNMAN_GUARD, GUNMAN_KING, LOT_WALLS, type Wall } from '../shared/npcs.ts';
+import {
+  BANK_WALLS,
+  GUNMAN_AGENT,
+  GUNMAN_GUARD,
+  GUNMAN_KING,
+  GUNMAN_MERC,
+  GUNMAN_VIP,
+  LOT_WALLS,
+  type GunmanKind,
+  type Wall,
+} from '../shared/npcs.ts';
 
 interface Point {
   x: number;
@@ -17,18 +27,32 @@ export interface Mark extends Point {
 }
 export interface Spot extends Point {
   angle: number;
+  /** The floor they stand on, where it is not the ground. */
+  y?: number;
+  /** Where they come from, when they are not at their post yet. */
+  from?: Point;
+  /** They walk this round while nothing happens. */
+  beat?: readonly Point[];
+  /** They never leave the spot: a marksman on a roof. */
+  still?: boolean;
+  /** Slot in WEAPONS. */
+  gun?: number;
 }
 export interface Gunman extends Point {
   i: number;
-  kind: typeof GUNMAN_GUARD | typeof GUNMAN_KING;
+  kind: GunmanKind;
+  /** Which of several alike, for telling them apart. */
+  look: number;
+  /** The point of their round they are walking to. */
+  leg: number;
   /** Who they stand with: one of them attacked is all of them attacked. */
   group: string;
   home: Spot;
   angle: number;
   speed: number;
   health: number;
-  /** Slot in WEAPONS: 1 a pistol, 4 an SMG. */
-  gun: 1 | 4;
+  /** Slot in WEAPONS: 1 a pistol, 2 a rifle, 4 an SMG, 5 a sniper rifle. */
+  gun: number;
   fighting: boolean;
   target: string | null;
   rethink: number;
@@ -52,13 +76,27 @@ interface Group {
   /** Players this group is after, whoever they are and wherever they go nearby. */
   foes: Set<string>;
   alerted: boolean;
+  /** What stops them and their bullets, when it is not where their kind usually stands. */
+  walls?: readonly Wall[];
 }
 
-const HEALTH = { [GUNMAN_GUARD]: 110, [GUNMAN_KING]: 100 } as const;
+const HEALTH = {
+  [GUNMAN_GUARD]: 110,
+  [GUNMAN_KING]: 100,
+  [GUNMAN_MERC]: 130,
+  [GUNMAN_AGENT]: 120,
+  [GUNMAN_VIP]: 90,
+} as const;
+/** How each gun shoots: chance to hit up close, damage, range, and seconds between shots. */
+const GUNS: Record<number, { hit: number; damage: number; range: number; gap: number[] }> = {
+  1: { hit: 0.5, damage: 9, range: 44, gap: [0.75, 0.75] },
+  2: { hit: 0.38, damage: 9, range: 60, gap: [0.45, 0.6] },
+  4: { hit: 0.3, damage: 6, range: 44, gap: [0.34, 0.5] },
+  5: { hit: 0.7, damage: 34, range: 150, gap: [3.2, 1.6] },
+};
 /** How far they notice a foe before the shooting starts, and once it has. */
 const NOTICE = 46,
-  PURSUE = 85,
-  RANGE = 44;
+  PURSUE = 85;
 const round = (v: number, places = 1) => {
   const k = 10 ** places;
   return Math.round(v * k) / k;
@@ -151,22 +189,32 @@ export class GunmenSim {
     if (!group) this.groups.set(name, (group = { foes: new Set(), alerted: false }));
     return group;
   }
-  spawn(kind: Gunman['kind'], group: string, spots: readonly Spot[]): number[] {
-    this.group(group);
-    return spots.map((spot) => {
+  spawn(
+    kind: GunmanKind,
+    group: string,
+    spots: readonly Spot[],
+    walls?: readonly Wall[],
+  ): number[] {
+    const g = this.group(group);
+    if (walls) g.walls = walls;
+    return spots.map((spot, look) => {
       const i = this.nextId++;
       this.men.set(i, {
         i,
         kind,
         group,
         home: { ...spot },
-        x: spot.x,
-        z: spot.z,
+        look,
+        leg: 0,
+        x: (spot.from ?? spot).x,
+        z: (spot.from ?? spot).z,
         angle: spot.angle,
         speed: 0,
         health: HEALTH[kind],
         // Every third King has a submachine gun; everyone else a pistol.
-        gun: kind === GUNMAN_KING && i % 3 === 0 ? 4 : 1,
+        gun:
+          spot.gun ??
+          (kind === GUNMAN_MERC ? (i % 3 ? 2 : 4) : kind === GUNMAN_KING && i % 3 === 0 ? 4 : 1),
         fighting: false,
         target: null,
         rethink: 0,
@@ -193,6 +241,12 @@ export class GunmenSim {
   }
   of(group: string) {
     return [...this.men.values()].filter((man) => man.group === group);
+  }
+  /** Those still standing within `radius` of a point. */
+  around(group: string, at: Point, radius: number) {
+    return this.of(group).filter(
+      (man) => man.health > 0 && Math.hypot(man.x - at.x, man.z - at.z) < radius,
+    ).length;
   }
   alive(group: string) {
     return this.of(group).filter((man) => man.health > 0).length;
@@ -248,14 +302,26 @@ export class GunmenSim {
     return shots;
   }
   private walls(man: Gunman) {
+    const { walls } = this.group(man.group);
+    if (walls) return walls;
+    if (man.kind !== GUNMAN_KING && man.kind !== GUNMAN_GUARD) return [];
     return man.kind === GUNMAN_KING ? LOT_WALLS : BANK_WALLS;
   }
   private act(man: Gunman, dt: number, marks: readonly Mark[]): Shot | null {
     const group = this.group(man.group),
       walls = this.walls(man);
-    const reach = group.alerted ? PURSUE : NOTICE;
+    const gun = GUNS[man.gun] ?? GUNS[1];
+    const reach = Math.max(group.alerted ? PURSUE : NOTICE, man.home.still ? gun.range : 0);
     const from = (p: Point) => Math.hypot(p.x - man.x, p.z - man.z);
-    const foes = marks.filter((p) => !p.dead && group.foes.has(p.id) && from(p) < reach);
+    const foes = marks.filter(
+      (p) =>
+        man.kind !== GUNMAN_VIP &&
+        !p.dead &&
+        group.foes.has(p.id) &&
+        from(p) < reach &&
+        // Someone flying high over them is out of it.
+        p.y - (man.home.y ?? 0) < 60,
+    );
     man.speed = 0;
     let target = foes.find((p) => p.id === man.target);
     man.rethink -= dt;
@@ -271,17 +337,32 @@ export class GunmenSim {
     man.target = target?.id ?? null;
     man.fighting = !!target;
     if (!target) {
+      const { beat } = man.home;
+      if (beat?.length) {
+        const to = beat[man.leg % beat.length];
+        if (from(to) > 0.6) this.walk(man, to, 1.3, dt, walls);
+        else {
+          // A look around at every turn.
+          man.wait -= dt;
+          if (man.wait <= 0) {
+            man.leg++;
+            man.wait = 1.5 + this.random() * 3;
+          }
+        }
+        return null;
+      }
       // Back to the post, and facing the way they were.
       if (Math.hypot(man.home.x - man.x, man.home.z - man.z) > 0.5)
-        this.walk(man, towards(man, man.home), 1.8, dt, walls);
+        this.walk(man, this.way(man, man.home), man.home.from ? 4.6 : 1.8, dt, walls);
       else man.angle += turn(man.angle, man.home.angle) * Math.min(1, dt * 4);
       return null;
     }
     if (!group.alerted && sight(man, target, walls)) group.alerted = true;
     const d = from(target),
-      open = d < RANGE && sight(man, target, walls);
+      open = d < gun.range && sight(man, target, walls);
     const facing = Math.atan2(-(target.x - man.x), -(target.z - man.z));
-    if (!open || d > 17) this.walk(man, towards(man, target), d > 12 ? 5 : 3.8, dt, walls);
+    if (man.home.still) man.strafe = 0;
+    else if (!open || d > 17) this.walk(man, this.way(man, target), d > 12 ? 5 : 3.8, dt, walls);
     else {
       // Sidestepping between shots: giving ground when crowded, pressing in when they can.
       man.strafeTime -= dt;
@@ -309,13 +390,10 @@ export class GunmenSim {
     if (!open) return null;
     man.angle += turn(man.angle, facing) * Math.min(1, dt * 11);
     if (man.wait > 0 || Math.abs(turn(man.angle, facing)) > 0.4) return null;
-    man.wait = man.gun === 4 ? 0.34 + this.random() * 0.5 : 0.75 + this.random() * 0.75;
+    man.wait = gun.gap[0] + this.random() * gun.gap[1];
     const running = Math.min(1, target.speed / 13);
     const chance =
-      (man.gun === 4 ? 0.3 : 0.5) *
-      (1 - d / (RANGE * 1.25)) *
-      (1 - running * 0.5) *
-      (target.driving ? 0.6 : 1);
+      gun.hit * (1 - d / (gun.range * 1.25)) * (1 - running * 0.5) * (target.driving ? 0.6 : 1);
     const hit = this.random() < chance;
     const miss = hit ? 0.1 : 1.5 + this.random();
     const off = () => (this.random() - 0.5) * miss * 2;
@@ -323,13 +401,17 @@ export class GunmenSim {
       i: man.i,
       target: target.id,
       hit,
-      damage: man.gun === 4 ? 6 : 9,
+      damage: gun.damage,
       to: [
         round(target.x + off(), 2),
         round(target.y + 0.9 + off() * 0.5, 2),
         round(target.z + off(), 2),
       ],
     };
+  }
+  /** The bank's doorways lead its own guards about; everyone else goes straight there. */
+  private way(man: Gunman, to: Point) {
+    return this.group(man.group).walls ? to : towards(man, to);
   }
   private walk(man: Gunman, to: Point, speed: number, dt: number, walls: readonly Wall[]) {
     const dx = to.x - man.x,
@@ -359,6 +441,8 @@ export class GunmenSim {
         Math.ceil(man.health),
         man.gun,
         man.fighting ? 1 : 0,
+        round(man.home.y ?? 0),
+        man.look,
       );
     }
     return out;

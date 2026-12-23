@@ -167,11 +167,13 @@ test('regional terrain keeps the city flat, changes elevation and grounds every 
     scene = new THREE.Scene();
   const speeds = new Map<VehicleKind, number>();
   for (const kind of Object.keys(VEHICLE_TYPES) as VehicleKind[]) {
+    // Aircraft have tests of their own.
+    if (VEHICLE_TYPES[kind].role === 'air') continue;
     const car = new Vehicle(scene, 0, 0xffffff, { x: 1150, z: -1250 }, 0, kind);
     for (let i = 0; i < 120; i++) car.update(1 / 60, drive, world);
     expect(car.position.y).toBeCloseTo(terrainHeight(car.position.x, car.position.z) + 0.05);
     expect(Math.abs(car.mesh.rotation.x)).toBeGreaterThan(0.001);
-    expect(car.wheels.length).toBe(kind === 'motorcycle' ? 2 : 4);
+    expect(car.wheels.length).toBe({ bike: 2, armor: 0 }[VEHICLE_TYPES[kind].role as string] ?? 4);
     speeds.set(kind, car.speed);
   }
   // Supercars out-climb service vehicles, which out-climb the delivery van.
@@ -698,7 +700,7 @@ test('the sport bike: fastest of all, its gears, lean, wheelie, stand, and falli
   expect(VEHICLE_TYPES.motorcycle.model).toBeNull();
   expect(bike.wheels).toEqual([rig.front, rig.rear]);
   for (const type of Object.values(VEHICLE_TYPES))
-    if (type !== VEHICLE_TYPES.motorcycle)
+    if (type !== VEHICLE_TYPES.motorcycle && type.role !== 'air')
       expect(VEHICLE_TYPES.motorcycle.speed).toBeGreaterThan(type.speed);
   // Parked: stand down and leaning a little on it; ridden: the stand goes up.
   bike.parked = true;

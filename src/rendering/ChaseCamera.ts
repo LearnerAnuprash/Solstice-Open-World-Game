@@ -103,9 +103,10 @@ export class ChaseCamera {
     city: City,
     viewAngle: number,
     speedFov: number,
+    tank = false,
   ) {
-    const aiming = character.aiming;
-    const scoped = aiming && character.arsenal.slot === 5;
+    const aiming = tank ? input.aiming : character.aiming;
+    const scoped = !tank && aiming && character.arsenal.slot === 5;
     this.updateSway(dt, scoped && !character.vitals.dead, input.boost);
     const pitch = input.pitch - character.recoil + this.sway.y;
     const aimAngle = viewAngle + this.sway.x;
@@ -115,11 +116,17 @@ export class ChaseCamera {
       -Math.cos(aimAngle) * Math.cos(pitch),
     );
     const focus = vehicle.position;
-    vehicle.eye(this.target, true);
-    this.target.y -= 0.12;
-    this.desired
-      .copy(this.target)
-      .addScaledVector(this.forward, scoped ? -0.05 : aiming ? -1.7 : -3.3);
+    // Driving a tank: behind the turret, or, up close, along the gun's own sight.
+    const driving = tank && !!vehicle.armor;
+    if (driving) {
+      this.target.copy(focus);
+      this.target.y += 2.7;
+    } else {
+      vehicle.eye(this.target, true);
+      this.target.y -= 0.12;
+    }
+    const back = driving ? (this.firstPerson ? -0.05 : aiming ? -5 : -9.5) : aiming ? -1.7 : -3.3;
+    this.desired.copy(this.target).addScaledVector(this.forward, scoped ? -0.05 : back);
     if (!scoped) {
       this.desired.x += Math.cos(viewAngle) * (aiming ? 0.55 : 0.5);
       this.desired.z -= Math.sin(viewAngle) * (aiming ? 0.55 : 0.5);
@@ -142,7 +149,7 @@ export class ChaseCamera {
     this.camera.lookAt(this.eye.copy(this.camera.position).addScaledVector(this.forward, 100));
     this.camera.fov = damp(
       this.camera.fov,
-      aiming ? character.arsenal.weapon.aimFov : 60 + speedFov * 0.5,
+      aiming ? (tank ? 34 : character.arsenal.weapon.aimFov) : 60 + speedFov * 0.5,
       14,
       dt,
     );
@@ -164,7 +171,7 @@ export class ChaseCamera {
     starter: Vehicle,
     /** Riding as a passenger: the first-person seat is the one beside the driver. */
     passenger = false,
-    /** On a bike's pillion with a gun: the view looks over their shoulder, anywhere. */
+    /** On a bike's pillion or in an aircraft with a gun: the view looks over their shoulder, anywhere. */
     gunner = false,
   ) {
     if (welcome) {
@@ -209,7 +216,18 @@ export class ChaseCamera {
         this.target.copy(character.position).add(new THREE.Vector3(0, 1.3, 0));
         this.desired
           .copy(this.target)
-          .addScaledVector(this.forward, scoped ? -0.22 : aiming ? -1.65 : far ? -4.8 : -3.2);
+          .addScaledVector(
+            this.forward,
+            scoped
+              ? -0.22
+              : aiming
+                ? -1.65
+                : character.dive
+                  ? -5 - character.dive.open * 6
+                  : far
+                    ? -4.8
+                    : -3.2,
+          );
         // Shoulder offset keeps the character away from the center of the sight.
         if (!scoped)
           this.desired.add(
@@ -270,8 +288,9 @@ export class ChaseCamera {
     }
     // A little extra field of view sells speed; much more makes the car shrink away.
     const speedFov = Math.min(7, Math.abs(vehicle.speed) * 0.1) + (vehicle.boosting ? 3 : 0);
-    if (gunner && !this.firstPerson) {
-      this.gunnerView(dt, vehicle, character, input, city, viewAngle, speedFov);
+    const tank = gunner && !!vehicle.armor && !passenger;
+    if (gunner && (tank || !this.firstPerson)) {
+      this.gunnerView(dt, vehicle, character, input, city, viewAngle, speedFov, tank);
       return;
     }
     if (this.firstPerson) {
@@ -289,22 +308,31 @@ export class ChaseCamera {
       return;
     }
     const far = this.mode === 1;
+    const { air } = vehicle;
     const van = vehicle.kind === 'ambulance';
     const distance = Math.max(far ? 7 : 4.3, vehicle.length * (far ? 1.95 : 1.22) + 0.6);
-    const height = (far ? 3.0 : 1.75) + (van ? 1.1 : 0);
+    const height = air ? (far ? 5.6 : 4) : (far ? 3.0 : 1.75) + (van ? 1.1 : 0);
     this.desired.set(
       focus.x + Math.sin(viewAngle) * distance,
       Math.max(0.65, focus.y + height + (input.pitch - 0.1) * distance * 0.8),
       focus.z + Math.cos(viewAngle) * distance,
     );
-    city.resolve(this.desired, 0.6);
+    if (air) {
+      // Over the rooftops walls only matter where they stand between the two.
+      this.eye.copy(focus).setY(focus.y + 2);
+      this.forward.subVectors(this.desired, this.eye);
+      const reach = this.forward.length();
+      const clear = city.rayDistance(this.eye, this.forward.normalize(), reach, 0.4);
+      if (clear < reach)
+        this.desired.copy(this.eye).addScaledVector(this.forward, Math.max(1, clear - 0.4));
+    } else city.resolve(this.desired, 0.6);
     this.desired.y = Math.max(
       this.desired.y,
       city.groundHeight(this.desired.x, this.desired.z) + 0.7,
     );
     this.target.set(
       focus.x - Math.sin(viewAngle) * 4,
-      focus.y + (van ? 1.7 : 1.15),
+      focus.y + (air ? 2 : van ? 1.7 : 1.15),
       focus.z - Math.cos(viewAngle) * 4,
     );
     // Ease the camera's offset from the car, not its world position: a world-space lag grows

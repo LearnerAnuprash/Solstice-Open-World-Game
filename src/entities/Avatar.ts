@@ -674,6 +674,31 @@ export class Avatar {
     this.turn('spine_01', 0.05);
     this.turn('neck_01', 0.18);
   }
+  /**
+   * Falling: face down with arms and legs spread to the wind, or, as `open` goes to 1,
+   * hanging upright under a canopy with a hand on each toggle.
+   */
+  skydive(time: number, open: number, dt: number) {
+    this.pose(0, 0, false, 0, false, dt, { clip: 'Idle_Loop', still: true });
+    if (!this.animator) return;
+    const sway = Math.sin(time * 3.1) * 0.05;
+    const flat = 1 - open;
+    for (const [side, sign] of [
+      ['l', -1],
+      ['r', 1],
+    ] as const) {
+      const flutter = Math.sin(time * 9 + sign) * 0.04 * flat;
+      this.turn(`upperarm_${side}`, sign * (1.45 * flat + flutter), 'z');
+      this.turn(`upperarm_${side}`, 0.25 * flat + 2.35 * open + sway * open);
+      this.turn(`lowerarm_${side}`, 0.75 * flat - 0.7 * open);
+      this.turn(`thigh_${side}`, sign * (0.42 * flat + 0.08 * open), 'z');
+      this.turn(`thigh_${side}`, -0.2 * flat + 0.32 * open + sway * sign);
+      this.turn(`calf_${side}`, -0.75 * flat - 0.55 * open);
+      this.turn(`foot_${side}`, -0.5 * flat - 0.25 * open);
+    }
+    this.turn('spine_01', -0.12 * flat);
+    this.turn('neck_01', -0.35 * flat + 0.05 * open);
+  }
   /** Astride a branch: legs down either side of it; the arms free to hold a weapon. */
   perch(dt: number, extra: Partial<RigState>) {
     this.pose(0, 0, !!extra.armed, extra.attack ?? 0, false, dt, {

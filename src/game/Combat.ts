@@ -20,6 +20,22 @@ export interface RemoteTargets {
   ): { id: string | null; distance: number };
   hit(id: string, damage: number): void;
 }
+/** How fast a tank's shell flies (m/s), and how far. */
+export const SHELL_SPEED = 85,
+  SHELL_RANGE = 340;
+export interface ShellContext {
+  character: Character;
+  crowd: Pedestrians;
+  city: City;
+  monsters?: Monsters | undefined;
+  power: number;
+  /** This player fired it: what it hits is their doing. */
+  mine: boolean;
+  /** It may hurt this player. */
+  live: boolean;
+  /** How far along its way it meets a vehicle or the player, within `range`. */
+  body?: (from: THREE.Vector3, way: THREE.Vector3, range: number) => number;
+}
 export type HitKind = 'pedestrian' | 'creature' | 'agent';
 
 export class Combat {
@@ -39,6 +55,17 @@ export class Combat {
       monsters?: Monsters | undefined;
     } | null;
   }[] = [];
+  /** Tank shells on their way. */
+  private readonly shells: {
+    mesh: THREE.Mesh;
+    direction: THREE.Vector3;
+    remaining: number;
+    context: ShellContext | null;
+  }[] = [];
+  /** Is the player behind armor, where a blast cannot reach them? */
+  sheltered: (() => boolean) | null = null;
+  /** Something blew up: how near is up to whoever hears of it. `mine`: this player did it. */
+  onBlast: ((at: THREE.Vector3, power: number, mine: boolean, live: boolean) => void) | null = null;
   private readonly blasts: { mesh: THREE.Mesh; ttl: number }[] = [];
   hitMarker = 0;
   lastHit = '';
@@ -63,6 +90,14 @@ export class Combat {
       mesh.visible = false;
       scene.add(mesh);
       this.rockets.push({ mesh, direction: new THREE.Vector3(), remaining: 0, context: null });
+    }
+    const shellGeometry = new THREE.SphereGeometry(0.13, 8, 6).scale(1, 1, 9);
+    const shellMaterial = new THREE.MeshBasicMaterial({ color: 0xffd9a0, toneMapped: false });
+    for (let i = 0; i < 6; i++) {
+      const mesh = new THREE.Mesh(shellGeometry, shellMaterial);
+      mesh.visible = false;
+      scene.add(mesh);
+      this.shells.push({ mesh, direction: new THREE.Vector3(), remaining: 0, context: null });
     }
     const blastGeometry = new THREE.IcosahedronGeometry(1, 1);
     for (let i = 0; i < 8; i++) {
@@ -113,6 +148,35 @@ export class Combat {
         this.explode(rocket.mesh.position, character, crowd, city, monsters);
         rocket.context = null;
         rocket.mesh.visible = false;
+      }
+    }
+    for (const shell of this.shells) {
+      const { context } = shell;
+      if (!context) continue;
+      const at = shell.mesh.position;
+      const step = Math.min(shell.remaining, dt * SHELL_SPEED);
+      let reach = this.wallDistance(at, shell.direction, step, context.city, 0);
+      if (context.mine)
+        reach = this.target(
+          at,
+          shell.direction,
+          reach,
+          context.crowd,
+          false,
+          context.monsters,
+        ).distance;
+      const body = context.body?.(at, shell.direction, reach) ?? reach;
+      const hit = Math.min(reach, body);
+      at.addScaledVector(shell.direction, hit);
+      shell.remaining -= step;
+      if (hit < step || shell.remaining <= 0) {
+        shell.context = null;
+        shell.mesh.visible = false;
+        this.explode(at, context.character, context.crowd, context.city, context.monsters, {
+          power: context.power,
+          mine: context.mine,
+          live: context.live,
+        });
       }
     }
     for (const blast of this.blasts) {
@@ -208,6 +272,34 @@ export class Combat {
       }
     }
     return { distance, index };
+  }
+  /** Send a tank's shell on its way. */
+  shell(from: THREE.Vector3, way: THREE.Vector3, context: ShellContext) {
+    const shell = this.shells.find((s) => !s.context) ?? this.shells[0];
+    shell.mesh.position.copy(from);
+    shell.direction.copy(way).normalize();
+    shell.remaining = SHELL_RANGE;
+    shell.context = context;
+    shell.mesh.visible = true;
+    shell.mesh.lookAt(this.point.copy(from).add(shell.direction));
+  }
+  get activeShells() {
+    return this.shells.filter((s) => s.context).length;
+  }
+  /** What the middle of the view is on, `near` meters off or more, for a gun away from the eye. */
+  sight(
+    camera: THREE.PerspectiveCamera,
+    near: number,
+    range: number,
+    crowd: Pedestrians,
+    city: City,
+    monsters?: Monsters,
+  ) {
+    camera.updateMatrixWorld();
+    const view = camera.getWorldDirection(new THREE.Vector3());
+    const wall = this.wallDistance(camera.position, view, range, city);
+    const { distance } = this.target(camera.position, view, wall, crowd, false, monsters);
+    return camera.position.clone().addScaledVector(view, Math.max(near, distance));
   }
   /** Draw a brief bullet trail, for shots fired by anyone. */
   tracer(from: THREE.Vector3, to: THREE.Vector3) {
@@ -402,16 +494,32 @@ export class Combat {
   get activeRockets() {
     return this.rockets.filter((rocket) => rocket.context).length;
   }
+  /** Something other than a rocket blows up: everyone near it is hurt, near or far seen. */
+  blast(
+    at: THREE.Vector3,
+    character: Character,
+    crowd: Pedestrians,
+    city: City,
+    monsters?: Monsters,
+  ) {
+    this.explode(at, character, crowd, city, monsters);
+  }
+  /** A blast somewhere else's game reckons the damage of. */
+  flash(at: THREE.Vector3) {
+    const blast = this.blasts.find((blast) => blast.ttl === 0) ?? this.blasts[0];
+    blast.mesh.position.copy(at);
+    blast.ttl = 0.45;
+  }
   private explode(
     center: THREE.Vector3,
     character: Character,
     crowd: Pedestrians,
     city: City,
     monsters?: Monsters,
+    { power = 190, mine = true, live = true } = {},
   ) {
-    const blast = this.blasts.find((blast) => blast.ttl === 0) ?? this.blasts[0];
-    blast.mesh.position.copy(center);
-    blast.ttl = 0.45;
+    this.flash(center);
+    this.onBlast?.(center, power, mine, live);
     const damageAt = (position: THREE.Vector3) => {
       const direction = position.clone().sub(center),
         distance = direction.length();
@@ -421,8 +529,22 @@ export class Combat {
       const origin = center.clone().addScaledVector(direction, 0.06);
       if (this.wallDistance(origin, direction, Math.max(0, distance - 0.1), city) < distance - 0.15)
         return 0;
-      return 190 * (1 - distance / 8);
+      return power * (1 - distance / 8);
     };
+    // Somebody else's: their game reckons what it did to the street, this one only to the player.
+    if (mine) this.hurtAll(center, damageAt, crowd, monsters);
+    if (live && !this.sheltered?.())
+      character.vitals.damage(
+        damageAt(character.position.clone().add(new THREE.Vector3(0, 0.8, 0))) * 0.6,
+        'explosion',
+      );
+  }
+  private hurtAll(
+    center: THREE.Vector3,
+    damageAt: (position: THREE.Vector3) => number,
+    crowd: Pedestrians,
+    monsters?: Monsters,
+  ) {
     crowd.walkers.forEach((walker, i) => {
       const damage = damageAt(
         new THREE.Vector3(walker.x, terrainHeight(walker.x, walker.z) + 0.9, walker.z),
@@ -455,9 +577,5 @@ export class Combat {
         this.lastHit = creature.health <= 0 ? `+${creature.xp} XP` : 'HIT';
       }
     });
-    character.vitals.damage(
-      damageAt(character.position.clone().add(new THREE.Vector3(0, 0.8, 0))) * 0.6,
-      'explosion',
-    );
   }
 }

@@ -4,12 +4,14 @@ import { randomBytes } from 'node:crypto';
 import type { Socket } from './websocket.ts';
 import type { Store, ProfileRow } from './db.ts';
 import { BANK_GROUP, CoopMission, MISSIONS, PLACES, missionCards, type Member } from './coop.ts';
-import { GunmenSim, type Gunman, type Mark } from './gunmen.ts';
+import { GunmenSim, type Gunman, type Mark, type Spot } from './gunmen.ts';
 import { CreatureSim, TrafficSim, type Siege, type Walker } from './npcs.ts';
 import { HOME_PRICE, SUBURB, homeById } from '../shared/homes.ts';
 import {
   BRAWL_FIELDS,
   GUNMAN_GUARD,
+  GUNMAN_VIP,
+  type Wall,
   NPC_RANGE,
   TRAFFIC_CARS,
   isPatrolman,
@@ -26,6 +28,8 @@ import {
   hourAt,
   parseLoadout,
   parseClientMessage,
+  armored,
+  flies,
   passengerSeats,
   type Appearance,
   type BankView,
@@ -62,6 +66,7 @@ export class Player {
   readonly eventTimes: number[] = [];
   readonly pedTimes: number[] = [];
   readonly hitTimes: number[] = [];
+  readonly shellTimes: number[] = [];
   readonly lootTimes: number[] = [];
   readonly staffTimes: number[] = [];
   /** Weapons picked up off the street: a save need not have paid for them. */
@@ -131,7 +136,10 @@ export class Player {
       id: this.id,
       name: this.name,
       x: this.state.x,
+      y: this.state.y,
       z: this.state.z,
+      speed: Math.abs(this.state.speed),
+      wanted: this.state.wanted,
       driving: this.state.vehicle?.id ?? null,
       riding: this.state.ride ?? null,
       dead: this.state.dead,
@@ -383,6 +391,8 @@ export class World {
         return this.exitCar(player, m.id, m.pose, now);
       case 'car-roll':
         return this.rollCar(player, m.id, m.pose, m.speed, now);
+      case 'car-wreck':
+        return this.wreckCar(player, m.id, m.pose);
       case 'ped':
         return this.pedEvent(player, m.event, now);
       case 'brawl':
@@ -405,6 +415,20 @@ export class World {
         return this.loot(player, m, now);
       case 'pickup':
         return this.pickUp(player, m.id);
+      case 'shell': {
+        // From a tank they drive, or from the one the police sent after them.
+        const driving = armored(player.state.vehicle?.kind ?? '');
+        if (m.police ? player.state.wanted < 5 : !driving) return;
+        if (Math.hypot(m.from[0]! - player.state.x, m.from[2]! - player.state.z) > 220) return;
+        if (!within(player.shellTimes, 2, 2000, now)) return;
+        for (const other of this.players.values()) {
+          if (other === player || distance(other.state, player.state) > 450) continue;
+          const spared =
+            player.passive || other.passive || inSafeZone(other.state) || inSafeZone(player.state);
+          other.send({ type: 'shell', from: m.from, way: m.way, live: m.police || !spared });
+        }
+        return;
+      }
       case 'shot':
         for (const other of this.players.values())
           if (other !== player && distance(other.state, player.state) < 450)
@@ -489,9 +513,9 @@ export class World {
             text: `Go to the ${job.title} marker to start it.`,
           });
         // One vault, one lot and one grid: two crews cannot have them at once.
-        if (job.kind === 'getaway' || job.kind === 'turf' || job.kind === 'race')
+        if (['getaway', 'turf', 'race', 'script'].includes(job.kind))
           for (const other of this.players.values())
-            if (other.crew && other.crew !== crew && other.crew.mission?.kind === job.kind)
+            if (other.crew && other.crew !== crew && other.crew.mission?.job === job)
               return player.send({
                 type: 'notice',
                 text: `Another crew is on ${job.title} right now. Try again when they are done.`,
@@ -706,8 +730,9 @@ export class World {
     crew.lastBroadcast = now;
     const mission = crew.mission;
     if (!mission) return;
-    const state = mission.state(now);
-    for (const member of crew.members) member.send({ type: 'coop', mission: state });
+    // Each of them may know something the others do not.
+    for (const member of crew.members)
+      member.send({ type: 'coop', mission: mission.state(now, member.id) });
   }
   /** What a crew's mission can see and change. */
   private missionWorld(crew: Crew) {
@@ -734,10 +759,11 @@ export class World {
       post: (
         kind: Gunman['kind'],
         group: string,
-        spots: readonly { x: number; z: number; angle: number }[],
-      ) => {
-        this.gunmen.spawn(kind, group, spots);
-      },
+        spots: readonly Spot[],
+        walls?: readonly Wall[],
+      ) => this.gunmen.spawn(kind, group, spots, walls),
+      count: (group: string, at: { x: number; z: number }, radius: number) =>
+        this.gunmen.around(group, at, radius),
       sic: (group: string, foes: string[], alerted = false) =>
         this.gunmen.sic(group, foes, alerted),
       standing: (group: string) => this.gunmen.alive(group),
@@ -879,7 +905,8 @@ export class World {
     if (car.driver === player.id) {
       car.driver = null;
       // Trust the driver's last pose, but not a teleport.
-      if (Math.hypot(pose.x - car.x, pose.z - car.z) < 60) Object.assign(car, pose);
+      if (Math.hypot(pose.x - car.x, pose.z - car.z) < 60)
+        Object.assign(car, { air: undefined, ...pose });
     } else if (car.passengers.includes(player.id))
       car.passengers = car.passengers.filter((p) => p !== player.id);
     else return;
@@ -892,9 +919,18 @@ export class World {
     const car = this.cars.get(id);
     if (!car || car.driver || car.roller !== player.id) return;
     if (Math.hypot(pose.x - car.x, pose.z - car.z) > 40) return;
-    Object.assign(car, pose);
+    Object.assign(car, { air: undefined, ...pose });
     car.touched = now;
     this.nearby(car, LIMITS.newsRange, { type: 'car-roll', id, ...pose, speed }, player);
+  }
+  /** An aircraft came down hard: everyone sees it go up, and it is gone. */
+  private wreckCar(player: Player, id: string, pose: CarPose) {
+    const car = this.cars.get(id);
+    if (!car || !(flies(car.kind) || armored(car.kind))) return;
+    if (car.driver !== player.id && (car.driver || car.roller !== player.id)) return;
+    if (Math.hypot(pose.x - car.x, pose.z - car.z) > 60) return;
+    this.broadcast({ type: 'car-wrecked', id, ...pose });
+    this.dropCar(id);
   }
   /** Leave whatever seat the player is in (leaving, entering another car, dying…). */
   private leaveSeat(player: Player) {
@@ -966,6 +1002,7 @@ export class World {
     }));
     for (const shot of this.gunmen.step(dt, marks)) {
       const man = this.gunmen.men.get(shot.i)!;
+      if (shot.hit) this.players.get(shot.target)?.crew?.mission?.struck(shot.target, shot.damage);
       this.nearby(man, LIMITS.newsRange, {
         type: 'gunfire',
         i: shot.i,
@@ -1022,9 +1059,12 @@ export class World {
     if (!within(player.hitTimes, LIMITS.creatureHits, 1000, now)) return;
     if (Math.hypot(man.x - player.state.x, man.z - player.state.z) > 260) return;
     if (!this.gunmen.hit(i, damage, player.id)) return;
+    for (const crew of new Set([...this.players.values()].map((p) => p.crew)))
+      if (crew?.mission?.manDown(i)) this.sendCoop(crew, now);
     this.nearby(man, LIMITS.newsRange, { type: 'gunman-down', i, by: player.id });
     // The bank's floor stands a step above the street.
-    const y = man.kind === GUNMAN_GUARD ? 0.9 : 0;
+    const y = man.home.y ?? (man.kind === GUNMAN_GUARD ? 0.9 : 0);
+    if (man.kind === GUNMAN_VIP) return;
     this.drop('gun', man.x, y, man.z, DROPPED_ROUNDS, now);
     this.drop('cash', man.x + 0.5, y, man.z + 0.3, 10 + (i % 3), now);
   }
@@ -1163,10 +1203,10 @@ export class World {
           const pay = result.pay.get(member.id);
           if (!pay) continue;
           member.progress.stats.coop++;
-          if (mission.kind !== 'getaway') this.reward(member, pay.cash, pay.xp, mission.job.title);
+          if (!mission.job.pot) this.reward(member, pay.cash, pay.xp, mission.job.title);
         }
         // The bank's money is one pot: nobody is paid until everyone has got away.
-        if (result.passed && mission.kind === 'getaway') {
+        if (result.passed && mission.job.pot) {
           this.pots.push({
             members: [...crew.members],
             cash: mission.job.reward,

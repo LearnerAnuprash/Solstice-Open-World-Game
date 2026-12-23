@@ -73,8 +73,7 @@ export class Boarding {
   /** Where to stand at a door: beside its rear edge, clear of its swing. */
   private standing(car: Vehicle, side: Side) {
     car.seatEye(0, this.hand);
-    const z =
-      this.hand.z + (car.kind === 'ambulance' ? 1 : 0) + (car.kind === 'motorcycle' ? 0 : 0.3);
+    const z = this.hand.z + (car.kind === 'ambulance' ? 1 : 0) + (car.open ? 0 : 0.3);
     return { x: side * (car.halfWidth + 0.55), z };
   }
   /** Walk to the car and get in. */
@@ -124,7 +123,7 @@ export class Boarding {
     this.start.copy(character.position);
     character.angle = this.startAngle = car.angle;
     doors.swing(car, side, true, 1);
-    if (car.kind !== 'motorcycle') audio.door(true);
+    if (!car.open) audio.door(true);
     this.go('out');
   }
   /** Skip to the end of climbing out: the player wants to be off. */
@@ -163,7 +162,7 @@ export class Boarding {
     const { character, doors, audio } = this.world;
     const { car, side } = entry;
     const avatar = character.avatar;
-    const bike = car.kind === 'motorcycle';
+    const open = car.open;
     this.time += dt;
     // Facing the car from this side.
     const facing = car.angle + (side < 0 ? -Math.PI / 2 : Math.PI / 2);
@@ -180,7 +179,7 @@ export class Boarding {
         this.path.shift();
         if (!this.path.length || this.time > 4) {
           character.position.copy(this.spot);
-          if (bike) {
+          if (open) {
             this.go(entry.evict ? 'pull' : 'sit');
             this.begin(entry);
           } else {
@@ -259,7 +258,7 @@ export class Boarding {
       // In over the sill, turning to face the way the car does, and down onto the seat.
       const t = clamp(this.time / SIT, 0, 1),
         ease = t * t * (3 - 2 * t);
-      RoadDrivers.seat(car, bike ? -1 : side, this.seat);
+      RoadDrivers.seat(car, car.bike ? -1 : side, this.seat);
       this.seat.y += 0.28;
       character.position.lerpVectors(this.start, this.seat, ease);
       // The hips are over the seat before they drop to it.
@@ -269,7 +268,7 @@ export class Boarding {
       character.act(dt, 'Sitting_Enter', 0.3 + t * 0.85);
       if (t < 1) return;
       doors.swing(car, side, false);
-      if (!bike) audio.door(false);
+      if (!open) audio.door(false);
       this.stop();
       entry.done();
       return;
@@ -282,7 +281,7 @@ export class Boarding {
     this.turn(car.angle + side * -0.9, ease);
     character.act(dt, 'Sitting_Exit', 0.18 + t * 0.8);
     if (t >= 1) {
-      if (!bike) audio.door(false);
+      if (!open) audio.door(false);
       this.stop();
     }
   }

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { City } from './City.js';
+import type { StaticBatch } from './StaticBatch.js';
 
 /** A gap in a wall, measured along the wall's axis and in world height. */
 export interface Opening {
@@ -29,7 +30,10 @@ export const THRESHOLD = 0.35;
  * and floors become walkable surfaces.
  */
 export class InteriorBuilder {
-  constructor(private readonly city: City) {}
+  constructor(
+    private readonly city: City,
+    private readonly batch: StaticBatch = city.batch,
+  ) {}
   /** A solid box: visible, collidable across its height and opaque to bullets. */
   block(
     minX: number,
@@ -45,7 +49,7 @@ export class InteriorBuilder {
       h = maxY - minY,
       d = maxZ - minZ;
     if (w <= 0.001 || h <= 0.001 || d <= 0.001) return;
-    this.city.batch.add(BOX, material, minX + w / 2, minY + h / 2, minZ + d / 2, w, h, d);
+    this.batch.add(BOX, material, minX + w / 2, minY + h / 2, minZ + d / 2, w, h, d);
     if (!collide) return;
     this.city.colliders.push({ minX, maxX, minZ, maxZ, minY, maxY });
     this.city.solids.push({ minX, maxX, minY, maxY, minZ, maxZ });
@@ -183,18 +187,9 @@ export class InteriorBuilder {
         if (holes.some((h) => cx > h.minX && cx < h.maxX && cz > h.minZ && cz < h.maxZ)) continue;
         const w = cell.maxX - cell.minX,
           d = cell.maxZ - cell.minZ;
-        this.city.batch.add(BOX, top, cx, y - 0.03, cz, w, 0.06, d);
+        this.batch.add(BOX, top, cx, y - 0.03, cz, w, 0.06, d);
         if (bottom)
-          this.city.batch.add(
-            BOX,
-            bottom,
-            cx,
-            y - thickness / 2 - 0.03,
-            cz,
-            w,
-            thickness - 0.06,
-            d,
-          );
+          this.batch.add(BOX, bottom, cx, y - thickness / 2 - 0.03, cz, w, thickness - 0.06, d);
         this.city.surfaces.add({ ...cell, y });
         this.city.solids.push({ ...cell, minY: y - thickness, maxY: y });
       }
@@ -220,7 +215,7 @@ export class InteriorBuilder {
       const za = z0 + run * s,
         zb = za + run;
       // Each tread rests on the one below so the flight looks solid from the side.
-      this.city.batch.add(
+      this.batch.add(
         BOX,
         material,
         (x0 + x1) / 2,
@@ -259,7 +254,7 @@ export class InteriorBuilder {
     for (let s = 0; s < steps; s++) {
       const top = y0 + rise * (s + 1);
       const xa = x0 + run * s;
-      this.city.batch.add(
+      this.batch.add(
         BOX,
         material,
         xa + run / 2,
@@ -282,7 +277,7 @@ export class InteriorBuilder {
   }
   /** A ceiling light panel: an emissive strip that reads as a light source. */
   light(x: number, y: number, z: number, w: number, d: number, material: THREE.Material) {
-    this.city.batch.add(BOX, material, x, y - 0.03, z, w, 0.05, d);
+    this.batch.add(BOX, material, x, y - 0.03, z, w, 0.05, d);
   }
   room(area: Rect, floor: number, ceiling: number) {
     this.city.rooms.push({ ...area, floor, ceiling });

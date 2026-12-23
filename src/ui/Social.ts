@@ -342,6 +342,18 @@ export class Social {
     // A race has a clock of its own.
     element('coop-timer-row').classList.toggle('hidden', !coop || !!coop.race);
     element('coop-progress-row').classList.toggle('hidden', !coop?.progress);
+    const tell = element('coop-tell');
+    tell.classList.toggle('hidden', !coop?.tell);
+    tell.querySelector('span')!.textContent = coop?.tell ?? '';
+    const gauge = element('coop-gauge'),
+      meter = coop?.meter;
+    gauge.classList.toggle('hidden', !meter);
+    if (meter) {
+      gauge.querySelector('span')!.textContent = meter.label;
+      gauge.querySelector<HTMLElement>('.hud-bar span')!.style.width =
+        `${Math.round(meter.value * 100)}%`;
+      gauge.classList.toggle('bad', meter.good ? meter.value < 0.35 : meter.value > 0.5);
+    }
     if (!coop) {
       this.coopEnds = 0;
       return;

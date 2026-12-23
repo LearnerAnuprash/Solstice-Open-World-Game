@@ -306,16 +306,56 @@ export class Arsenal {
     this.held = false;
     this.dry = false;
   }
+  /** A gun a mission lends: what this player had of it before, to go back to. */
+  private lent: { slot: number; owned: boolean; ammo: number; reserve: number } | null = null;
+  get borrowed() {
+    return this.lent?.slot ?? null;
+  }
+  /** Hand over a loaded gun with a magazine to spare, until `giveBack`. */
+  lend(slot: number) {
+    if (this.lent?.slot === slot || !WEAPONS[slot]) return false;
+    this.giveBack();
+    this.lent = {
+      slot,
+      owned: this.owned.has(slot),
+      ammo: this.ammo[slot],
+      reserve: this.reserve[slot],
+    };
+    this.owned.add(slot);
+    this.ammo[slot] = this.reserve[slot] = WEAPONS[slot].magazine;
+    return true;
+  }
+  giveBack() {
+    const { lent } = this;
+    if (!lent) return;
+    this.lent = null;
+    this.ammo[lent.slot] = lent.ammo;
+    this.reserve[lent.slot] = lent.reserve;
+    if (lent.owned) return;
+    this.owned.delete(lent.slot);
+    if (this.slot === lent.slot) this.holster();
+  }
+  /** What is this player's own: nothing borrowed is ever saved. */
   loadout(): Loadout {
-    const weapons = [...this.owned].sort((a, b) => a - b);
+    const { lent } = this;
+    const weapons = [...this.owned]
+      .filter((slot) => slot !== lent?.slot || lent.owned)
+      .sort((a, b) => a - b);
     return {
       weapons,
-      ammo: WEAPONS.map((_, slot) => (this.owned.has(slot) ? this.rounds(slot) : 0)),
+      ammo: WEAPONS.map((_, slot) =>
+        slot === lent?.slot
+          ? lent.ammo + lent.reserve
+          : this.owned.has(slot)
+            ? this.rounds(slot)
+            : 0,
+      ),
     };
   }
   /** Restore a saved loadout: each gun's rounds fill its magazine first. */
   apply(value: unknown) {
     const loadout = normalizeLoadout(value);
+    this.lent = null;
     this.owned.clear();
     for (const slot of loadout.weapons) this.owned.add(slot);
     this.ammo = WEAPONS.map((w, slot) => Math.min(w.magazine, loadout.ammo[slot]));

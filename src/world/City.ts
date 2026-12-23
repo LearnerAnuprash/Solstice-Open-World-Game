@@ -9,6 +9,7 @@ import type { Ladder, Lift } from './Ladders.js';
 import type { PictogramName } from '../ui/Pictograms.js';
 import { StreetProps } from './StreetProps.js';
 import { terrainHeight, biomeAt, wildsName, WORLD } from './Terrain.js';
+import { SEA_LEVEL } from '../../shared/airport.js';
 import { SUBURB } from '../../shared/homes.js';
 import { createRegion } from './Region.js';
 import { CollisionWorld } from './CollisionWorld.js';
@@ -81,6 +82,8 @@ const PAVEMENT = 0.26;
 const SURFACES: Partial<Record<string, [SurfaceName, number, number?]>> = {
   pavement: ['concrete_pavement', 0.6],
   countryRoad: ['asphalt_02', 0.5],
+  runway: ['asphalt_02', 0.4],
+  tarmac: ['concrete_pavement', 0.4],
   roofing: ['bitumen', 0],
   marble: ['marble_01', 0.35],
   plaster: ['plastered_wall', 0],
@@ -130,6 +133,8 @@ export class City {
   readonly ironwork = new StaticBatch({ chunk: 140, origin: -560, range: 200, shadows: true });
   /** Rocks of the far ranges, in big cells: lost in the haze well before the cell ends. */
   readonly distant = new StaticBatch({ chunk: 800, origin: -800, range: 1500, shadows: true });
+  /** The airport, in cells as long as the runway is far from everything else. */
+  readonly airfield = new StaticBatch({ chunk: 480, origin: -1440, range: 1500, shadows: true });
   /** Every ladder and roof stairwell. */
   readonly ladders: Ladder[] = [];
   readonly lifts: Lift[] = [];
@@ -219,6 +224,27 @@ export class City {
       planks: material(0x8a6a4c, { roughness: 0.9 }, { u: 2, v: 2 }),
       corrugated: material(0x8c9397, { metalness: 0.4, roughness: 0.6 }, { u: 3, v: 3 }),
       rock: material(0x8e8a84, { roughness: 0.95 }, { u: 3, v: 3 }),
+      // Laid flat on the ground, so drawn over it even from an aircraft's height.
+      runway: material(
+        0x6b7076,
+        { roughness: 0.96, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -8 },
+        { u: 7, v: 7 },
+      ),
+      tarmac: material(
+        0xb3b6b4,
+        { roughness: 0.95, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -4 },
+        { u: 5, v: 5 },
+      ),
+      paint: material(0xf1f1ea, {
+        polygonOffset: true,
+        polygonOffsetFactor: -4,
+        polygonOffsetUnits: -16,
+      }),
+      paintYellow: material(0xe9b63c, {
+        polygonOffset: true,
+        polygonOffsetFactor: -4,
+        polygonOffsetUnits: -16,
+      }),
       dirt: material(0x8d7458, { roughness: 1, side: THREE.DoubleSide }, { u: 3, v: 3 }),
       glass: material(0xa9c4cf, {
         transparent: true,
@@ -286,7 +312,7 @@ export class City {
     this.props.build(scene);
     this.vegetation.build(scene);
     this.batch.build(scene);
-    for (const batch of [this.detail, this.ironwork, this.distant]) batch.build(scene);
+    for (const batch of this.cellBatches) batch.build(scene);
     this.shadowCasters.push(...this.batch.casters);
     this.collision = new CollisionWorld(this.colliders);
     for (const entry of this.dynamicColliders) this.collision.track(entry);
@@ -744,12 +770,7 @@ export class City {
     this.box(-603, 0.24, 320, 24, 0.02, 0.13, m.white);
     this.box(-660, 0.2, 430, 80, 0.4, 14, m.planks);
     for (let x = -695; x < -620; x += 7) this.box(x, 0.43, 430, 0.1, 0.02, 14, m.dark);
-    this.colliders.push({
-      minX: -1100,
-      maxX: WORLD.minX,
-      minZ: WORLD.minZ - 500,
-      maxZ: WORLD.maxZ + 500,
-    });
+    this.surfaces.add({ minX: -700, maxX: -620, minZ: 423, maxZ: 437, y: 0.42 });
   }
   groundHeight(x: number, z: number) {
     return terrainHeight(x, z);
@@ -845,6 +866,50 @@ export class City {
     footprint.x = Math.max(WORLD.minX + edge, Math.min(WORLD.maxX - edge, x));
     footprint.z = Math.max(WORLD.minZ + edge, Math.min(WORLD.maxZ - edge, z));
     return hit || propHit || x !== footprint.x || z !== footprint.z;
+  }
+  /** An aircraft's hull against everything that reaches up to it, and the world's edge. */
+  resolveHull(hull: Footprint, y: number, rise: number) {
+    const hit = this.collision.resolveTall(hull, y, rise, (box) => this.topOf(box));
+    const edge = Math.max(hull.halfLength, hull.halfWidth);
+    const { x, z } = hull;
+    hull.x = Math.max(WORLD.minX + edge, Math.min(WORLD.maxX - edge, x));
+    hull.z = Math.max(WORLD.minZ + edge, Math.min(WORLD.maxZ - edge, z));
+    return hit || x !== hull.x || z !== hull.z;
+  }
+  private readonly tops = new Map<Bounds, number>();
+  /**
+   * How high a collider drawn up without a top really reaches: a building's height, a tree
+   * or lamp's crown for a thin one, a fence or a planter's for the rest.
+   */
+  private topOf(box: Bounds) {
+    let top = this.tops.get(box);
+    if (top === undefined) {
+      const x = (box.minX + box.maxX) / 2,
+        z = (box.minZ + box.maxZ) / 2;
+      const wide = Math.max(box.maxX - box.minX, box.maxZ - box.minZ);
+      top = this.buildingTop(x, z) ?? terrainHeight(x, z) + (wide < 1.8 ? 8 : wide < 12 ? 5 : 3);
+      this.tops.set(box, top);
+    }
+    return top;
+  }
+  /** The top of the building standing here, if one is. */
+  private buildingTop(x: number, z: number) {
+    const b = this.buildings.find(
+      (b) => Math.abs(b.x - x) <= b.width / 2 && Math.abs(b.z - z) <= b.depth / 2,
+    );
+    return b && !b.hollow ? (b.roof ?? terrainHeight(b.x, b.z) + b.height) : undefined;
+  }
+  /** What something flying at height `y` would come down on: ground, roof or the sea. */
+  deckAt(x: number, z: number, y: number) {
+    const ground = this.groundAt(x, z, y, 1.4);
+    // Roofs nobody can walk on still hold up whatever lands there.
+    const roof = y > ground + 4 ? this.buildingTop(x, z) : undefined;
+    const deck = roof !== undefined && roof <= y + 1.4 ? Math.max(ground, roof) : ground;
+    return Math.max(deck, this.sea(x, z) ?? -Infinity);
+  }
+  /** The bay's surface, where the seabed lies under it. */
+  sea(x: number, z: number) {
+    return terrainHeight(x, z) < SEA_LEVEL - 0.6 && x < -600 ? SEA_LEVEL - 0.1 : undefined;
   }
   resolve(position: Position2D, radius: number, speed = 0, direction = 0, y?: number) {
     const hit = this.collision.resolve(position, radius, y);
@@ -1111,11 +1176,14 @@ export class City {
    * nearby, and the shadow casters in the sun's box. Redone each time the player has moved
    * a dozen meters, so it costs nothing on most frames.
    */
+  private get cellBatches() {
+    return [this.detail, this.ironwork, this.distant, this.airfield];
+  }
   updateVisibility(focus: Position2D) {
     if (Math.hypot(focus.x - this.shownAround.x, focus.z - this.shownAround.z) < 12) return;
     this.shownAround = { x: focus.x, z: focus.z };
     // Venue fittings, ironwork, furniture, the far ranges' rocks and trees: only the cells in sight.
-    for (const batch of [this.detail, this.ironwork, this.distant]) batch.show(focus);
+    for (const batch of this.cellBatches) batch.show(focus);
     this.furniture.show(focus);
     this.vegetation.show(focus);
     this.wilds?.show(focus);
@@ -1233,6 +1301,7 @@ export class City {
     const biome = biomeAt(position);
     if (biome !== 'city')
       return {
+        coast: 'SOLSTICE BAY',
         countryside: 'GOLDEN MEADOWS',
         forest: 'PINE HOLLOW',
         desert: 'SUNDUST VALLEY',
