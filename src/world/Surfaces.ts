@@ -14,6 +14,10 @@ export interface Surface {
   /** Height gained from the min edge to the max edge of `axis`. */
   rise?: number;
   axis?: 'x' | 'z';
+  /** For anything not square to the map: its height at a point, or -Infinity off it. */
+  height?: (x: number, z: number) => number;
+  /** False while it is not there (the race's ramps between races). */
+  enabled?: boolean;
 }
 
 const CELL = 24;
@@ -31,6 +35,7 @@ export class SurfaceWorld {
     return surface;
   }
   static height(surface: Surface, x: number, z: number) {
+    if (surface.height) return surface.height(x, z);
     if (!surface.rise || !surface.axis) return surface.y;
     const t =
       surface.axis === 'x'
@@ -42,6 +47,7 @@ export class SurfaceWorld {
   top(x: number, z: number, y: number, step = 0.65) {
     let best = -Infinity;
     for (const surface of this.grid.get(`${Math.floor(x / CELL)},${Math.floor(z / CELL)}`) ?? []) {
+      if (surface.enabled === false) continue;
       if (x < surface.minX || x > surface.maxX || z < surface.minZ || z > surface.maxZ) continue;
       const height = SurfaceWorld.height(surface, x, z);
       if (height <= y + step && height > best) best = height;

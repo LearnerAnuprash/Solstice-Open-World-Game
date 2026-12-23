@@ -225,6 +225,8 @@ export class Minimap {
   private blips: readonly Blip[] = [];
   private route: readonly Position2D[] | null = null;
   private routeColor = '#e07dff';
+  /** A race's roads, each in its own colour, under the route line. */
+  private course: readonly { line: readonly Position2D[]; color: string }[] = [];
   private icons: Icon[] = [];
   /** Big map view: the world point at its center and pixels per meter. */
   private view = { x: 0, z: 0, zoom: 0.3 };
@@ -384,6 +386,9 @@ export class Minimap {
   setRoute(route: readonly Position2D[] | null, color = '#e07dff') {
     this.route = route;
     this.routeColor = color;
+  }
+  setCourse(course: Minimap['course']) {
+    this.course = course;
   }
   /** Show the player's house (or none). */
   setHome(point: Position2D | null, title = 'Your house') {
@@ -620,10 +625,11 @@ export class Minimap {
     );
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
-    for (const road of this.city.countryRoads) {
+    const { countryRoads, raceTracks } = this.city;
+    for (const road of [...raceTracks, ...countryRoads]) {
       ctx.beginPath();
       road.forEach((p, i) => (i ? ctx.lineTo(p.x, p.z) : ctx.moveTo(p.x, p.z)));
-      ctx.strokeStyle = '#cfbf94';
+      ctx.strokeStyle = raceTracks.includes(road) ? '#a3845c' : '#cfbf94';
       ctx.lineWidth = Math.max(8, 4 / zoom);
       ctx.stroke();
     }
@@ -666,6 +672,13 @@ export class Minimap {
   }
   /** The way to the marker (or the mission), as a bright line over the roads. */
   private drawRoute(ctx: CanvasRenderingContext2D, zoom: number) {
+    ctx.lineWidth = 3 / zoom;
+    for (const { line, color } of this.course) {
+      ctx.beginPath();
+      line.forEach((p, i) => (i ? ctx.lineTo(p.x, p.z) : ctx.moveTo(p.x, p.z)));
+      ctx.strokeStyle = color;
+      ctx.stroke();
+    }
     const route = this.route;
     if (!route || route.length < 2) return;
     ctx.beginPath();

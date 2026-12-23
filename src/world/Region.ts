@@ -9,10 +9,11 @@ import {
   terrainHeight,
   roadSamples,
   biomeAt,
-  BIOME_COLORS,
-  type Biome,
 } from './Terrain.js';
 import { SUBURB } from '../../shared/homes.js';
+import { SOUTH_LOOP, TRACKS, trackLine } from '../../shared/race.js';
+import { paintGround } from './GroundPaint.js';
+import { buildRaceTracks, inBridgeSpan, underCave } from './RaceTrack.js';
 import { buildSuburb } from './Suburb.js';
 import { PRISM } from './Architecture.js';
 import { seededRandom } from '../core/math.js';
@@ -20,16 +21,6 @@ import { buildGunStall } from './Venues.js';
 import type { Species } from './Vegetation.js';
 import { buildBackcountry } from './Backcountry.js';
 
-const SNOW = new THREE.Color(0xeef2f6);
-
-const LAYER: Record<Biome, number> = {
-  city: 0,
-  countryside: 0,
-  forest: 1,
-  desert: 2,
-  highlands: 3,
-  mountains: 3,
-};
 /** Inside the region as it was first laid out (see CORE). */
 const inCore = (x: number, z: number) =>
   x >= CORE.minX && x <= CORE.maxX && z >= CORE.minZ && z <= CORE.maxZ;
@@ -117,48 +108,10 @@ export function createRegion(city: City) {
   const geometry = new THREE.PlaneGeometry(width, depth, width / WORLD.step, depth / WORLD.step);
   geometry.rotateX(-Math.PI / 2);
   geometry.translate((WORLD.maxX + WORLD.minX) / 2, 0, (WORLD.maxZ + WORLD.minZ) / 2);
-  const positions = geometry.attributes.position,
-    colors: number[] = [],
-    splat: number[] = [];
-  const color = new THREE.Color();
-  for (let i = 0; i < positions.count; i++) {
-    const x = positions.getX(i),
-      z = positions.getZ(i);
-    positions.setY(i, terrainHeight(x, z) - 0.04);
-    color.setHex(BIOME_COLORS[biomeAt({ x, z })]);
-    color.multiplyScalar(0.94 + 0.06 * Math.sin(x * 0.04) * Math.cos(z * 0.03));
-    colors.push(color.r, color.g, color.b);
-    // Blend ground layers across biome borders by sampling the neighborhood.
-    const weights = [0, 0, 0, 0];
-    for (const dx of [-24, 0, 24])
-      for (const dz of [-24, 0, 24]) weights[LAYER[biomeAt({ x: x + dx, z: z + dz })]] += 1;
-    splat.push(...weights.map((w) => w / 9));
-  }
-  geometry.computeVertexNormals();
-  // Steep ground shows rock whatever the biome.
-  const normals = geometry.attributes.normal;
-  for (let i = 0; i < positions.count; i++) {
-    const steep = THREE.MathUtils.smoothstep(1 - normals.getY(i), 0.06, 0.2);
-    for (let k = 0; k < 3; k++) splat[i * 4 + k] *= 1 - steep;
-    splat[i * 4 + 3] = Math.min(1, splat[i * 4 + 3] + steep);
-  }
-  geometry.setAttribute('splat', new THREE.Float32BufferAttribute(splat, 4));
-  // Snow lies on the high, gentler ground; cliffs stay bare rock.
-  const snow = new Float32Array(positions.count);
-  for (let i = 0; i < positions.count; i++) {
-    const y = positions.getY(i);
-    snow[i] =
-      THREE.MathUtils.smoothstep(y, SNOW_LINE - 30, SNOW_LINE + 50) *
-      THREE.MathUtils.smoothstep(normals.getY(i), 0.6, 0.86);
-    if (snow[i] > 0) {
-      color.fromArray(colors, i * 3).lerp(SNOW, snow[i]);
-      colors[i * 3] = color.r;
-      colors[i * 3 + 1] = color.g;
-      colors[i * 3 + 2] = color.b;
-    }
-  }
-  geometry.setAttribute('snow', new THREE.Float32BufferAttribute(snow, 1));
-  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  const positions = geometry.attributes.position;
+  for (let i = 0; i < positions.count; i++)
+    positions.setY(i, terrainHeight(positions.getX(i), positions.getZ(i)) - 0.04);
+  paintGround(geometry);
   const terrainMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1 });
   city.terrainMaterial = terrainMaterial;
   for (const tile of terrainTiles(geometry, width / WORLD.step, depth / WORLD.step)) {
@@ -169,7 +122,7 @@ export function createRegion(city: City) {
     city.scene.add(mesh);
   }
 
-  const routes = [
+  const routes: (readonly (readonly number[])[])[] = [
     [
       [560, 0],
       [680, 0],
@@ -189,20 +142,8 @@ export function createRegion(city: City) {
       [610, -1060],
       [1050, -900],
     ],
-    [
-      [560, 280],
-      [720, 280],
-      [930, 500],
-      [1210, 720],
-      [1700, 1000],
-      [2060, 1200],
-      [2100, 1600],
-      [1780, 1860],
-      [1200, 1700],
-      [680, 1250],
-      [280, 900],
-      [280, 560],
-    ],
+    // The southern loop, which the Sundust Run races round.
+    SOUTH_LOOP,
     [
       [2170, -1500],
       [2220, -900],
@@ -230,7 +171,12 @@ export function createRegion(city: City) {
   // The mountain roads are laid after the old scenery (see below), but known from the
   // start so nothing is put down where they will run.
   const passes = PASSES.map((line) => roadSamples(line));
-  const onPass = nearPoints(() => passes);
+  const tracks = TRACKS.map((track) => trackLine(track));
+  const alongPass = nearPoints(() => passes),
+    alongTrack = nearPoints(() => tracks);
+  // Nothing grows on the race tracks either, nor inside the hill over the cave.
+  const onPass = (x: number, z: number, clearance: number) =>
+    alongPass(x, z, clearance) || alongTrack(x, z, clearance) || underCave(x, z);
   buildSuburb(city);
   const nearRoad = nearPoints(() => city.countryRoads);
   for (const village of VILLAGES) {
@@ -338,8 +284,22 @@ export function createRegion(city: City) {
     }
   }
   for (const road of passes) addRoad(city, road);
+  tracks.forEach((line, i) => {
+    city.raceTracks.push(line);
+    // The ribbon starts clear of the loop's own, and stops for the broken bridge.
+    const clear = line.filter((p) => !nearRoad(p.x, p.z, 7.5));
+    const gap = clear.findIndex(inBridgeSpan);
+    const pieces =
+      TRACKS[i]!.id === 'bridge'
+        ? [clear.slice(0, gap + 1), clear.slice(gap + clear.filter(inBridgeSpan).length - 1)]
+        : [clear];
+    for (const piece of pieces) layRoad(city, piece, city.materials.dirt, false);
+  });
+  const offRoad = (x: number, z: number, clearance: number) =>
+    nearRoad(x, z, clearance) || alongTrack(x, z, clearance) || underCave(x, z);
   wilds(city, rocks, nearRoad);
-  buildBackcountry(city, nearRoad);
+  buildBackcountry(city, offRoad);
+  buildRaceTracks(city, rocks);
 }
 
 /**
@@ -381,6 +341,15 @@ function nearPoints(roads: () => { x: number; z: number }[][]) {
 /** Lay a country road on the terrain: a 12 m ribbon with a dashed center line. */
 function addRoad(city: City, samples: { x: number; z: number }[]) {
   city.countryRoads.push(samples);
+  layRoad(city, samples, city.materials.countryRoad, true);
+}
+/** The ribbon itself, in asphalt or dirt. */
+function layRoad(
+  city: City,
+  samples: { x: number; z: number }[],
+  surface: THREE.Material,
+  dashed: boolean,
+) {
   const vertices: number[] = [],
     uvs: number[] = [],
     indices: number[] = [];
@@ -400,7 +369,7 @@ function addRoad(city: City, samples: { x: number; z: number }[]) {
       const n = i * 2;
       indices.push(n, n + 1, n + 2, n + 1, n + 3, n + 2);
     }
-    if (i % 4 === 0) {
+    if (dashed && i % 4 === 0) {
       city.box(
         p.x,
         terrainHeight(p.x, p.z) + 0.1,
@@ -418,7 +387,7 @@ function addRoad(city: City, samples: { x: number; z: number }[]) {
   road.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
   road.setIndex(indices);
   road.computeVertexNormals();
-  const roadMesh = new THREE.Mesh(road, city.materials.countryRoad);
+  const roadMesh = new THREE.Mesh(road, surface);
   roadMesh.receiveShadow = true;
   city.scene.add(roadMesh);
 }

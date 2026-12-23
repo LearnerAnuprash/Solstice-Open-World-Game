@@ -8,8 +8,10 @@ import {
   type CarInfo,
   type CoopState,
   type CrewMission,
+  type RacerState,
   type TruckState,
 } from '../shared/protocol.ts';
+import { PURSE_PER_RACER, RaceTracker, START_LINE, purse } from '../shared/race.ts';
 import { GUNMAN_GUARD, GUNMAN_KING } from '../shared/npcs.ts';
 import type { Spot } from './gunmen.ts';
 
@@ -45,6 +47,8 @@ export interface MissionWorld {
   standing(group: string): number;
   /** The fight is over: those who came for it leave. */
   dismiss(group: string): void;
+  /** Pay one member now, rather than everyone at the end. */
+  award(id: string, cash: number, xp: number, reason: string): void;
 }
 
 interface Point {
@@ -52,7 +56,7 @@ interface Point {
   z: number;
 }
 
-type Kind = 'getaway' | 'armored' | 'siege' | 'turf';
+type Kind = 'getaway' | 'armored' | 'siege' | 'turf' | 'race';
 
 export const MISSIONS: readonly (CrewMission & { kind: Kind; phases: string[] })[] = [
   {
@@ -131,6 +135,26 @@ export const MISSIONS: readonly (CrewMission & { kind: Kind; phases: string[] })
       'Bring the stash to The Meridian',
     ],
   },
+  {
+    id: 'race',
+    kind: 'race',
+    title: 'Sundust Run',
+    tagline: 'Race your crew round the southern hills. The winner takes the whole purse.',
+    description:
+      'Everyone brings their own car (four wheels) to the start line outside Solstice Heights. Race through Sundust Village, then pick your way: the long, easy coast road, the narrow smugglers’ cave, or the shortest and hardest, over a broken bridge you have to jump. All three meet again for the run back to town. Only first place is paid: $1,000 for every driver in the race.',
+    place: 'Solstice Heights',
+    reward: PURSE_PER_RACER,
+    xp: 250,
+    minutes: 12,
+    crew: 2,
+    race: true,
+    start: { x: Math.round(START_LINE.x), z: Math.round(START_LINE.z) },
+    phases: [
+      'Bring your own car to the start line (four wheels, no bikes)',
+      'On the grid: wait for the lights',
+      'Race! First over the line takes it all',
+    ],
+  },
 ];
 
 /** The cards clients show, without the server's bookkeeping. */
@@ -175,6 +199,30 @@ export interface Outcome {
   detail: string;
   /** Pay per member id. */
   pay: Map<string, { cash: number; xp: number }>;
+  /** How a race came out, the winner first (who has been paid already). */
+  race?: { purse: number; racers: RacerState[] };
+}
+
+/** From everyone being on the grid to the green light (s): time to be lined up. */
+export const GRID_SECONDS = 7;
+/** How long a race may take, and how long the rest have once someone has won it (s). */
+const RACE_LIMIT = 360,
+  AFTER_WINNER = 60;
+/** No car covers more ground than this between two reports (m/s, and m on top). */
+const TOP_SPEED = 120,
+  SLACK = 15;
+interface Racer {
+  id: string;
+  name: string;
+  slot: number;
+  /** The car they lined up in: they finish in it or not at all. */
+  car: string;
+  tracker: RaceTracker;
+  progress: number;
+  /** World clock of the last report. */
+  seen: number;
+  time: number | null;
+  out: boolean;
 }
 
 const TICK = 0.5;
@@ -215,6 +263,10 @@ export class CoopMission {
   private abandoned = 0;
   // Turf
   private kings = 0;
+  // Race
+  private racers: Racer[] = [];
+  private go = 0;
+  private closes = 0;
   constructor(jobId: string, world: MissionWorld, now = Date.now()) {
     const job = MISSIONS.find((j) => j.id === jobId);
     if (!job) throw new Error('unknown mission');
@@ -287,6 +339,22 @@ export class CoopMission {
         }),
       );
     }
+    if (job === 'race' && this.phase === 1) {
+      const clock = this.world.clock(now);
+      this.go = clock + GRID_SECONDS;
+      this.closes = this.go + RACE_LIMIT;
+      this.racers = this.crew.map((m, slot) => ({
+        id: m.id,
+        name: m.name,
+        slot,
+        car: m.driving!,
+        tracker: new RaceTracker(),
+        progress: 0,
+        seen: clock,
+        time: null,
+        out: false,
+      }));
+    }
     if (job === 'siege' && this.phase >= 1) {
       this.kills = 0;
       this.breakUntil = this.phase > 1 ? now + 8000 : 0;
@@ -297,6 +365,7 @@ export class CoopMission {
     if (this.result) return false;
     const crew = this.crew;
     if (!crew.length) return this.finish(false, 'The crew split up.');
+    if (this.job.kind === 'race') return this.race(crew, now);
     if (now > this.deadline) return this.finish(false, 'Out of time.');
     // Everyone comes home, or the job is off.
     const down = crew.find((m) => m.dead);
@@ -318,6 +387,86 @@ export class CoopMission {
       case 'turf':
         return this.turf(crew, now);
     }
+    return false;
+  }
+  /** Sitting at the wheel of their own car, not a bike, by the start line. */
+  private lined(m: Member) {
+    const car = m.driving ? this.world.car(m.driving) : undefined;
+    return !!car && car.kind !== 'motorcycle' && near(m, this.job.start, ASSEMBLE);
+  }
+  /** A race goes on whoever drops out of it; it is over when nobody is left to finish. */
+  private race(crew: Member[], now: number) {
+    const clock = this.world.clock(now);
+    if (this.phase === 0) {
+      if (now > this.deadline) return this.finish(false, 'Not everyone made it to the start line.');
+      if (crew.length < this.job.crew) return this.finish(false, 'There is nobody left to race.');
+      return crew.every((m) => this.lined(m)) ? this.next(now) : false;
+    }
+    let changed = false;
+    for (const r of this.racers) {
+      if (r.out || r.time !== null) continue;
+      const m = crew.find((c) => c.id === r.id);
+      if (m && !m.dead && this.world.car(r.car)) continue;
+      r.out = changed = true;
+    }
+    if (this.phase === 1 && clock >= this.go) return this.next(now);
+    if (this.racers.some((r) => !r.out && r.time === null) && clock < this.closes) return changed;
+    const [winner, second] = this.standings();
+    if (!winner || winner.time === null) return this.finish(false, 'Nobody finished the race.');
+    const behind =
+      second && second.time !== null
+        ? `, ${(second.time - winner.time).toFixed(2)} s ahead of ${second.name}`
+        : '';
+    this.finish(true, `${winner.name} won it${behind}.`);
+    this.result!.pay.clear();
+    this.result!.race = { purse: purse(this.racers.length), racers: this.standings() };
+    return true;
+  }
+  /** Everyone in the race, the leader first. */
+  private standings(): RacerState[] {
+    const rank = (r: Racer) => (r.time !== null ? 2 : r.out ? 0 : 1);
+    return [...this.racers]
+      .sort(
+        (a, b) =>
+          rank(b) - rank(a) ||
+          (a.time !== null && b.time !== null ? a.time - b.time : b.progress - a.progress),
+      )
+      .map((r) => ({
+        id: r.id,
+        name: r.name,
+        slot: r.slot,
+        passed: r.tracker.passed,
+        route: r.tracker.route,
+        progress: Math.round(r.progress * 1000) / 1000,
+        time: r.time,
+        out: r.out,
+      }));
+  }
+  /**
+   * A racer's car went from `from` to where they are now: through a gate, perhaps. Judged as
+   * it is reported, a dozen times a second, so a close finish goes to the right car.
+   */
+  moved(member: Member, from: Point, now = Date.now()) {
+    if (this.result || this.job.kind !== 'race' || this.phase !== 2) return false;
+    const racer = this.racers.find((r) => r.id === member.id);
+    if (!racer || racer.out || racer.time !== null || member.dead) return false;
+    const clock = this.world.clock(now);
+    const since = Math.min(0.5, clock - racer.seen);
+    racer.seen = clock;
+    if (member.driving !== racer.car) return false;
+    // Being put back on the road is a jump: it passes nothing on the way.
+    if (Math.hypot(member.x - from.x, member.z - from.z) > SLACK + TOP_SPEED * since) return false;
+    const at = racer.tracker.advance(from, member);
+    racer.progress = racer.tracker.progress(member);
+    if (at === null) return false;
+    if (!racer.tracker.finished) return true;
+    const first = !this.racers.some((r) => r.time !== null);
+    racer.time = Math.max(0, clock - since * (1 - at) - this.go);
+    if (first) {
+      this.closes = Math.min(this.closes, clock + AFTER_WINNER);
+      this.world.award(racer.id, purse(this.racers.length), this.job.xp, this.job.title);
+    }
+    return true;
   }
   private getaway(crew: Member[], now: number) {
     const bank = this.world.bank;
@@ -541,9 +690,10 @@ export class CoopMission {
     if (this.phase === 0) {
       const start = this.job.kind === 'siege' ? PLACES.village : this.job.start;
       const radius = this.job.kind === 'siege' ? 70 : ASSEMBLE;
-      const here = crew.filter((m) => near(m, start, radius)).length;
+      const racing = this.job.kind === 'race';
+      const here = crew.filter((m) => (racing ? this.lined(m) : near(m, start, radius))).length;
       state.target = { ...start, radius };
-      state.progress = `${here} / ${crew.length} here`;
+      state.progress = `${here} / ${crew.length} ${racing ? 'in their cars' : 'here'}`;
       return state;
     }
     switch (this.job.kind) {
@@ -625,6 +775,17 @@ export class CoopMission {
           state.progress = 'Cracking…';
           state.bar = this.bar;
         } else this.carryState(state, PLACES.meridian, 'stash', 'The Meridian');
+        return state;
+      }
+      case 'race': {
+        const clock = this.world.clock(now);
+        state.remaining = Math.max(0, Math.round(this.closes - clock));
+        state.race = {
+          go: this.go,
+          purse: purse(this.racers.length),
+          racers: this.standings(),
+          closes: this.closes,
+        };
         return state;
       }
     }

@@ -9,6 +9,7 @@ export default defineConfig({
     'expansion.spec.ts',
     'buildings.spec.ts',
     'street.spec.ts',
+    'race.spec.ts',
   ],
   workers: 1,
   reporter: 'list',

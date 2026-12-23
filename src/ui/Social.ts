@@ -2,7 +2,7 @@ import type { Multiplayer } from '../net/Multiplayer.js';
 import type { ChatLine, CoopState } from '../../shared/protocol.js';
 import { api } from '../net/Api.js';
 import { element } from './dom.js';
-import { count, dollars } from '../core/format.js';
+import { count, dollars, missionPay } from '../core/format.js';
 
 const HELP = [
   'Enter: chat with everyone in this world.',
@@ -314,7 +314,7 @@ export class Social {
         const title = document.createElement('b');
         title.textContent = mission.title;
         const meta = document.createElement('em');
-        meta.textContent = `${mission.place} · ${dollars(mission.reward)} each · ${mission.xp} XP · up to ${mission.minutes} min`;
+        meta.textContent = `${mission.place} · ${missionPay(mission)} · ${mission.xp} XP · up to ${mission.minutes} min`;
         const tagline = document.createElement('i');
         tagline.textContent = mission.tagline;
         const small = document.createElement('small');
@@ -339,7 +339,8 @@ export class Social {
   }
   private showCoop(coop: CoopState | null) {
     element('coop').classList.toggle('hidden', !coop);
-    element('coop-timer-row').classList.toggle('hidden', !coop);
+    // A race has a clock of its own.
+    element('coop-timer-row').classList.toggle('hidden', !coop || !!coop.race);
     element('coop-progress-row').classList.toggle('hidden', !coop?.progress);
     if (!coop) {
       this.coopEnds = 0;

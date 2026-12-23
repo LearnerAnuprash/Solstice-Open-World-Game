@@ -3,7 +3,7 @@
  * free of imports, so Node and Vite load it unchanged. Everything that arrives from the
  * network is validated with the parsers at the bottom before use.
  */
-export const PROTOCOL_VERSION = 8;
+export const PROTOCOL_VERSION = 9;
 
 /** Money rules both sides keep. */
 export const ECONOMY = Object.freeze({
@@ -331,6 +331,34 @@ export interface CoopState {
   loot?: { x: number; z: number } | null;
   /** Creatures keep coming around this place. */
   siege?: { x: number; z: number; radius: number };
+  /** A race: the grid, the countdown and who is where (see shared/race.ts for the course). */
+  race?: RaceState;
+}
+
+/** One driver in a race, the leader first. */
+export interface RacerState {
+  id: string;
+  name: string;
+  /** Which place on the grid they start from (0 is the front row). */
+  slot: number;
+  /** Gates passed, and the way they took through the split. */
+  passed: number;
+  route: string | null;
+  /** How much of the race is behind them, 0 to 1. */
+  progress: number;
+  /** Seconds from the start to the line, once over it. */
+  time: number | null;
+  /** Down, gone or out of their car's race. */
+  out: boolean;
+}
+export interface RaceState {
+  /** When the lights go green, on the world clock. */
+  go: number;
+  /** What the winner takes. */
+  purse: number;
+  racers: RacerState[];
+  /** When the race is called off for those still driving, on the world clock. */
+  closes: number;
 }
 
 /** Position on a closed loop of points, `s` meters from the first. */
@@ -378,6 +406,8 @@ export interface CrewMission {
   /** The fewest players who can start it. */
   crew: number;
   start: { x: number; z: number };
+  /** A race in the crew's own cars: the winner takes `reward` for every driver in it. */
+  race?: boolean;
 }
 
 export type ServerMessage =
@@ -423,6 +453,8 @@ export type ServerMessage =
   | { type: 'invite'; from: string; name: string }
   | { type: 'coop'; mission: CoopState | null }
   | { type: 'coop-result'; title: string; passed: boolean; detail: string }
+  /** A race is over: everyone in it in the order they finished. */
+  | { type: 'race-result'; title: string; purse: number; racers: RacerState[] }
   | { type: 'reward'; cash: number; xp: number; reason: string }
   /** A crew reward kept back until this player loses the police (0 when it is settled). */
   | { type: 'held'; cash: number; reason: string }

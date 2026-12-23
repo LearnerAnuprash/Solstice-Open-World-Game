@@ -5,6 +5,7 @@ import { Character } from '../src/entities/Character.js';
 import { Input } from '../src/core/Input.js';
 import { Climb, type ClimbEvent } from '../src/game/Climbing.js';
 import { onLadder, type Ladder } from '../src/world/Ladders.js';
+import { withoutPainting } from './helpers/city.js';
 import { HOMES } from '../shared/homes.js';
 import { CORE, WORLD, PASSES, SNOW_LINE, terrainHeight } from '../src/world/Terrain.js';
 import { biomeAt } from '../src/world/Terrain.js';
@@ -15,28 +16,9 @@ import { biomeAt } from '../src/world/Terrain.js';
  */
 let city: City;
 test.beforeAll(() => {
-  // Texture painting is irrelevant to spatial generation; every drawing call is a no-op.
-  const original = Object.getOwnPropertyDescriptor(globalThis, 'document');
-  const context = new Proxy(
-    {
-      getImageData: (_x: number, _y: number, w: number, h: number) => ({
-        data: new Uint8ClampedArray(w * h * 4),
-      }),
-      createLinearGradient: () => ({ addColorStop() {} }),
-      createRadialGradient: () => ({ addColorStop() {} }),
-    } as Record<string | symbol, unknown>,
-    { get: (target, key) => (key in target ? target[key] : () => undefined), set: () => true },
-  );
-  Object.defineProperty(globalThis, 'document', {
-    configurable: true,
-    value: { createElement: () => ({ width: 0, height: 0, getContext: () => context }) },
-  });
-  try {
+  withoutPainting(() => {
     city = new City(new THREE.Scene());
-  } finally {
-    if (original) Object.defineProperty(globalThis, 'document', original);
-    else Reflect.deleteProperty(globalThis, 'document');
-  }
+  });
 });
 
 const keys = (...codes: string[]) =>
