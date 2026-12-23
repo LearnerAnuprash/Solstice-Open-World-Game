@@ -502,7 +502,9 @@ export class Agents {
           const moving = Math.min(1, Math.abs(vehicle?.speed ?? character.speed) / 14);
           const chance = agent.accuracy * (1 - reach / (agent.range * 1.15)) * (1 - moving * 0.55);
           const hit = Math.random() < chance;
-          if (hit) character.vitals.damage(agent.damage * (vehicle ? 0.6 : 1), 'attack');
+          // Armor plate stops bullets.
+          if (hit && !vehicle?.armor)
+            character.vitals.damage(agent.damage * (vehicle ? 0.6 : 1), 'attack');
           const miss = hit ? 0 : 1.2 + Math.random() * 1.5;
           const end = aimPoint
             .clone()

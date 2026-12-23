@@ -124,7 +124,9 @@ export class HUD {
     ui.armorMeter.classList.toggle('empty', armor <= 0);
     setStyle(ui.stamina, 'width', percent(stamina));
     ui.staminaMeter.classList.toggle('full', stamina >= 99.5);
+    // A tank's gun has a sight of its own, but no rounds to count here.
     const onFoot = !vehicle;
+    const tank = !!vehicle?.armor;
     const weapon = arsenal.weapon;
     ui.weaponInfo.classList.toggle('hidden', !onFoot || dead);
     setText(ui.weaponName, weapon.name);
@@ -142,9 +144,9 @@ export class HUD {
     );
     const scoped = onFoot && !dead && character.aiming && arsenal.slot === SNIPER;
     ui.scope.classList.toggle('hidden', !scoped);
-    ui.crosshair.classList.toggle('hidden', !onFoot || dead || scoped);
+    ui.crosshair.classList.toggle('hidden', !(onFoot || tank) || dead || scoped);
     ui.crosshair.classList.toggle('aiming', character.aiming);
-    ui.hitMarker.classList.toggle('hidden', combat.hitMarker <= 0 || !onFoot);
+    ui.hitMarker.classList.toggle('hidden', combat.hitMarker <= 0 || !(onFoot || tank));
     setText(ui.hitMarker, combat.lastHit);
     ui.deathNotice.classList.toggle('hidden', !dead);
     setText(ui.respawn, `Back at the hospital in ${Math.ceil(respawn || 3)}`);
@@ -284,9 +286,10 @@ export class HUD {
   ) {
     this.driveInfo.classList.toggle('hidden', !vehicle);
     if (vehicle) {
-      const { air } = vehicle;
-      this.driveInfo.classList.toggle('flying', !!air);
-      if (air) setText(this.flight, air.status());
+      // What flies and what is armored show their own state, and their hull for the nitro.
+      const machine = vehicle.air ?? vehicle.armor;
+      this.driveInfo.classList.toggle('flying', !!machine);
+      if (machine) setText(this.flight, machine.status());
       const speed = Math.round(Math.abs(vehicle.speed) * 3.6);
       setText(this.speed, String(speed));
       setText(
@@ -298,7 +301,7 @@ export class HUD {
             : // A bike's own gearbox, which its dash and engine note follow too.
               String(vehicle.gearbox?.gear ?? Math.min(6, 1 + Math.floor(speed / 35))),
       );
-      setStyle(this.nitro, 'width', percent(air ? air.condition : vehicle.nitro));
+      setStyle(this.nitro, 'width', percent(machine ? machine.condition : vehicle.nitro));
       setText(this.vehicleName, vehicle.name);
     }
     setText(this.districtLabel, district);

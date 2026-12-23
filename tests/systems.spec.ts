@@ -173,7 +173,7 @@ test('regional terrain keeps the city flat, changes elevation and grounds every 
     for (let i = 0; i < 120; i++) car.update(1 / 60, drive, world);
     expect(car.position.y).toBeCloseTo(terrainHeight(car.position.x, car.position.z) + 0.05);
     expect(Math.abs(car.mesh.rotation.x)).toBeGreaterThan(0.001);
-    expect(car.wheels.length).toBe(VEHICLE_TYPES[kind].role === 'bike' ? 2 : 4);
+    expect(car.wheels.length).toBe({ bike: 2, armor: 0 }[VEHICLE_TYPES[kind].role as string] ?? 4);
     speeds.set(kind, car.speed);
   }
   // Supercars out-climb service vehicles, which out-climb the delivery van.

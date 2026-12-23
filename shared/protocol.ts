@@ -54,7 +54,7 @@ export const LIMITS = Object.freeze({
   copCars: 8,
   copOfficers: 16,
   /** How many entries POLICE_KINDS and OFFICER_KITS have (this file imports nothing). */
-  copKinds: 4,
+  copKinds: 5,
   copKits: 5,
   /** Hits on creatures and gunmen a player can land in a second. */
   creatureHits: 25,
@@ -86,8 +86,10 @@ export function hourAt(start: number, seconds: number) {
 /** Passenger seats besides the driver's. */
 /** Kinds that fly: they are tilted by their pilots, not by the ground. */
 export const flies = (kind: string) => kind === 'helicopter' || kind === 'plane';
+/** A tank: on tracks, with a gun that points where its driver looks. */
+export const armored = (kind: string) => kind === 'panzer';
 export const twoWheeled = (kind: string) => kind === 'motorcycle' || kind === 'policebike';
-export const passengerSeats = (kind: string) => (twoWheeled(kind) ? 1 : 3);
+export const passengerSeats = (kind: string) => (twoWheeled(kind) || armored(kind) ? 1 : 3);
 
 export interface Appearance {
   body: string;
@@ -179,6 +181,8 @@ export interface ClimbPose {
 export interface CopSnapshot {
   cars: number[];
   officers: number[];
+  /** Where each tank among the cars points its gun, in their order: yaw and pitch. */
+  guns?: number[];
 }
 
 /** How an aircraft is tilted (radians) and how fast its engine turns (0 to 1). */
@@ -513,6 +517,8 @@ export type ServerMessage =
   /** The street people player `id` is fighting (BRAWL_FIELDS per entry). */
   | { type: 'brawl'; id: string; list: number[] }
   /** Another player hurt an officer who is after this one, at (x, z). */
+  /** Another player's shell on its way; `live` if it may hurt this one. */
+  | { type: 'shell'; from: number[]; way: number[]; live: boolean }
   | { type: 'cop-hit'; x: number; z: number; damage: number }
   /** A car nobody is driving any more, still rolling. */
   | ({ type: 'car-roll'; id: string; speed: number } & CarPose)
@@ -555,6 +561,8 @@ export type ClientMessage =
   /** This player hurt guard or King `i`. */
   | { type: 'gunman-hit'; i: number; damage: number }
   /** This player hurt an officer who is after player `owner`, at (x, z). */
+  /** A tank fired: this player's own, or (`police`) the one after them. */
+  | { type: 'shell'; from: number[]; way: number[]; police: boolean }
   | { type: 'cop-hit'; owner: string; x: number; z: number; damage: number }
   /** This player killed one of a shop's or the bank's staff. */
   | { type: 'staff-down'; id: string }
@@ -644,8 +652,8 @@ export function parseState(m: Obj): PlayerState | null {
       kind: m.vehicle.kind,
       color: (m.vehicle.color as number) & 0xffffff,
     };
-  else if (carId(m.ride)) {
-    state.ride = m.ride;
+  else if (carId(m.ride)) state.ride = m.ride;
+  if (state.ride || armored(state.vehicle?.kind ?? '')) {
     const aim = m.aim;
     if (isObj(aim) && finite(aim.yaw) && finite(aim.pitch))
       state.aim = {
@@ -727,7 +735,9 @@ function parseCops(v: unknown): CopSnapshot | null {
     rows.every((n, i) => (i + 1) % size || (Number.isInteger(n) && n >= 0 && n < length));
   if (!listed(cars, COP_CAR, LIMITS.copKinds)) return null;
   if (!listed(officers, COP_OFFICER, LIMITS.copKits)) return null;
-  return cars.length || officers.length ? { cars, officers } : null;
+  if (!cars.length && !officers.length) return null;
+  const guns = v.guns === undefined ? null : numbers(v.guns, 2, LIMITS.copCars);
+  return guns ? { cars, officers, guns } : { cars, officers };
 }
 
 function parseAttitude(v: unknown): Attitude | null {
@@ -960,6 +970,10 @@ export function parseClientMessage(raw: unknown): ClientMessage | null {
     case 'gunman-hit':
       return finite(m.i) && Number.isInteger(m.i) && m.i > 0 && finite(m.damage)
         ? { type: 'gunman-hit', i: m.i, damage: Math.max(0, Math.min(250, m.damage)) }
+        : null;
+    case 'shell':
+      return vec3(m.from) && vec3(m.way)
+        ? { type: 'shell', from: m.from as number[], way: m.way as number[], police: !!m.police }
         : null;
     case 'cop-hit':
       return str(m.owner, 64) && finite(m.x) && finite(m.z) && finite(m.damage)

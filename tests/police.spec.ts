@@ -58,7 +58,8 @@ test('more stars bring bikes, then interceptors, then the tactical team', () => 
   expect(sent[3]!.has('swat')).toBe(true);
   expect(missing(2, ['police'])).toBe('policebike');
   expect(missing(2, ['policebike', 'police'])).toBeNull();
-  expect(missing(5, ['interceptor', 'policebike'])).toBe('interceptor');
+  expect(missing(5, ['interceptor', 'policebike'])).toBe('panzer');
+  expect(missing(5, ['panzer', 'interceptor', 'policebike', 'swat'])).toBe('interceptor');
   // Everyone they bring has a real weapon and fits in one snapshot.
   for (let level = 1; level <= 5; level++) {
     const crew = response(level).flatMap((kind) => crewOf(kind, level));

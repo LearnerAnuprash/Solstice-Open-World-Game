@@ -1245,6 +1245,34 @@ describe('shared world', () => {
     maya.move(0, 0);
   });
 
+  test('a tank’s shells reach those nearby, and only a tank fires them', async () => {
+    const from = [5, 2, 5],
+      way = [0, 0, -1];
+    maya.move(0, 0);
+    leo.move(30, 0);
+    await sleep(50);
+    leo.messages.length = 0;
+    maya.send({ type: 'shell', from, way, police: false });
+    maya.send({ type: 'shell', from, way, police: true });
+    await sleep(100);
+    assert.ok(!leo.messages.some((m) => m.type === 'shell'), 'nobody on foot fires a tank');
+    maya.move(0, 0, {
+      wanted: 5,
+      cops: { cars: [10, 0, 5, 1, 0, 4], officers: [], guns: [1, 0.1] },
+    });
+    maya.send({ type: 'shell', from, way, police: true });
+    assert.deepEqual((await leo.next('state', (m) => !!m.cops)).cops?.guns, [1, 0.1]);
+    assert.deepEqual(await leo.next('shell'), { type: 'shell', from, way, live: true });
+    maya.move(0, 0, {
+      vehicle: { id: 'maya.77', kind: 'panzer', color: 1 },
+      aim: { yaw: 0.5, pitch: 0.1 },
+    });
+    maya.send({ type: 'shell', from, way, police: false });
+    assert.deepEqual((await leo.next('state', (m) => !!m.aim)).aim, { yaw: 0.5, pitch: 0.1 });
+    assert.equal((await leo.next('shell')).way[2], -1);
+    maya.move(0, 0);
+  });
+
   test('traffic and creatures are the server’s: everyone nearby sees the same ones', async () => {
     const world = instance.hub.worlds[0];
     const mayaId = [...world.players.values()].find((p) => p.name === 'Maya')!.id;

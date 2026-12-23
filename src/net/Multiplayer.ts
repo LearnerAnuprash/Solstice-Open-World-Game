@@ -282,6 +282,21 @@ export class Multiplayer {
   onCarRemoved: ((vehicle: Vehicle) => void) | null = null;
   /** An aircraft blew up here. */
   onWreck: ((at: THREE.Vector3, vehicle: Vehicle | null) => void) | null = null;
+  /** Another player's tank, or the police's after them, fired. */
+  onShell: ((from: THREE.Vector3, way: THREE.Vector3, live: boolean) => void) | null = null;
+  shell(from: THREE.Vector3, way: THREE.Vector3, police: boolean) {
+    this.send({ type: 'shell', from: from.toArray(), way: way.toArray(), police });
+  }
+  /** Tell whoever the police tank at (x, z) is after that a blast hit it. */
+  hitArmor(x: number, z: number, direct: boolean) {
+    for (const [owner, remote] of this.remotes)
+      if (
+        remote.police?.cars.some(
+          ({ car }) => car.armor && Math.hypot(car.position.x - x, car.position.z - z) < 0.1,
+        )
+      )
+        this.send({ type: 'cop-hit', owner, x, z, damage: direct ? 250 : 200 });
+  }
   /** Any shared car went away, ours included. */
   onCarGone: ((id: string, vehicle: Vehicle) => void) | null = null;
   /** Seats changed: the game checks whether it still has the one it thinks it has. */
@@ -577,6 +592,13 @@ export class Multiplayer {
       case 'shot':
         this.onShot?.(new THREE.Vector3(...message.from), new THREE.Vector3(...message.to));
         return;
+      case 'shell':
+        this.onShell?.(
+          new THREE.Vector3(...message.from),
+          new THREE.Vector3(...message.way),
+          message.live,
+        );
+        return;
       case 'hit': {
         // A blade or fist in their hand: a blow the guard may turn, from where they stand.
         const remote = this.remotes.get(message.id);
@@ -793,6 +815,8 @@ export class Multiplayer {
         vehicle.angle = driver.angle;
         vehicle.speed = driver.speed;
         if (vehicle.air) Object.assign(vehicle.air, driver.air, { grounded: false });
+        const gun = driver.samples.at(-1)?.aim;
+        if (gun) vehicle.armor?.aim(gun.yaw, gun.pitch);
         vehicle.steering = damp(
           vehicle.steering,
           clamp(
@@ -905,11 +929,7 @@ export class Multiplayer {
       avatar.root.visible = !seated || inside;
       // On a bike's pillion with a gun, they turn in the seat to point it where they aim.
       const gunner =
-        inside &&
-        (!!car.vehicle.bike || !!car.vehicle.air) &&
-        !!b.aim &&
-        !!WEAPONS[b.weapon]?.magazine &&
-        !b.dead;
+        inside && car.vehicle.open && !!b.aim && !!WEAPONS[b.weapon]?.magazine && !b.dead;
       remote.weapon.visible = gunner || (!seated && (!climb || climb.perch));
       if (inside)
         seatOccupant(

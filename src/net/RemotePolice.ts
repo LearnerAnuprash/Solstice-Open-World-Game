@@ -73,6 +73,13 @@ export class RemotePolice {
       }
       cruiser.target = target;
     }
+    let gun = 0;
+    for (const { car } of this.cars) {
+      if (!car.armor) continue;
+      const [yaw = 0, pitch = 0] = snapshot.guns?.slice(gun * 2, gun * 2 + 2) ?? [];
+      car.armor.aim(yaw, pitch);
+      gun++;
+    }
     const officers = snapshot.officers.length / COP_OFFICER;
     while (this.officers.length > officers) this.remove(this.officers.pop()!);
     for (let i = 0; i < officers; i++) {

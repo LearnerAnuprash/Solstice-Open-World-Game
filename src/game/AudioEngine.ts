@@ -504,6 +504,18 @@ export class AudioEngine {
   rotor(sound: RotorSound | null) {
     this.helicopter?.update(sound);
   }
+  /** A tank's gun going off: the crack, the thump in the chest, and the roll of it. */
+  cannon(distance: number) {
+    const near = 1 / (1 + distance / 70);
+    const late = Math.min(1.2, distance / 340);
+    this.burst(late, 0.07, 3200, 1.9 * near * near, { q: 0.5 });
+    this.burst(late, 0.5, 95, 3.6 * near, { q: 0.7, sweep: 0.45 });
+    this.burst(late + 0.05, 1.6, 210, 0.9 * near, { q: 0.4, sweep: 0.4, type: 'lowpass' });
+  }
+  /** A tank's sight settling on you. */
+  lockOn() {
+    for (let i = 0; i < 3; i++) setTimeout(() => this.tone(880, 0.09, 0.09, 'square'), i * 190);
+  }
   /** A parachute snatching open. */
   canopy() {
     this.burst(0, 0.5, 300, 0.7, { q: 0.5, sweep: 2.6 });
