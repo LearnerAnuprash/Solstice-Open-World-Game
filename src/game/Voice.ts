@@ -30,6 +30,8 @@ export class Voice {
   private voices: SpeechSynthesisVoice[] = [];
   private speaking: SpeechSynthesisUtterance | null = null;
   private babbleEnd = 0;
+  /** What the line being babbled goes through. */
+  private babbling: GainNode | null = null;
   constructor(private readonly context: () => { audio: AudioContext; out: AudioNode } | null) {
     if (typeof speechSynthesis === 'undefined') return;
     const load = () => {
@@ -48,6 +50,10 @@ export class Voice {
   stop() {
     if (typeof speechSynthesis !== 'undefined' && this.speaking) speechSynthesis.cancel();
     this.speaking = null;
+    // Babble is scheduled ahead, syllable by syllable: cut it off, and let the next line start now.
+    this.babbling?.disconnect();
+    this.babbling = null;
+    this.babbleEnd = 0;
   }
   /** Speak a line; returns the expected duration in seconds. */
   say(text: string, profile: VoiceProfile, volume = 1) {
@@ -95,6 +101,7 @@ export class Voice {
     const gain = audio.createGain();
     gain.gain.value = 0.32 * Math.min(1, volume);
     gain.connect(out);
+    this.babbling = gain;
     let seed = Math.floor(profile.seed * 9973) + text.length;
     const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
     for (let i = 0; i < syllables; i++) {

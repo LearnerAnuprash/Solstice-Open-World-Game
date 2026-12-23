@@ -1498,7 +1498,7 @@ body > .settings {
   transition: width 0.25s ease;
 }
 
-/* Top left: what a key does here, and job offers. */
+/* Top left: what a key does here. */
 .hud-help {
   position: absolute;
   top: 22px;
@@ -1538,38 +1538,6 @@ body > .settings {
   height: 100%;
   background: var(--orange);
 }
-.offer {
-  display: grid;
-  gap: 4px;
-  border-left: 3px solid var(--orange);
-}
-.offer small {
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 2px;
-  color: var(--lime);
-}
-.offer b {
-  font-size: 16px;
-  font-weight: 700;
-}
-.offer > span {
-  font-size: 13.5px;
-  color: #e7f3c9d9;
-}
-.offer-keys {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-top: 6px;
-  font-size: 13px;
-  font-weight: 600;
-}
-.offer-keys kbd + kbd,
-.offer-keys kbd:not(:first-child) {
-  margin-left: 10px;
-}
-
 /* Top right: wanted level, cash, weapon. */
 .hud-status {
   position: absolute;

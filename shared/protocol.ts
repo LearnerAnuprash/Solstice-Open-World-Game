@@ -3,7 +3,7 @@
  * free of imports, so Node and Vite load it unchanged. Everything that arrives from the
  * network is validated with the parsers at the bottom before use.
  */
-export const PROTOCOL_VERSION = 9;
+export const PROTOCOL_VERSION = 10;
 
 /** Money rules both sides keep. */
 export const ECONOMY = Object.freeze({
@@ -477,8 +477,6 @@ export type ServerMessage =
   /** Gunman `i` fired at `target`; `damage` is 0 for a miss. */
   | { type: 'gunfire'; i: number; to: number[]; target: string; damage: number }
   /** A guard or a King fell, to player `by`. */
-  /** How many Kings of this player's own Clean Sweep are still standing. */
-  | { type: 'sweep'; left: number }
   | { type: 'gunman-down'; i: number; by: string }
   | { type: 'bank'; bank: BankView }
   | { type: 'drop'; drop: Drop }
@@ -512,8 +510,6 @@ export type ClientMessage =
   | { type: 'crew-leave' }
   | { type: 'crew-start'; mission: string }
   | { type: 'coop-quit' }
-  /** A Clean Sweep begins or ends: the server posts this player's Kings on their lot. */
-  | { type: 'sweep'; on: boolean }
   /** Share a car of your own game; `seat` is where you sit in it, if anywhere. */
   | { type: 'car-claim'; car: CarInfo; seat: 'driver' | 'passenger' | null }
   | { type: 'car-enter'; id: string; seat: 'driver' | 'passenger' }
@@ -929,8 +925,6 @@ export function parseClientMessage(raw: unknown): ClientMessage | null {
             z: within(m.z, 5000),
           }
         : null;
-    case 'sweep':
-      return typeof m.on === 'boolean' ? { type: 'sweep', on: m.on } : null;
     case 'pickup':
       return finite(m.id) && Number.isInteger(m.id) ? { type: 'pickup', id: m.id } : null;
     case 'ped': {

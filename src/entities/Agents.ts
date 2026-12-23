@@ -12,7 +12,7 @@ import type { Vehicle } from './Vehicle.js';
 import { ELBOW_ROOM, MOVES, type MeleeMove } from '../game/Melee.js';
 import { Tumble, placeBody, thrownByCar, type TumblePose } from './Tumble.js';
 
-export type AgentRole = 'clerk' | 'teller' | 'guard' | 'banker' | 'police' | 'gang' | 'contact';
+export type AgentRole = 'clerk' | 'teller' | 'guard' | 'banker' | 'police' | 'gang';
 /**
  * idle: at their post · cower: crouched with hands over head · flee: running from danger ·
  * fight: hunting the player with a gun · arrest: closing in without shooting ·
@@ -105,7 +105,6 @@ const ROLE_OUTFIT: Record<AgentRole, OutfitStyle | null> = {
   banker: { ...UNIFORMS.teller, peasant: 3 },
   clerk: UNIFORMS.clerk,
   gang: UNIFORMS.gang,
-  contact: null,
 };
 const FIGHTERS = new Set<AgentRole>(['police', 'guard', 'gang']);
 const eye = new THREE.Vector3(),
@@ -273,10 +272,7 @@ export class Agents {
     // The server decides for its own people.
     if (agent.mode === 'dead' || agent.link) return;
     if (agent.armed) agent.mode = 'fight';
-    else if (agent.role === 'contact') {
-      agent.mode = 'flee';
-      agent.timer = 8;
-    } else agent.mode = 'cower';
+    else agent.mode = 'cower';
     agent.talking = 0;
   }
   /** Alarm every living agent with this tag (a venue, a gang). */
@@ -390,10 +386,7 @@ export class Agents {
         if (agent.position.distanceTo(agent.home) > 0.6)
           this.walk(agent, agent.home.x, agent.home.z, 1.4, dt);
         else {
-          const face =
-            agent.talking > 0 || (agent.role === 'contact' && distance < 6)
-              ? facePlayer
-              : agent.homeAngle;
+          const face = agent.talking > 0 ? facePlayer : agent.homeAngle;
           agent.angle += angleDelta(agent.angle, face) * Math.min(1, dt * 4);
         }
         break;

@@ -706,12 +706,6 @@
           <kbd>E</kbd><span>Get in the car</span>
           <div id="progress" class="help-progress hidden" aria-hidden="true"><span></span></div>
         </div>
-        <div id="offer" class="help-box offer hidden" role="dialog" aria-labelledby="offer-title">
-          <small>JOB OFFER</small>
-          <b id="offer-title"></b>
-          <span id="offer-description"></span>
-          <div class="offer-keys"><kbd>Y</kbd> Accept <kbd>N</kbd> Decline</div>
-        </div>
       </div>
 
       <div id="encounter" class="encounter hidden">
@@ -777,9 +771,6 @@
         <div id="subtitle" class="subtitle hidden" role="status">
           <b id="subtitle-name"></b><span id="subtitle-text"></span>
         </div>
-        <div id="objective" class="objective hidden" role="status">
-          <p id="objective-text"></p>
-        </div>
         <div id="coop" class="objective crew hidden" role="status">
           <p><b id="coop-title"></b><span id="coop-objective"></span></p>
           <div class="hud-bar coop-meter"><span id="coop-bar"></span></div>
@@ -787,9 +778,6 @@
       </div>
 
       <div class="hud-timers">
-        <div class="timer hidden" id="objective-timer-row">
-          <span id="objective-title">MISSION</span><b id="objective-timer">0:00</b>
-        </div>
         <div class="timer hidden" id="coop-progress-row">
           <span id="coop-step">CREW</span><b id="coop-progress"></b>
         </div>
@@ -937,8 +925,8 @@
                 <dd>Horn · emergency lights</dd>
               </div>
               <div>
-                <dt>Y · N</dt>
-                <dd>Accept · decline a job</dd>
+                <dt>Y</dt>
+                <dd>Join a crew · start a race</dd>
               </div>
               <div>
                 <dt>G</dt>

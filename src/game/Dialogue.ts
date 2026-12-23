@@ -3,6 +3,11 @@ import type { Voice, VoiceProfile } from './Voice.js';
 export interface Speaker {
   name: string;
   voice: VoiceProfile;
+  /**
+   * How far away they are now (m), or null once they are dead or gone. Left out for a voice
+   * that is not in the street, such as one on the radio.
+   */
+  away?: () => number | null;
 }
 interface Line {
   speaker: Speaker;
@@ -10,77 +15,55 @@ interface Line {
   /** Hearing distance falloff: 1 = right beside the player. */
   volume: number;
 }
-export interface Offer {
-  title: string;
-  description: string;
-  reward: string;
-  accept: () => void;
-  decline: () => void;
+
+/** How far a voice carries (m): talking, and shouting. */
+export const EARSHOT = 14,
+  SHOUTING = 60;
+/** Alive, and near enough to be heard. */
+function audible({ away, voice }: Speaker) {
+  if (!away) return true;
+  const distance = away();
+  return distance !== null && distance <= (voice.urgent ? SHOUTING : EARSHOT);
 }
 
-/** Queued spoken lines with subtitles, and yes/no offers answered with Y or N. */
+/**
+ * Spoken lines with subtitles, one at a time. A line belongs to whoever says it: once they
+ * are dead, gone or out of earshot it stops, and nothing else they meant to say is heard.
+ */
 export class Dialogue {
   private queue: Line[] = [];
   private current: (Line & { remaining: number }) | null = null;
-  offer: Offer | null = null;
-  private offerDelay = 0;
-  private pendingOffer: Offer | null = null;
   constructor(
-    private readonly voice: Voice,
-    private readonly view: {
-      subtitle: (speaker: string | null, text: string) => void;
-      offer: (offer: Offer | null) => void;
-    },
+    private readonly voice: Pick<Voice, 'say' | 'stop'>,
+    private readonly view: { subtitle: (speaker: string | null, text: string) => void },
   ) {}
   get busy() {
     return !!this.current || this.queue.length > 0;
-  }
-  /** Someone is offering a job, or about to: not to be talked over. */
-  get offering() {
-    return !!(this.offer || this.pendingOffer);
   }
   say(speaker: Speaker, text: string, volume = 1) {
     this.queue.push({ speaker, text, volume });
   }
   /** Interrupt whatever is being said (used for urgent shouts). */
   interrupt(speaker: Speaker, text: string, volume = 1) {
-    this.queue = [];
-    this.current = null;
-    this.voice.stop();
+    this.hush();
     this.say(speaker, text, volume);
   }
-  /** Show a yes/no choice once the queued lines have been spoken. */
-  propose(offer: Offer) {
-    this.pendingOffer = offer;
-    this.offerDelay = 0.3;
-  }
-  answer(yes: boolean) {
-    const offer = this.offer;
-    if (!offer) return false;
-    this.offer = null;
-    this.view.offer(null);
-    if (yes) offer.accept();
-    else offer.decline();
-    return true;
-  }
-  /** Withdraw an unanswered offer (the player walked away or got in trouble). */
-  withdraw() {
-    if (this.offer || this.pendingOffer) {
-      this.offer = this.pendingOffer = null;
-      this.view.offer(null);
-    }
-  }
-  clear() {
+  private hush() {
     this.queue = [];
     this.current = null;
     this.voice.stop();
+  }
+  clear() {
+    this.hush();
     this.view.subtitle(null, '');
-    this.withdraw();
   }
   update(dt: number) {
+    this.queue = this.queue.filter((line) => audible(line.speaker));
     if (this.current) {
       this.current.remaining -= dt;
-      if (this.current.remaining <= 0) {
+      const cut = !audible(this.current.speaker);
+      if (cut) this.voice.stop();
+      if (cut || this.current.remaining <= 0) {
         this.current = null;
         if (!this.queue.length) this.view.subtitle(null, '');
       }
@@ -90,14 +73,6 @@ export class Dialogue {
       const duration = this.voice.say(line.text, line.speaker.voice, line.volume);
       this.current = { ...line, remaining: duration };
       this.view.subtitle(line.speaker.name, line.text);
-    }
-    if (this.pendingOffer && !this.busy) {
-      this.offerDelay -= dt;
-      if (this.offerDelay <= 0) {
-        this.offer = this.pendingOffer;
-        this.pendingOffer = null;
-        this.view.offer(this.offer);
-      }
     }
   }
 }

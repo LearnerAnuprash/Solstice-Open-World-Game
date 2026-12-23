@@ -14,7 +14,7 @@ import { drawPictogram, type PictogramName } from './Pictograms.js';
 import { element } from './dom.js';
 import { titleCase } from '../core/format.js';
 
-/** Something to mark on the map: a job, a mission target, the police, another player. */
+/** Something to mark on the map: a mission target, the police, another player. */
 export interface Blip extends Position2D {
   color: string;
   /** A short glyph drawn inside the icon. */
@@ -63,13 +63,6 @@ export const LEGEND: readonly {
     icon: 'marker',
     title: 'Your marker',
     detail: 'Right click marks the middle of the map; a line leads there.',
-  },
-  {
-    color: '#ffd34d',
-    label: '!',
-    icon: 'job',
-    title: 'Job',
-    detail: 'Someone with work for you. Walk up and talk.',
   },
   {
     color: '#ff9f43',

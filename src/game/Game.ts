@@ -61,7 +61,6 @@ import { HOME_PRICE } from '../../shared/homes.js';
 import { BRAWL_FIELDS, PATROL_CARS, TRAFFIC_CARS } from '../../shared/npcs.js';
 import { Voice, type VoiceMode } from './Voice.js';
 import { Dialogue, LINES, pick, type Speaker } from './Dialogue.js';
-import { MissionBoard, type MissionWorld } from './Missions.js';
 import * as THREE from 'three';
 import { Multiplayer } from '../net/Multiplayer.js';
 import type { VoiceMode as VoiceChatMode } from '../net/VoiceChat.js';
@@ -133,7 +132,7 @@ const NAMES = [
 ];
 
 /** Orchestrates systems; each system owns its geometry, state, and update logic. */
-export class Game implements MissionWorld {
+export class Game {
   readonly referenceAssets = new ReferenceAssets();
   readonly worldAssets = new WorldAssets();
   private appearancePicker: AppearancePicker | null = null;
@@ -196,7 +195,6 @@ export class Game implements MissionWorld {
   readonly voice = new Voice(() => this.audio.voiceOutput());
   readonly dialogue = new Dialogue(this.voice, {
     subtitle: (name, text) => this.hud.subtitle(name, text),
-    offer: (offer) => this.hud.offer(offer),
   });
   readonly net = new Multiplayer(this.graphics.scene, {
     snapshot: () => this.netSnapshot(),
@@ -243,7 +241,6 @@ export class Game implements MissionWorld {
       blending: THREE.AdditiveBlending,
     }),
   );
-  readonly missions: MissionBoard;
   readonly input = new Input(
     (action) => this.action(action),
     () =>
@@ -286,7 +283,6 @@ export class Game implements MissionWorld {
   /** Looking down the sniper's scope last frame. */
   private scoped = false;
   private ambientTimer = 0;
-  private favorCooldown = 40;
   private readonly talkedTo = new Map<number, number>();
   private readonly shouted = new Set<number>();
   private lastShout = 0;
@@ -333,7 +329,6 @@ export class Game implements MissionWorld {
     this.voice.mode = this.save.data.voice;
     this.input.sensitivity = this.save.data.sensitivity;
     this.input.aimSensitivity = this.save.data.aimSensitivity;
-    this.missions = new MissionBoard(this, this.save.data.missions);
     this.hud = new HUD({
       play: () => this.start(),
       resume: () => this.setPause(false),
@@ -742,28 +737,6 @@ export class Game implements MissionWorld {
       }
       if (this.riding === car.vehicle && !car.info.passengers.includes(self)) this.leaveRide(false);
     };
-    this.missions.onResult = (mission, state) => {
-      if (state === 'passed') {
-        // Paid now if nobody is after the player, otherwise once the police are lost.
-        const held = mission.reward > 0 && this.wanted.level > 0;
-        this.payout(mission.reward, mission.title);
-        if (mission.xp) this.awardXP(mission.xp);
-        this.hud.banner(
-          'MISSION PASSED',
-          mission.reward
-            ? held
-              ? `${mission.title} · lose the police to collect ${dollars(mission.reward)}`
-              : `${mission.title} · +${dollars(mission.reward)}`
-            : mission.title,
-          'good',
-        );
-        if (mission.id !== 'favor' && !this.save.data.missions.includes(mission.id))
-          this.save.write({ missions: [...this.save.data.missions, mission.id] });
-        this.progressed();
-        this.net.broadcast(`completed ${mission.title}.`);
-        this.audio.checkpoint();
-      } else this.hud.banner('MISSION FAILED', mission.failReason, 'bad');
-    };
     this.net.onShot = (from, to) => {
       this.combat.tracer(from, to);
       this.audio.gunshot(1 - Math.min(1, from.distanceTo(this.focus) / 140));
@@ -909,7 +882,7 @@ export class Game implements MissionWorld {
   /** Whatever they were saying, someone this player just hurt has something else to say. */
   private cryOut(walker: Walker) {
     if (!walker.mine || walker.health <= 0 || this.elapsed - this.lastCry < 3) return;
-    if (this.dialogue.offering || distance2D(walker, this.position) > 25) return;
+    if (distance2D(walker, this.position) > 25) return;
     this.lastCry = this.elapsed;
     const index = this.crowd.walkers.indexOf(walker);
     this.dialogue.interrupt(this.walkerSpeaker(index, true), pick(LINES.hurt), 1);
@@ -1415,19 +1388,15 @@ export class Game implements MissionWorld {
       return;
     }
     if (!this.started || this.paused || this.character.vitals.dead) return;
-    if (action === 'accept' && !this.dialogue.offer && this.social.acceptInvite()) return;
+    if (action === 'accept' && this.social.acceptInvite()) return;
     // A race is started from the driver's seat.
     if (
       action === 'accept' &&
-      !this.dialogue.offering &&
       this.vehicle &&
       (this.session ? this.crewPlay.interact(true) : this.race.practice.start())
     )
       return;
-    if (action === 'accept' || action === 'decline') {
-      this.dialogue.answer(action === 'accept');
-      return;
-    }
+    if (action === 'accept') return;
     if (action === 'emote') {
       if (!this.playEmote())
         this.hud.toast(
@@ -1831,12 +1800,17 @@ export class Game implements MissionWorld {
     return {
       name: agent.name.toUpperCase(),
       voice: { body: agent.appearance.body, seed: (agent.id * 0.6180339) % 1, urgent },
+      away: () => (agent.mode === 'dead' ? null : agent.position.distanceTo(this.focus)),
     };
   }
   private walkerSpeaker(index: number, urgent = false): Speaker {
     return {
       name: NAMES[index % NAMES.length],
       voice: { body: crowdAppearance(index).body, seed: (index * 0.38196) % 1, urgent },
+      away: () => {
+        const walker = this.crowd.walkers[index];
+        return !walker || walker.health <= 0 || walker.away ? null : distance2D(walker, this.focus);
+      },
     };
   }
   earn(amount: number, reason: string) {
@@ -1952,8 +1926,7 @@ export class Game implements MissionWorld {
       );
       return;
     }
-    if (agent.role === 'contact') this.wanted.report(killed ? 2 : 1);
-    else this.wanted.report(killed ? 3 : 2);
+    this.wanted.report(killed ? 3 : 2);
     this.agents.alarm(agent.tag);
   }
   /** When this player killed people the police didn't see (elapsed seconds). */
@@ -2480,9 +2453,6 @@ export class Game implements MissionWorld {
     this.wanted.clear();
     this.police.reset();
     this.dialogue.clear();
-    this.missions.abort(
-      this.character.vitals.dead ? 'You were taken to hospital.' : 'You were arrested.',
-    );
     return fee;
   }
   private busted() {
@@ -2583,6 +2553,7 @@ export class Game implements MissionWorld {
     const krosto = {
       name: 'DR. KROSTO',
       voice: { body: 'male' as const, seed: 0.83, urgent: false },
+      away: () => this.lab?.position.distanceTo(this.focus) ?? null,
     };
     return {
       player: this.character.position,
@@ -2625,10 +2596,9 @@ export class Game implements MissionWorld {
       driller: view.driller && view.driller !== net.self?.id ? net.nameOf(view.driller) : null,
     };
   }
-  /** People talk: passers-by chat, react to guns and cars, and sometimes ask for help. */
+  /** People talk: passers-by chat, and react to guns and cars. */
   private ambient(dt: number) {
     this.ambientTimer -= dt;
-    this.favorCooldown = Math.max(0, this.favorCooldown - dt);
     if (this.ambientTimer > 0 || this.character.vitals.dead) return;
     this.ambientTimer = 0.4;
     const player = this.character.position;
@@ -2644,7 +2614,7 @@ export class Game implements MissionWorld {
       }
       return;
     }
-    if (this.dialogue.busy || this.dialogue.offer) return;
+    if (this.dialogue.busy) return;
     if (this.vehicle) {
       if (Math.abs(this.vehicle.speed) < 14) return;
       const index = this.crowd.nearest(this.vehicle.position, 7);
@@ -2661,17 +2631,8 @@ export class Game implements MissionWorld {
     const index = this.crowd.nearest(player, 3.2);
     if (index < 0 || (this.talkedTo.get(index) ?? -99) > this.elapsed - 45) return;
     this.talkedTo.set(index, this.elapsed);
-    const walker = this.crowd.walkers[index];
     this.crowd.talk(index, 5);
-    const speaker = this.walkerSpeaker(index);
-    if (!this.missions.active && !this.wanted.level && !this.favorCooldown && Math.random() < 0.3) {
-      if (this.missions.favor(speaker, walker)) {
-        this.crowd.talk(index, 14);
-        this.favorCooldown = 120;
-        return;
-      }
-    }
-    this.dialogue.say(speaker, pick(LINES.greeting));
+    this.dialogue.say(this.walkerSpeaker(index), pick(LINES.greeting));
   }
   /** Armed staff, police and gangs shout as they open fire. */
   private shouts() {
@@ -2909,7 +2870,6 @@ export class Game implements MissionWorld {
       }
       this.settleLoot();
       this.arrests(dt);
-      this.missions.update(dt);
       this.crewPlay.update(dt);
       this.race.update(dt);
       this.updateWaypoint(dt);
@@ -3050,25 +3010,7 @@ export class Game implements MissionWorld {
     }
   }
   private blips(): Blip[] {
-    const blips: Blip[] = this.missions.blips.map((p) => ({
-      ...p,
-      color: '#ffd34d',
-      label: '!',
-      title: 'Job',
-      detail: 'Someone here has work for you. Walk up and talk.',
-    }));
-    const target = this.missions.active?.target;
-    if (target)
-      blips.push({
-        x: target.x,
-        z: target.z,
-        color: '#89e9df',
-        ring: true,
-        label: '◎',
-        edge: true,
-        title: this.missions.active!.title,
-        detail: this.missions.active!.objective,
-      });
+    const blips: Blip[] = [];
     const flash = Math.floor(this.elapsed * 4) % 2 ? '#ff5a5a' : '#5a8cff';
     for (const unit of this.police.units)
       blips.push({
@@ -3135,17 +3077,13 @@ export class Game implements MissionWorld {
     this.routeTimer = 0.5;
     const marker = this.minimap.waypoint;
     const crew = this.crewPlay.target;
-    const job = this.missions.active?.target;
-    const goal = marker ?? crew ?? job ?? null;
+    const goal = marker ?? crew ?? null;
     if (!goal || distance2D(this.position, goal) < 12) {
       this.minimap.setRoute(null);
       return;
     }
     this.roads ??= new RoadGraph(this.city.countryRoads);
-    this.minimap.setRoute(
-      this.roads.route(this.position, goal),
-      marker ? '#e07dff' : crew ? CREW_COLOR : '#89e9df',
-    );
+    this.minimap.setRoute(this.roads.route(this.position, goal), marker ? '#e07dff' : CREW_COLOR);
   }
   private frame(time: number) {
     if (!this.running) return;
@@ -3244,7 +3182,6 @@ export class Game implements MissionWorld {
         (this.vehicle || this.character.vitals.dead || !this.heists.shopAt(this.character.position))
       )
         this.rack.close();
-      this.hud.objective(this.missions.active);
       this.hud.updateProgress(this.progression, this.monsters, this.position);
     }
     // The minimap turns with the player, so it redraws smoothly rather than with the HUD.
@@ -3363,8 +3300,7 @@ export class Game implements MissionWorld {
       30,
       (a) => a.role !== 'police' && a.role !== 'gang' && a.mode === 'idle',
     ))
-      if (agent.role !== 'contact' || agent.position.distanceTo(at) < 15)
-        this.agents.provoke(agent);
+      this.agents.provoke(agent);
     if (this.combat.lastShot) this.net.shot(this.combat.lastShot.from, this.combat.lastShot.to);
   }
   /** Riding on a bike's pillion with a gun in hand: the passenger who can shoot. */
@@ -3542,10 +3478,6 @@ export class Game implements MissionWorld {
       wanted: this.wanted.level,
       policeUnits: this.police.units.length,
       agents: this.agents.list.map((a) => ({ role: a.role, mode: a.mode, tag: a.tag })),
-      mission: this.missions.active
-        ? { id: this.missions.active.id, objective: this.missions.active.objective }
-        : null,
-      offer: this.dialogue.offer?.title ?? null,
       vaultOpen: this.heists.vaultOpen,
       prompt: this.prompt?.text ?? null,
       ladder: this.climb.ladder
