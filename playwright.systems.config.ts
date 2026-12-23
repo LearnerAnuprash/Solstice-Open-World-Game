@@ -15,6 +15,7 @@ export default defineConfig({
     'plane.spec.ts',
     'police.spec.ts',
     'tank.spec.ts',
+    'missions.spec.ts',
   ],
   workers: 1,
   reporter: 'list',

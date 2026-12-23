@@ -16,6 +16,7 @@ import type { Position2D } from '../core/types.js';
 import { missionPay } from '../core/format.js';
 import type { Prompt } from './Heists.js';
 import type { Wanted } from './Police.js';
+import { WEAPONS, type Arsenal } from './Weapons.js';
 
 /** What crew missions need from the game. */
 export interface CrewWorld {
@@ -30,6 +31,7 @@ export interface CrewWorld {
   readonly body: { x: number; y: number; z: number; angle: number };
   readonly holding: boolean;
   readonly stage: MissionScene;
+  readonly arsenal: Arsenal;
   /** A voice on the radio. */
   radio(who: string, text: string): void;
   dress(vehicle: Vehicle): void;
@@ -173,6 +175,10 @@ export class CrewPlay {
       }
     }
     if (!coop) this.alarmed = '';
+    const { arsenal } = this.world;
+    if (coop?.lend === undefined) arsenal.giveBack();
+    else if (arsenal.lend(coop.lend))
+      this.world.toast(`${WEAPONS[coop.lend].name} on loan · yours until the job is done`);
     const line = coop?.radio;
     if (line && line.id !== this.heard) this.world.radio(line.who, line.text);
     this.heard = line?.id ?? '';
@@ -319,6 +325,7 @@ export class CrewPlay {
     for (const marker of this.starts.values()) marker.visible = false;
     this.world.monsters.siege = null;
     this.world.stage.clear();
+    this.world.arsenal.giveBack();
     this.heard = '';
     this.loot.visible = false;
     if (this.truck) {

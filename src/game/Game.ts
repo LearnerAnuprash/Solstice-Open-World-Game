@@ -484,6 +484,7 @@ export class Game {
       get holding() {
         return game.input.has('KeyE') && !game.character.vitals.dead;
       },
+      arsenal: this.character.arsenal,
       stage: new MissionScene(this.graphics.scene, this.city, this.agents, () =>
         this.assetsReady ? this.referenceAssets : null,
       ),
@@ -3638,8 +3639,9 @@ export class Game {
     // A race lines up where its marker stands: its light would be in everyone's eyes.
     const lined =
       this.net.coop?.id === 'race' && !!target && distance2D(target, this.position) < 45;
-    // A gate shows itself.
-    this.coopBeacon.visible = !!target && !lined && !this.net.coop?.marks?.some((m) => m.gate);
+    // A gate shows itself, and nobody can pick out a coat through a pillar of light.
+    const plain = this.net.coop?.marks?.some((m) => m.gate || m.prop === 'podium');
+    this.coopBeacon.visible = !!target && !lined && !plain;
     if (target) {
       this.coopBeacon.position.set(
         target.x,

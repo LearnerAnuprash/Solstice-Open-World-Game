@@ -9,6 +9,8 @@ import { flaskMesh, KROSTO_LOOKS } from './Lab.js';
 import { SNIPER, WEAPONS } from './Weapons.js';
 
 type Prop = NonNullable<MissionMark['prop']>;
+/** Too big, or too well bolted down, to go when the crew is done with it. */
+const STAYS = new Set<Prop>(['panel', 'machine', 'podium']);
 const FLASKS = [0xff4f4f, 0x3fa9ff, 0x47e08a, 0xffc23d, 0xc070ff];
 
 const steel = new THREE.MeshStandardMaterial({ color: 0x59626b, metalness: 0.7, roughness: 0.4 }),
@@ -16,6 +18,9 @@ const steel = new THREE.MeshStandardMaterial({ color: 0x59626b, metalness: 0.7, 
   wood = new THREE.MeshStandardMaterial({ color: 0x8a6a42, roughness: 0.9 }),
   paper = new THREE.MeshStandardMaterial({ color: 0xf2ecdc, roughness: 0.95 }),
   orange = new THREE.MeshStandardMaterial({ color: 0xff6a1f, roughness: 0.5 }),
+  red = new THREE.MeshStandardMaterial({ color: 0x8f1d24, roughness: 0.9 }),
+  navy = new THREE.MeshStandardMaterial({ color: 0x1b2a4d, roughness: 0.9 }),
+  gold = new THREE.MeshStandardMaterial({ color: 0xd9a93a, metalness: 0.6, roughness: 0.35 }),
   glow = new THREE.MeshStandardMaterial({
     color: 0x47e08a,
     emissive: 0x47e08a,
@@ -79,6 +84,23 @@ function build(prop: Prop, index: number, assets: ReferenceAssets | null) {
       for (let i = 0; i < 6; i++)
         group.add(box(0.08, 0.08, 0.03, i % 3 ? glow : orange, -0.3 + i * 0.12, 0.8, 0.27));
       break;
+    case 'podium': {
+      // A carpet, a lectern with its seal, and a row of the republic's banners behind.
+      group.add(box(15, 0.05, 6, red));
+      group.add(
+        box(0.8, 1.15, 0.5, wood, 0, undefined, 3.2),
+        box(0.96, 0.07, 0.62, dark, 0, 1.18, 3.2),
+      );
+      group.add(box(0.4, 0.4, 0.03, gold, 0, 0.75, 3.46));
+      for (const x of [-0.12, 0.12]) group.add(drum(0.012, 0.35, dark, x, 1.38, 3.2));
+      for (let i = 0; i < 6; i++) {
+        const x = -6.5 + i * 2.6;
+        group.add(drum(0.05, 4.6, steel, x, 2.3, -3.4), drum(0.09, 0.09, gold, x, 4.64, -3.4));
+        group.add(box(1.5, 2.7, 0.04, i % 2 ? navy : red, x + 0.8, 3.1, -3.4));
+        group.add(box(1.5, 0.34, 0.05, gold, x + 0.8, 3.1, -3.4));
+      }
+      break;
+    }
     case 'recorder':
       group.add(box(0.75, 0.3, 0.4, orange), drum(0.14, 0.34, orange, 0.5, 0.17, 0));
       group.add(box(0.76, 0.05, 0.41, paper, 0, 0.17));
@@ -179,8 +201,7 @@ export class MissionScene {
       material.color.setHex(mark.done ? 0x47e08a : 0xff9f43);
       material.opacity = mark.done ? 0.5 : 0.6 + Math.sin(this.time * 4) * 0.25;
       // Picked up, or used up; what cannot be carried off stays.
-      if (item.prop)
-        item.prop.visible = !mark.done || mark.prop === 'panel' || mark.prop === 'machine';
+      if (item.prop) item.prop.visible = !mark.done || STAYS.has(mark.prop!);
     });
     for (const [key, item] of [...this.shown]) if (!keep.has(key)) this.drop(key, item);
     this.bring(coop, carrier);
