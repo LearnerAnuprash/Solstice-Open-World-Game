@@ -1878,6 +1878,25 @@ body > .settings {
   background: var(--lime);
 }
 
+.coop-tell {
+  margin-top: 6px !important;
+  color: #ffe7b0;
+  font-size: 14px;
+}
+.coop-tell.hidden {
+  display: none;
+}
+#coop-gauge .hud-bar {
+  width: 130px;
+  height: 6px;
+}
+#coop-gauge .hud-bar span {
+  background: var(--lime);
+}
+#coop-gauge.bad .hud-bar span {
+  background: #ff5a4f;
+}
+
 /* Bottom right: timers and the speedometer. */
 .hud-timers {
   position: absolute;

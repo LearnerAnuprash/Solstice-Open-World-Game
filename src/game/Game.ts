@@ -55,7 +55,8 @@ import { meleeWeapon, STRIKE, WHOOSH } from './Melee.js';
 import { Wanted, Police } from './Police.js';
 import { Boarding } from './Boarding.js';
 import { Coasting } from './Coasting.js';
-import { Gunmen } from './Gunmen.js';
+import { Gunmen, MISSION_TAG } from './Gunmen.js';
+import { MissionScene } from './MissionScene.js';
 import { DROPPED_ROUNDS, PISTOL, Pickups } from './Pickups.js';
 import { Shifts } from './Shifts.js';
 import { Wounds } from './Wounds.js';
@@ -476,6 +477,24 @@ export class Game {
       get onFoot() {
         return !game.vehicle && !game.riding;
       },
+      get body() {
+        const { x, y, z } = game.character.position;
+        return { x, y, z, angle: game.character.angle };
+      },
+      get holding() {
+        return game.input.has('KeyE') && !game.character.vitals.dead;
+      },
+      stage: new MissionScene(this.graphics.scene, this.city, this.agents, () =>
+        this.assetsReady ? this.referenceAssets : null,
+      ),
+      radio: (who, text) => {
+        // Every voice its own, the same each time.
+        const seed = ([...who].reduce((n, c) => n + c.charCodeAt(0), 0) * 0.6180339) % 1;
+        this.dialogue.interrupt(
+          { name: `${who} · RADIO`, voice: { body: 'male', seed, urgent: false } },
+          text,
+        );
+      },
       dress: (vehicle) => {
         if (this.assetsReady) this.referenceAssets.dressVehicle(vehicle);
       },
@@ -567,7 +586,7 @@ export class Game {
       }
     }
     if (this.character.emote && !car) state.emote = this.character.emote;
-    if (this.heists.drilling && !state.dead && !car) state.drill = true;
+    if ((this.heists.drilling || this.crewPlay.working) && !state.dead && !car) state.drill = true;
     const cops = this.copSnapshot();
     if (cops) state.cops = cops;
     return state;
@@ -898,7 +917,7 @@ export class Game {
     };
     this.net.onGunmanDown = (i, mine) => {
       const agent = this.gunmen.down(i);
-      if (agent && mine) this.crime('agent', true, agent);
+      if (agent && mine && agent.tag !== MISSION_TAG) this.crime('agent', true, agent);
     };
     // Another player's fight with the officers after this one, and this one's with theirs.
     this.net.onCopHit = (x, z, damage) => {
@@ -2943,7 +2962,15 @@ export class Game {
       this.shouted.add(agent.id);
       this.lastShout = this.elapsed;
       const lines =
-        agent.role === 'police' ? LINES.police : agent.role === 'gang' ? LINES.gang : LINES.guard;
+        agent.role === 'police'
+          ? LINES.police
+          : agent.tag === MISSION_TAG
+            ? agent.role === 'gang'
+              ? LINES.merc
+              : LINES.agent
+            : agent.role === 'gang'
+              ? LINES.gang
+              : LINES.guard;
       this.dialogue.interrupt(
         this.speaker(agent, true),
         pick(lines),
@@ -3126,6 +3153,7 @@ export class Game {
         !this.vehicle && !this.riding,
         this.elapsed,
       );
+      if (this.lab) this.lab.away = !!this.net.coop?.guest;
       this.lab?.update(dt, this.labContext());
       this.boutique.update(this.position);
       const crew = this.riding
@@ -3610,7 +3638,8 @@ export class Game {
     // A race lines up where its marker stands: its light would be in everyone's eyes.
     const lined =
       this.net.coop?.id === 'race' && !!target && distance2D(target, this.position) < 45;
-    this.coopBeacon.visible = !!target && !lined;
+    // A gate shows itself.
+    this.coopBeacon.visible = !!target && !lined && !this.net.coop?.marks?.some((m) => m.gate);
     if (target) {
       this.coopBeacon.position.set(
         target.x,

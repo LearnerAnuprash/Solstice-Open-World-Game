@@ -200,6 +200,14 @@ export const UNIFORMS = {
   /** The cheerleaders at the crew race: a matching kit in the race's red. */
   cheer: { parts: PEASANT, peasant: 1, tint: 0xff6a55 },
   gang: { parts: [...SCOUT, 'ranger-hood', 'ranger-bracers'], ranger: 2 },
+  /** Hired guns: the scout's kit, hooded, in dry colors. */
+  merc: { parts: [...SCOUT, 'ranger-hood', 'ranger-bracers'], ranger: 2, tint: 0xb9a47c },
+  /** Close protection: dark and plain. */
+  agent: {
+    parts: ['peasant-arms', 'ranger-body', 'ranger-legs', 'ranger-boots'],
+    peasant: 1,
+    ranger: 2,
+  },
   doctor: {
     parts: ['labcoat', 'peasant-body', 'peasant-legs', 'peasant-feet'],
     peasant: 2,

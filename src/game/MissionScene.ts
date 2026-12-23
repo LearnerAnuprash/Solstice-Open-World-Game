@@ -1,0 +1,223 @@
+import * as THREE from 'three';
+import type { CoopState, MissionMark } from '../../shared/protocol.js';
+import { UNIFORMS } from '../../shared/outfits.js';
+import type { Agent, Agents } from '../entities/Agents.js';
+import type { ReferenceAssets } from '../assets/ReferenceAssets.js';
+import { weaponModel } from '../entities/WeaponModel.js';
+import type { City } from '../world/City.js';
+import { flaskMesh, KROSTO_LOOKS } from './Lab.js';
+import { SNIPER, WEAPONS } from './Weapons.js';
+
+type Prop = NonNullable<MissionMark['prop']>;
+const FLASKS = [0xff4f4f, 0x3fa9ff, 0x47e08a, 0xffc23d, 0xc070ff];
+
+const steel = new THREE.MeshStandardMaterial({ color: 0x59626b, metalness: 0.7, roughness: 0.4 }),
+  dark = new THREE.MeshStandardMaterial({ color: 0x1b2026, metalness: 0.3, roughness: 0.6 }),
+  wood = new THREE.MeshStandardMaterial({ color: 0x8a6a42, roughness: 0.9 }),
+  paper = new THREE.MeshStandardMaterial({ color: 0xf2ecdc, roughness: 0.95 }),
+  orange = new THREE.MeshStandardMaterial({ color: 0xff6a1f, roughness: 0.5 }),
+  glow = new THREE.MeshStandardMaterial({
+    color: 0x47e08a,
+    emissive: 0x47e08a,
+    emissiveIntensity: 0.45,
+  });
+const box = (
+  w: number,
+  h: number,
+  d: number,
+  material: THREE.Material,
+  x = 0,
+  y = h / 2,
+  z = 0,
+) => {
+  const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), material);
+  mesh.position.set(x, y, z);
+  mesh.castShadow = true;
+  return mesh;
+};
+const drum = (r: number, h: number, material: THREE.Material, x: number, y: number, z: number) => {
+  const mesh = new THREE.Mesh(new THREE.CylinderGeometry(r, r, h, 18), material);
+  mesh.position.set(x, y, z);
+  mesh.castShadow = true;
+  return mesh;
+};
+
+/** What stands at a mark, built from simple parts. */
+function build(prop: Prop, index: number, assets: ReferenceAssets | null) {
+  const group = new THREE.Group();
+  const crate = () => {
+    group.add(box(0.9, 0.7, 0.9, wood));
+    for (const y of [0.09, 0.61]) group.add(box(0.96, 0.1, 0.96, dark, 0, y));
+  };
+  switch (prop) {
+    case 'crate':
+      crate();
+      break;
+    case 'case':
+    case 'papers':
+      group.add(box(0.62, 0.44, 0.18, dark), box(0.2, 0.05, 0.05, steel, 0, 0.47));
+      if (prop === 'papers') group.add(box(0.3, 0.02, 0.42, paper, 0.55, 0.01));
+      break;
+    case 'rifle': {
+      crate();
+      const gun = weaponModel(WEAPONS[SNIPER]!, assets);
+      gun.position.set(0, 0.78, 0.25);
+      gun.rotation.z = Math.PI / 2;
+      group.add(gun);
+      break;
+    }
+    case 'flask': {
+      group.add(box(0.7, 0.8, 0.5, steel));
+      const flask = flaskMesh('round', FLASKS[index % FLASKS.length]!);
+      flask.scale.setScalar(2.6);
+      flask.position.y = 0.8;
+      group.add(flask);
+      break;
+    }
+    case 'panel':
+      group.add(box(1.1, 1.7, 0.5, steel), box(0.86, 0.5, 0.04, dark, 0, 1.25, 0.27));
+      for (let i = 0; i < 6; i++)
+        group.add(box(0.08, 0.08, 0.03, i % 3 ? glow : orange, -0.3 + i * 0.12, 0.8, 0.27));
+      break;
+    case 'recorder':
+      group.add(box(0.75, 0.3, 0.4, orange), drum(0.14, 0.34, orange, 0.5, 0.17, 0));
+      group.add(box(0.76, 0.05, 0.41, paper, 0, 0.17));
+      break;
+    case 'machine': {
+      group.add(box(2.4, 0.3, 1.6, dark));
+      for (const x of [-0.7, 0.7]) {
+        group.add(drum(0.42, 1.5, steel, x, 1.05, 0), drum(0.3, 0.9, glow, x, 1.05, 0.16));
+      }
+      group.add(box(0.7, 0.9, 0.5, steel, 0, 0.75, 0.3), box(0.5, 0.3, 0.03, glow, 0, 0.95, 0.56));
+      group.add(drum(0.05, 1.7, steel, 0, 1.6, -0.4), drum(0.16, 0.06, orange, 0, 2.45, -0.4));
+      break;
+    }
+  }
+  return group;
+}
+
+interface Shown {
+  group: THREE.Group;
+  ring: THREE.Mesh;
+  prop: THREE.Group | null;
+  gate: boolean;
+}
+
+/**
+ * What a scripted crew mission puts in the world on this player's screen: the places to
+ * stand on and work at with what stands there, the gates to fly through, and whoever the
+ * crew is bringing home. The server says where; this only draws it.
+ */
+export class MissionScene {
+  private readonly shown = new Map<string, Shown>();
+  private guest: Agent | null = null;
+  private time = 0;
+  constructor(
+    private readonly scene: THREE.Scene,
+    private readonly city: City,
+    private readonly agents: Agents,
+    private readonly assets: () => ReferenceAssets | null,
+  ) {}
+  private floor(x: number, z: number, y?: number) {
+    return this.city.groundAt(x, z, y ?? 0.6, 1.2);
+  }
+  private make(mark: MissionMark, index: number): Shown {
+    const group = new THREE.Group();
+    const gate = !!mark.gate;
+    const ring = new THREE.Mesh(
+      gate
+        ? new THREE.TorusGeometry(mark.radius, 0.9, 10, 48)
+        : new THREE.RingGeometry(Math.max(0.6, mark.radius - 0.35), mark.radius, 56).rotateX(
+            -Math.PI / 2,
+          ),
+      new THREE.MeshBasicMaterial({
+        color: 0xff9f43,
+        transparent: true,
+        opacity: 0.75,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        toneMapped: false,
+      }),
+    );
+    group.add(ring);
+    const prop = mark.prop ? build(mark.prop, index, this.assets()) : null;
+    if (prop) group.add(prop);
+    const y = gate ? (mark.y ?? 0) : this.floor(mark.x, mark.z, mark.y);
+    group.position.set(mark.x, y, mark.z);
+    if (!gate) ring.position.y = 0.12;
+    this.scene.add(group);
+    return { group, ring, prop, gate };
+  }
+  private drop(key: string, item: Shown) {
+    this.shown.delete(key);
+    item.group.removeFromParent();
+    item.ring.geometry.dispose();
+    (item.ring.material as THREE.Material).dispose();
+  }
+  /** `carrier` is where whoever has the loot, or the guest, is; null when in a car. */
+  update(
+    dt: number,
+    coop: CoopState | null,
+    eye: { x: number; z: number },
+    carrier: { x: number; z: number; angle: number } | null,
+  ) {
+    this.time += dt;
+    const marks = coop?.marks ?? [];
+    const keep = new Set<string>();
+    marks.forEach((mark, i) => {
+      const key = `${coop!.id}:${coop!.phase}:${mark.x}:${mark.z}:${mark.y ?? ''}`;
+      keep.add(key);
+      let item = this.shown.get(key);
+      if (!item) this.shown.set(key, (item = this.make(mark, i)));
+      const material = item.ring.material as THREE.MeshBasicMaterial;
+      if (item.gate) {
+        // The next one bright, the one after faint, each facing whoever comes for it.
+        item.group.rotation.y = Math.atan2(eye.x - mark.x, eye.z - mark.z);
+        material.opacity = i ? 0.25 : 0.7 + Math.sin(this.time * 5) * 0.2;
+        return;
+      }
+      material.color.setHex(mark.done ? 0x47e08a : 0xff9f43);
+      material.opacity = mark.done ? 0.5 : 0.6 + Math.sin(this.time * 4) * 0.25;
+      // Picked up, or used up; what cannot be carried off stays.
+      if (item.prop)
+        item.prop.visible = !mark.done || mark.prop === 'panel' || mark.prop === 'machine';
+    });
+    for (const [key, item] of [...this.shown]) if (!keep.has(key)) this.drop(key, item);
+    this.bring(coop, carrier);
+  }
+  /** Whoever the crew is bringing home: waiting, or a step behind the one they trust. */
+  private bring(coop: CoopState | null, carrier: { x: number; z: number; angle: number } | null) {
+    const at = coop?.guest ? (coop.loot ? { ...coop.loot, angle: 0 } : carrier) : null;
+    if (!at) {
+      if (this.guest) this.agents.remove(this.guest);
+      this.guest = null;
+      return;
+    }
+    const waiting = !!coop!.loot;
+    const x = waiting ? at.x : at.x + Math.sin(at.angle) * 1.3,
+      z = waiting ? at.z : at.z + Math.cos(at.angle) * 1.3;
+    if (!this.guest) {
+      this.guest = this.agents.spawn({
+        role: 'banker',
+        name: coop!.guest!.toUpperCase(),
+        x,
+        y: this.floor(x, z),
+        z,
+        angle: at.angle,
+        armed: false,
+        appearance: KROSTO_LOOKS,
+        outfit: UNIFORMS.doctor,
+        tag: 'guest',
+        link: { x, z, angle: at.angle, speed: 0, hit: () => {} },
+      });
+    }
+    const { link, position } = this.guest;
+    const gap = Math.hypot(x - position.x, z - position.z);
+    Object.assign(link!, { x, z, angle: at.angle, speed: Math.min(8, gap * 5) });
+    this.guest.mode = waiting ? 'cower' : 'idle';
+  }
+  clear() {
+    for (const [key, item] of [...this.shown]) this.drop(key, item);
+    this.bring(null, null);
+  }
+}

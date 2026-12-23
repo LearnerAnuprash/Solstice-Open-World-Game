@@ -15,8 +15,9 @@ import {
   type TruckState,
 } from '../shared/protocol.ts';
 import { PURSE_PER_RACER, RaceTracker, START_LINE, purse } from '../shared/race.ts';
-import { GUNMAN_GUARD, GUNMAN_KING } from '../shared/npcs.ts';
+import { GUNMAN_GUARD, GUNMAN_KING, type GunmanKind, type Wall } from '../shared/npcs.ts';
 import type { Spot } from './gunmen.ts';
+import { ScriptRun, type Script } from './stages.ts';
 
 export { alongLoop, truckAt } from '../shared/protocol.ts';
 
@@ -24,12 +25,15 @@ export interface Member {
   id: string;
   name: string;
   x: number;
+  y: number;
   z: number;
+  speed: number;
+  wanted: number;
   /** The shared car this member drives, or rides in. */
   driving: string | null;
   riding: string | null;
   dead: boolean;
-  /** Holding the drill to the vault. */
+  /** Holding E at something: the vault's drill, or a mission's own work. */
   drilling: boolean;
 }
 
@@ -44,7 +48,9 @@ export interface MissionWorld {
   /** Solstice Bank's vault, the same one for everybody in the world. */
   bank: BankView;
   /** Post guards or Kings in a group; they go for `foes` as soon as they see them. */
-  post(kind: typeof GUNMAN_GUARD | typeof GUNMAN_KING, group: string, spots: readonly Spot[]): void;
+  post(kind: GunmanKind, group: string, spots: readonly Spot[], walls?: readonly Wall[]): number[];
+  /** How many of a group are on their feet within `radius` of a point. */
+  count(group: string, at: { x: number; z: number }, radius: number): number;
   /** Set a group on these players. */
   sic(group: string, foes: string[], alerted?: boolean): void;
   standing(group: string): number;
@@ -59,14 +65,24 @@ interface Point {
   z: number;
 }
 
-type Kind = 'getaway' | 'armored' | 'siege' | 'turf' | 'race';
+type Kind = 'getaway' | 'armored' | 'siege' | 'turf' | 'race' | 'script';
+export interface Job extends CrewMission {
+  kind: Kind;
+  phases: string[];
+  /** How a scripted mission goes, and what is said at the end of it. */
+  script?: Script;
+  success?: string;
+  /** One pot for the whole crew: nobody is paid until nobody is wanted. */
+  pot?: boolean;
+}
 
-export const MISSIONS: readonly (CrewMission & { kind: Kind; phases: string[] })[] = [
+export const MISSIONS: readonly Job[] = [
   {
     id: 'getaway',
     kind: 'getaway',
     title: 'The Getaway',
     tagline: 'Rob Solstice Bank with a crew of three or more, then all ride out in one car.',
+    pot: true,
     description:
       'One of you holds the drill to the vault while the others cover them: the guards come shooting, and the more of you there are, the more of them. Clear out the cash, pile into the getaway car (one drives, the rest ride along) and lose the heat at the old pier. It pays $1,000 a head, and only if everybody lives until the police are lost.',
     place: 'Solstice Bank',
@@ -162,7 +178,7 @@ export const MISSIONS: readonly (CrewMission & { kind: Kind; phases: string[] })
 
 /** The cards clients show, without the server's bookkeeping. */
 export const missionCards = (): CrewMission[] =>
-  MISSIONS.map(({ kind: _kind, phases: _phases, ...card }) => card);
+  MISSIONS.map(({ kind: _k, phases: _p, script: _s, success: _t, pot: _o, ...card }) => card);
 
 /** Places the missions use, shared with tests. */
 export const PLACES = Object.freeze({
@@ -244,7 +260,9 @@ const inside = (member: Member, r: { minX: number; maxX: number; minZ: number; m
 let missionsRun = 0;
 
 export class CoopMission {
-  readonly job: (typeof MISSIONS)[number];
+  readonly job: Job;
+  /** How a scripted mission is getting on. */
+  readonly run: ScriptRun | null = null;
   phase = 0;
   private bar = 0;
   private alarm: number | undefined;
@@ -270,12 +288,13 @@ export class CoopMission {
   private racers: Racer[] = [];
   private go = 0;
   private closes = 0;
-  constructor(jobId: string, world: MissionWorld, now = Date.now()) {
-    const job = MISSIONS.find((j) => j.id === jobId);
+  constructor(which: string | Job, world: MissionWorld, now = Date.now()) {
+    const job = typeof which === 'string' ? MISSIONS.find((j) => j.id === which) : which;
     if (!job) throw new Error('unknown mission');
     this.job = job;
     this.world = world;
     this.deadline = now + job.minutes * 60_000;
+    if (job.script) this.run = new ScriptRun(job.script, world, `${job.id}:${++missionsRun}`);
   }
   get done() {
     return this.result;
@@ -295,6 +314,7 @@ export class CoopMission {
   /** Set up what a new phase needs. */
   private enter(now: number) {
     const job = this.job.kind;
+    this.run?.begin(0, now);
     if (job === 'getaway' && this.phase === 1) {
       const bank = this.world.bank;
       Object.assign(bank, { heist: true, drill: 0, driller: null, open: false, alarm: true });
@@ -373,12 +393,20 @@ export class CoopMission {
     // Everyone comes home, or the job is off.
     const down = crew.find((m) => m.dead);
     if (down) return this.finish(false, `${down.name} went down. Mission failed.`);
+    if (this.run && crew.length < this.job.crew)
+      return this.finish(false, `The crew is down to ${crew.length}: it takes ${this.job.crew}.`);
     if (this.phase === 0) {
       const start = this.job.kind === 'siege' ? PLACES.village : this.job.start;
       const radius = this.job.kind === 'siege' ? 70 : ASSEMBLE;
       if (crew.every((m) => near(m, start, radius)))
         return this.next(now, this.job.kind === 'getaway' ? 3 : undefined);
       return false;
+    }
+    if (this.run) {
+      const verdict = this.run.tick(crew, now, this.job.success ?? 'Done.');
+      this.phase = this.run.index + 1;
+      if (verdict && verdict !== 'changed') return this.finish(verdict.passed, verdict.detail);
+      return !!verdict;
     }
     switch (this.job.kind) {
       case 'getaway':
@@ -455,7 +483,8 @@ export class CoopMission {
    * A racer's car went from `from` to where they are now: through a gate, perhaps. Judged as
    * it is reported, a dozen times a second, so a close finish goes to the right car.
    */
-  moved(member: Member, from: Point, now = Date.now()) {
+  moved(member: Member, from: Point & { y: number }, now = Date.now()) {
+    if (this.run && !this.result && this.phase) return this.run.moved(member, from);
     if (this.result || this.job.kind !== 'race' || this.phase !== 2) return false;
     const racer = this.racers.find((r) => r.id === member.id);
     if (!racer || racer.out || racer.time !== null || member.dead) return false;
@@ -652,6 +681,14 @@ export class CoopMission {
     this.kills++;
     return true;
   }
+  /** One of the server's people fell, by whoever's hand. */
+  manDown(i: number) {
+    return !this.result && this.phase > 0 && !!this.run?.manDown(i);
+  }
+  /** A member was hit by one of them. */
+  struck(member: string, damage: number) {
+    if (this.phase > 0) this.run?.struck(member, damage);
+  }
   quit(reason: string) {
     this.finish(false, reason);
   }
@@ -661,6 +698,7 @@ export class CoopMission {
   }
   /** Remove what the mission put in the world. */
   cleanup() {
+    if (this.phase) this.run?.cleanup();
     if (this.car) this.world.removeCar(this.car);
     this.car = null;
     if (this.job.kind === 'turf') this.world.dismiss(this.gang);
@@ -683,7 +721,7 @@ export class CoopMission {
     this.result = { passed, detail, pay };
     return true;
   }
-  state(now = Date.now()): CoopState {
+  state(now = Date.now(), viewer?: string): CoopState {
     const remaining = Math.max(0, Math.round((this.deadline - now) / 1000));
     const crew = this.crew;
     const state: CoopState = {
@@ -703,6 +741,17 @@ export class CoopMission {
       const here = crew.filter((m) => (racing ? this.lined(m) : near(m, start, radius))).length;
       state.target = { ...start, radius };
       state.progress = `${here} / ${crew.length} ${racing ? 'in their cars' : 'here'}`;
+      return state;
+    }
+    if (this.run) {
+      this.run.describe(
+        state,
+        crew,
+        now,
+        crew.find((m) => m.id === viewer),
+      );
+      const { alarm } = this.run.stage;
+      if (alarm) state.alarm = alarm;
       return state;
     }
     switch (this.job.kind) {
@@ -798,6 +847,7 @@ export class CoopMission {
         return state;
       }
     }
+    return state;
   }
   private carryState(state: CoopState, drop: Point & { radius: number }, what: string, to: string) {
     state.carrier = this.carrier;

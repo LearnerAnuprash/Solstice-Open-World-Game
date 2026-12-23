@@ -336,8 +336,29 @@ export interface TruckState {
   at: number;
   speed: number;
   stopped: boolean;
+  /** A road with an end, rather than a loop. */
+  open?: boolean;
+  /** What it looks like, when it is not the armored truck. */
+  kind?: string;
 }
 
+/** A place in a crew mission. */
+export interface MissionMark {
+  x: number;
+  z: number;
+  /** Its height, for a roof or a gate in the air. */
+  y?: number;
+  radius: number;
+  label?: string;
+  /** Taken, or finished with. */
+  done?: boolean;
+  /** Hold E here. */
+  use?: boolean;
+  /** Fly or drive through it. */
+  gate?: boolean;
+  /** What stands there. */
+  prop?: 'case' | 'crate' | 'flask' | 'machine' | 'panel' | 'rifle' | 'papers' | 'recorder';
+}
 /** A crew mission in progress, as each member sees it. */
 export interface CoopState {
   id: string;
@@ -360,6 +381,18 @@ export interface CoopState {
   /** Who carries the loot, and where it lies when nobody does. */
   carrier?: string | null;
   loot?: { x: number; z: number } | null;
+  /** Places that matter now: to stand on, to work at, to fly through. */
+  marks?: MissionMark[];
+  /** What only this member knows, for them to pass on. */
+  tell?: string;
+  /** What is being said on the radio; a new `id` is a new line. */
+  radio?: { id: string; who: string; text: string };
+  /** Something to keep an eye on, 0 to 1: `good` if more of it is better. */
+  meter?: { label: string; value: number; good?: boolean };
+  /** Radar sees whatever flies higher than this (m). */
+  ceiling?: number;
+  /** Who the carrier is bringing along, when it is a person. */
+  guest?: string;
   /** Creatures keep coming around this place. */
   siege?: { x: number; z: number; radius: number };
   /** A race: the grid, the countdown and who is where (see shared/race.ts for the course). */
@@ -421,8 +454,22 @@ export function alongLoop(route: number[], s: number): { x: number; z: number; a
   return { x: route[0], z: route[1], angle: 0 };
 }
 
+/** Meters from the first point of a road to its last. */
+export function pathLength(route: readonly number[]) {
+  let total = 0;
+  for (let i = 2; i < route.length; i += 2)
+    total += Math.hypot(route[i] - route[i - 2], route[i + 1] - route[i - 1]);
+  return total;
+}
+/** Position on a road from its first point to its last, where it ends. */
+export function alongPath(route: number[], s: number) {
+  return alongLoop(route, Math.max(0, Math.min(s, pathLength(route) - 0.01)));
+}
 export const truckAt = (truck: TruckState, clock: number) =>
-  alongLoop(truck.route, truck.stopped ? truck.s : truck.s + truck.speed * (clock - truck.at));
+  (truck.open ? alongPath : alongLoop)(
+    truck.route,
+    truck.stopped ? truck.s : truck.s + truck.speed * (clock - truck.at),
+  );
 
 /** A crew mission's card and its start marker. */
 export interface CrewMission {

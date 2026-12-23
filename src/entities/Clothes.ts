@@ -153,6 +153,7 @@ export class Clothes {
       material = new THREE.MeshStandardMaterial({
         name: 'coat',
         map: coatTexture(style.label),
+        color: style.tint ?? 0xffffff,
         roughness: 0.86,
         side: THREE.DoubleSide,
       });

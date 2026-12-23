@@ -13,7 +13,10 @@ function setup(names: string[]) {
     id: name,
     name,
     x: START_LINE.x + i * 3,
+    y: 0,
     z: START_LINE.z,
+    speed: 0,
+    wanted: 0,
     driving: `${name}.car`,
     riding: null,
     dead: false,
@@ -31,7 +34,7 @@ function setup(names: string[]) {
   let now = 1_000_000;
   const mission = new CoopMission('race', world, now);
   const move = (member: Member, x: number, z: number, ms = 80) => {
-    const from = { x: member.x, z: member.z };
+    const from = { x: member.x, y: 0, z: member.z };
     now += ms;
     Object.assign(member, { x, z });
     return mission.moved(member, from, now);

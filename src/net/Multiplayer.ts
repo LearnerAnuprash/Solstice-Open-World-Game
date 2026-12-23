@@ -1078,6 +1078,12 @@ export class Multiplayer {
   isCrewmate(id: string) {
     return !!this.crew?.members.some((m) => m.id === id);
   }
+  /** Where another player walks, and which way; null in a car or out of sight. */
+  walking(id: string) {
+    const remote = this.remotes.get(id);
+    if (!remote?.samples.length || remote.driving || remote.samples.at(-1)!.ride) return null;
+    return { x: remote.position.x, z: remote.position.z, angle: remote.angle };
+  }
   positionOf(id: string) {
     const remote = this.remotes.get(id);
     return remote?.samples.length ? remote.position : null;
