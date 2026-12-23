@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { clamp } from '../core/math.js';
 import type { Position2D } from '../core/types.js';
 import { SUBURB } from '../../shared/homes.js';
+import { GORGE, TRACKS, distances, trackLine } from '../../shared/race.js';
 
 /**
  * The whole map: Bay City on the west coast, its countryside, and beyond them the
@@ -125,8 +126,8 @@ function wilds(x: number, z: number) {
   if (south) y += south * (1 - east) * (12 + 80 * mesas(x, z));
   return y * valley;
 }
-/** The natural ground, before the mountain roads are graded into it. */
-function ground(x: number, z: number) {
+/** The natural ground, before the mountain roads and the race tracks are graded into it. */
+export function ground(x: number, z: number) {
   const outskirts = smooth(625, 1080, Math.max(Math.abs(x), Math.abs(z)));
   const hills = 24 + 22 * Math.sin(x * 0.004 + z * 0.0018) + 15 * Math.sin(z * 0.006);
   const mountains = smooth(700, 1900, -z) * (110 + 65 * Math.sin(x * 0.003));
@@ -163,6 +164,43 @@ const BED = { flat: 10, reach: 42, grade: 0.12, smoothing: 24, cell: 64, ends: 6
 let beds: { x: number; z: number; y: number; s: number }[][] = [];
 let bedCells: Map<number, number[]> | null = null;
 const bedKey = (cx: number, cz: number) => (cx + 1024) * 2048 + (cz + 1024);
+/**
+ * The race tracks are graded to the heights planned for them (shared/race.ts), so one can
+ * run through a hill or along a ridge; the bumps between are evened out.
+ */
+function trackBeds() {
+  return TRACKS.map((track) => {
+    const points = trackLine(track),
+      s = distances(points);
+    const planned = track.points.map(([x, z, y]) => {
+      let best = 0;
+      points.forEach((p, i) => {
+        const q = points[best]!;
+        if (Math.hypot(p.x - x, p.z - z) < Math.hypot(q.x - x, q.z - z)) best = i;
+      });
+      return { s: s[best]!, y };
+    });
+    const first = points[0]!,
+      last = points[points.length - 1]!;
+    planned.unshift({ s: 0, y: ground(first.x, first.z) });
+    planned.push({ s: s[s.length - 1]!, y: ground(last.x, last.z) });
+    const raw = s.map((at) => {
+      const k = Math.max(
+        1,
+        planned.findIndex((q) => q.s >= at),
+      );
+      const a = planned[k - 1]!,
+        b = planned[k]!;
+      return a.y + ((b.y - a.y) * (at - a.s)) / (b.s - a.s || 1);
+    });
+    return points.map((p, i) => {
+      const k = Math.min(6, i, points.length - 1 - i);
+      let sum = 0;
+      for (let j = i - k; j <= i + k; j++) sum += raw[j]!;
+      return { x: p.x, z: p.z, y: sum / (2 * k + 1), s: s[i]! };
+    });
+  });
+}
 function gradeBeds() {
   beds = PASSES.map((line) => {
     const points = roadSamples(line);
@@ -185,6 +223,7 @@ function gradeBeds() {
       return { x: p.x, z: p.z, y: y[i], s };
     });
   });
+  beds.push(...trackBeds());
   const cells = new Map<number, number[]>();
   beds.forEach((points, road) => {
     for (let i = 1; i < points.length; i++) {
@@ -206,7 +245,26 @@ function gradeBeds() {
   bedCells = cells;
   return cells;
 }
+/** The gorge under the broken bridge, worn down through whatever ground is there. */
+function carve(x: number, z: number, y: number) {
+  const { line, flat, reach } = GORGE;
+  let nearest = reach,
+    floor = y;
+  for (let i = 1; i < line.length; i++) {
+    const [ax, az, ay] = line[i - 1]!,
+      [bx, bz, by] = line[i]!;
+    const dx = bx - ax,
+      dz = bz - az;
+    const t = clamp(((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz), 0, 1);
+    const d = Math.hypot(x - ax - dx * t, z - az - dz * t);
+    if (d < nearest) [nearest, floor] = [d, ay + (by - ay) * t];
+  }
+  return y > floor ? floor + (y - floor) * smooth(flat, reach, nearest) : y;
+}
 function sample(x: number, z: number) {
+  return carve(x, z, graded(x, z));
+}
+function graded(x: number, z: number) {
   const y = ground(x, z);
   const segments = (bedCells ?? gradeBeds()).get(
     bedKey(Math.floor(x / BED.cell), Math.floor(z / BED.cell)),
@@ -214,7 +272,8 @@ function sample(x: number, z: number) {
   if (!segments) return y;
   let nearest = BED.reach,
     bed = y,
-    ends = 0;
+    ends = 0,
+    flat = BED.flat;
   for (const segment of segments) {
     const points = beds[Math.floor(segment / 65536)],
       i = segment % 65536;
@@ -233,9 +292,11 @@ function sample(x: number, z: number) {
       const s = a.s + (b.s - a.s) * t;
       const beyond = (i === 1 && along < 0) || (i === points.length - 1 && along > 1);
       ends = beyond ? 0 : Math.min(s, points[points.length - 1].s - s);
+      // Race tracks are level further out, so the ground is flat to the edges of the cave.
+      flat = segment >= PASSES.length * 65536 ? 17 : BED.flat;
     }
   }
-  const weight = (1 - smooth(BED.flat, BED.reach, nearest)) * smooth(0, BED.ends, ends);
+  const weight = (1 - smooth(flat, BED.reach, nearest)) * smooth(0, BED.ends, ends);
   return y + (bed - y) * weight;
 }
 /** The height at each corner of the mesh's grid, worked out the first time it is asked. */

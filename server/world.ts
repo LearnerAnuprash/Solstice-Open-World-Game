@@ -368,6 +368,7 @@ export class World {
     switch (m.type) {
       case 'state': {
         const { type: _type, ...state } = m;
+        const from = player.state;
         player.state = state;
         this.settleHeld(player);
         if (this.pots.length) this.settlePots();
@@ -376,6 +377,8 @@ export class World {
           this.sendBank();
           this.sendCoop(player.crew, now);
         }
+        if (player.crew?.mission?.moved(player.member(), from, now))
+          this.sendCoop(player.crew, now);
         this.sendState(player);
         return;
       }
@@ -492,8 +495,8 @@ export class World {
             type: 'notice',
             text: `Go to the ${job.title} marker to start it.`,
           });
-        // One vault and one lot: two crews cannot have them at once.
-        if (job.kind === 'getaway' || job.kind === 'turf')
+        // One vault, one lot and one grid: two crews cannot have them at once.
+        if (job.kind === 'getaway' || job.kind === 'turf' || job.kind === 'race')
           for (const other of this.players.values())
             if (other.crew && other.crew !== crew && other.crew.mission?.kind === job.kind)
               return player.send({
@@ -753,6 +756,12 @@ export class World {
           group === BANK_GROUP ? this.gunmen.of(group).filter((m) => m.health > 0) : [];
         if (keep) keep.home = { ...PLACES.guards[0] };
         this.gunmen.standDown(group, (man) => man !== keep);
+      },
+      award: (id: string, cash: number, xp: number, reason: string) => {
+        const winner = crew.members.find((m) => m.id === id);
+        if (!winner) return;
+        winner.progress.stats.races++;
+        this.reward(winner, cash, xp, reason);
       },
     };
   }
@@ -1182,12 +1191,16 @@ export class World {
         mission.cleanup();
         for (const member of crew.members) {
           member.send({ type: 'coop', mission: null });
-          member.send({
-            type: 'coop-result',
-            title: mission.job.title,
-            passed: result.passed,
-            detail: result.detail,
-          });
+          member.send(
+            result.race
+              ? { type: 'race-result', title: mission.job.title, ...result.race }
+              : {
+                  type: 'coop-result',
+                  title: mission.job.title,
+                  passed: result.passed,
+                  detail: result.detail,
+                },
+          );
           const pay = result.pay.get(member.id);
           if (!pay) continue;
           member.progress.stats.coop++;
@@ -1204,7 +1217,8 @@ export class World {
           });
           this.settlePots();
         }
-        if (result.passed)
+        if (result.race) this.system(`${mission.job.title}: ${result.detail}`);
+        else if (result.passed)
           this.system(
             `${crew.members.map((m) => m.name).join(', ')} completed ${mission.job.title}.`,
           );

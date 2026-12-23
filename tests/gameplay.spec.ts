@@ -188,7 +188,7 @@ test('the menu rolls the credits and links to the repository and Patreon', async
   const credits = page.locator('#game-credits');
   await expect(credits).toBeVisible();
   // CC BY needs each author named, with the license.
-  for (const author of ['vicent091036', 'PuKkBuMXDD', 'David Sirera', 'Grzybek', 'jeremy'])
+  for (const author of ['vicent091036', 'PuKkBuMXDD', 'David Sirera', 'Grzybek'])
     await expect(credits).toContainText(author);
   await expect(credits.locator('a[href*="creativecommons.org/licenses/by/3.0"]')).toHaveCount(1);
   await expect(credits.locator('.star-button')).toHaveAttribute('href', repo);

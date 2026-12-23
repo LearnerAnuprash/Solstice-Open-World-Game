@@ -359,6 +359,11 @@ export class Avatar {
     weapon.quaternion.copy(rotation ?? new THREE.Quaternion());
     this.weapon = weapon;
   }
+  /** Put something in a hand that is not a weapon (a cheerleader's pompoms). */
+  hold(side: 'l' | 'r', object: THREE.Object3D) {
+    object.position.set(0, 0.09, 0);
+    this.joints.get(`hand_${side}`)?.bone.add(object);
+  }
   private readonly blade = new THREE.Vector3();
   private readonly aim = new THREE.Vector3();
   /**

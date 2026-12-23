@@ -404,6 +404,10 @@ export class AudioEngine {
       gain.disconnect();
     };
   }
+  /** One light of a race's countdown; the last is the green one. */
+  countdown(go: boolean) {
+    this.tone(go ? 880 : 440, go ? 0.8 : 0.25, 0.25, 'square');
+  }
   horn() {
     this.tone(220, 0.4, 0.3, 'sawtooth');
     this.tone(277, 0.4, 0.2, 'sawtooth');
@@ -592,7 +596,8 @@ export class AudioEngine {
   }
   private loops = new Map<string, { gain: GainNode; nodes: AudioScheduledSourceNode[] }>();
   /** Continuous effects (siren, alarm bell, drill) faded in and out by volume. */
-  loop(name: 'siren' | 'alarm' | 'drill', volume: number) {
+  loop(name: 'siren' | 'alarm' | 'drill' | 'crowd', volume: number) {
+    if (name === 'crowd') return this.crowd(volume);
     if (!this.context || !this.master) return;
     let entry = this.loops.get(name);
     if (!entry) {
@@ -634,6 +639,49 @@ export class AudioEngine {
     }
     const level = this.enabled ? Math.min(1, volume) * (name === 'drill' ? 0.12 : 0.08) : 0;
     entry.gain.gain.setTargetAtTime(level, this.context.currentTime, 0.15);
+  }
+  private cheering: { gain: GainNode } | null = null;
+  /** A cheering crowd: noise in the band of voices, swelling and falling in waves. */
+  private crowd(volume: number) {
+    if (!this.context || !this.master) return;
+    const context = this.context;
+    if (!this.cheering) {
+      if (volume <= 0.01) return;
+      const seconds = 4;
+      const buffer = context.createBuffer(1, context.sampleRate * seconds, context.sampleRate);
+      const data = buffer.getChannelData(0);
+      for (let i = 0; i < data.length; i++) {
+        const t = i / data.length;
+        // Whole waves over the buffer, so that it loops without a seam.
+        const wave = 0.62 + 0.2 * Math.sin(t * Math.PI * 6) + 0.18 * Math.sin(t * Math.PI * 22);
+        data[i] = (Math.random() * 2 - 1) * wave;
+      }
+      const noise = context.createBufferSource();
+      noise.buffer = buffer;
+      noise.loop = true;
+      const gain = context.createGain();
+      gain.gain.value = 0;
+      for (const [frequency, q, level] of [
+        [700, 1.6, 1],
+        [1500, 2.4, 0.7],
+        [2700, 3, 0.35],
+      ]) {
+        const band = context.createBiquadFilter();
+        band.type = 'bandpass';
+        band.frequency.value = frequency!;
+        band.Q.value = q!;
+        const share = context.createGain();
+        share.gain.value = level!;
+        noise.connect(band);
+        band.connect(share);
+        share.connect(gain);
+      }
+      gain.connect(this.master);
+      noise.start();
+      this.cheering = { gain };
+    }
+    const level = this.enabled ? Math.min(1, volume) * 0.4 : 0;
+    this.cheering.gain.gain.setTargetAtTime(level, context.currentTime, 0.25);
   }
   cash() {
     this.tone(1320, 0.12, 0.12, 'triangle');
