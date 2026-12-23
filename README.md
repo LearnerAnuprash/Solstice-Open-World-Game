@@ -13,7 +13,7 @@
 
 ### About the game
 
-Solstice is an open-world game that runs in your browser. Drive along the waterfront, walk into shops, banks and apartments, take jobs from people on the street, rob a vault and lose the police, climb to the rooftops, explore mountains and forests, or hunt creatures in medieval villages to unlock swords. Play solo, or sign in and share the city with other players.
+Solstice is an open-world game that runs in your browser. Drive along the waterfront, walk into shops, banks and apartments, rob a vault and lose the police, climb to the rooftops, explore mountains and forests, or hunt creatures in medieval villages to unlock swords. Play solo, or sign in and share the city with other players.
 
 ### Play
 
@@ -34,7 +34,7 @@ npm run dev
 | Space              | Handbrake in a car, jump on foot, leap at or push off a tree                                                               |
 | E                  | Get in or out of a vehicle (at speed, jump out), climb a tree or ladder, take the stairs to a roof, shop, rob, drill, rest |
 | Q                  | Ride along as a passenger (online). Behind the rider on a bike, pick a gun and shoot in any direction                      |
-| Y / N              | Accept or decline a job someone offers you. In your car at a race's start line, Y starts the race                          |
+| Y                  | Join a crew that invites you. In your car at a race's start line, start the race                                           |
 | Mouse              | Look around                                                                                                                |
 | Right mouse (hold) | Aim, look through the sniper scope, or guard with a sword or fists                                                         |
 | Left mouse / F     | Shoot or strike (hold for a combo)                                                                                         |
@@ -66,7 +66,7 @@ How the game works, and how to build and deploy it: [AGENTS.md](AGENTS.md). Cred
 
 ### 游戏简介
 
-Solstice 是一款在浏览器中运行的开放世界游戏。你可以沿着海滨驾车，走进商店、银行和公寓，接受街上路人给的任务，抢劫金库并甩掉警察，爬上屋顶，探索高山和森林，或者在中世纪村庄里猎杀怪物来解锁宝剑。可以单人游玩，也可以登录后与其他玩家共享同一座城市。
+Solstice 是一款在浏览器中运行的开放世界游戏。你可以沿着海滨驾车，走进商店、银行和公寓，抢劫金库并甩掉警察，爬上屋顶，探索高山和森林，或者在中世纪村庄里猎杀怪物来解锁宝剑。可以单人游玩，也可以登录后与其他玩家共享同一座城市。
 
 ### 开始游玩
 
@@ -87,7 +87,7 @@ npm run dev
 | 空格键           | 驾车时拉手刹，步行时跳跃，跳向树干或从树上跳开                                   |
 | E                | 上下车（高速行驶时跳车）、爬树或爬梯子、走楼梯上屋顶、购物、抢劫、钻开金库、休息 |
 | Q                | 作为乘客搭车（在线）。坐在摩托车后座时，可以拿出枪朝任意方向射击                 |
-| Y / N            | 接受或拒绝别人给你的任务；开车停在赛车起点时，按 Y 开始比赛                      |
+| Y                | 接受队伍邀请；开车停在赛车起点时，开始比赛                                       |
 | 移动鼠标         | 环顾四周                                                                         |
 | 按住鼠标右键     | 瞄准、使用狙击镜，或用剑或拳头格挡                                               |
 | 鼠标左键 / F     | 射击或攻击（按住可连击）                                                         |
@@ -119,7 +119,7 @@ npm run dev
 
 ### खेलको बारेमा
 
-Solstice ब्राउजरमै चल्ने खुला संसारको खेल हो। समुद्र किनारको सडकमा गाडी चलाउनुहोस्, पसल, बैंक र अपार्टमेन्टभित्र जानुहोस्, सडकमा भेटिने मानिसहरूबाट काम लिनुहोस्, बैंकको भल्ट लुटेर प्रहरीलाई छल्नुहोस्, घरका छतमा चढ्नुहोस्, पहाड र जङ्गल घुम्नुहोस्, वा मध्ययुगीन गाउँहरूमा राक्षसहरूको सिकार गरेर तरबार अनलक गर्नुहोस्। एक्लै खेल्न सकिन्छ, वा साइन इन गरेर अरू खेलाडीसँग एउटै सहरमा खेल्न सकिन्छ।
+Solstice ब्राउजरमै चल्ने खुला संसारको खेल हो। समुद्र किनारको सडकमा गाडी चलाउनुहोस्, पसल, बैंक र अपार्टमेन्टभित्र जानुहोस्, बैंकको भल्ट लुटेर प्रहरीलाई छल्नुहोस्, घरका छतमा चढ्नुहोस्, पहाड र जङ्गल घुम्नुहोस्, वा मध्ययुगीन गाउँहरूमा राक्षसहरूको सिकार गरेर तरबार अनलक गर्नुहोस्। एक्लै खेल्न सकिन्छ, वा साइन इन गरेर अरू खेलाडीसँग एउटै सहरमा खेल्न सकिन्छ।
 
 ### कसरी खेल्ने
 
@@ -140,7 +140,7 @@ npm run dev
 | Space                      | गाडीमा ह्यान्डब्रेक, पैदल हुँदा उफ्रने, रूखमा हाम फाल्ने वा रूखबाट हाम फाल्ने                                       |
 | E                          | गाडी चढ्ने वा ओर्लने (वेगमा हाम फाल्ने), रूख वा भर्‍याङ चढ्ने, सिँढीबाट छतमा जाने, किन्ने, लुट्ने, ड्रिल गर्ने, आराम गर्ने  |
 | Q                          | यात्रु भएर गाडीमा बस्ने (अनलाइन)। मोटरसाइकलको पछाडिको सिटमा बसेर बन्दुक निकालेर जुनसुकै दिशामा गोली चलाउन सकिन्छ |
-| Y / N                      | कसैले दिएको काम स्वीकार वा अस्वीकार गर्ने। दौडको सुरु रेखामा गाडीभित्र हुँदा Y ले दौड सुरु गर्छ                      |
+| Y                          | टोलीको निमन्त्रणा स्वीकार गर्ने। दौडको सुरु रेखामा गाडीभित्र हुँदा दौड सुरु गर्ने                                   |
 | माउस चलाउने                 | वरिपरि हेर्ने                                                                                           |
 | माउसको दायाँ बटन (थिचिराख्ने) | निसाना लगाउने, स्नाइपर स्कोप हेर्ने, वा तरबार वा मुक्काले बचाउ गर्ने                                            |
 | माउसको बायाँ बटन / F        | गोली हान्ने वा प्रहार गर्ने (लगातार प्रहारका लागि थिचिराख्नुहोस्)                                             |
@@ -172,7 +172,7 @@ Solstice मन पर्‍यो भने [Patreon](https://www.patreon.com/c
 
 ### Sobre el juego
 
-Solstice es un juego de mundo abierto que funciona en el navegador. Conduce por el paseo marítimo, entra en tiendas, bancos y apartamentos, acepta trabajos de la gente de la calle, roba una cámara acorazada y despista a la policía, sube a las azoteas, explora montañas y bosques, o caza criaturas en aldeas medievales para desbloquear espadas. Juega en solitario o inicia sesión y comparte la ciudad con otros jugadores.
+Solstice es un juego de mundo abierto que funciona en el navegador. Conduce por el paseo marítimo, entra en tiendas, bancos y apartamentos, roba una cámara acorazada y despista a la policía, sube a las azoteas, explora montañas y bosques, o caza criaturas en aldeas medievales para desbloquear espadas. Juega en solitario o inicia sesión y comparte la ciudad con otros jugadores.
 
 ### Jugar
 
@@ -193,7 +193,7 @@ npm run dev
 | Espacio                            | Freno de mano en coche, saltar a pie, saltar hacia un árbol o desde él                                                                     |
 | E                                  | Subir o bajar de un vehículo (en marcha, saltar), trepar a un árbol o una escalera, subir a la azotea, comprar, robar, taladrar, descansar |
 | Q                                  | Ir de pasajero (en línea). Detrás del piloto en la moto, saca un arma y dispara en cualquier dirección                                     |
-| Y / N                              | Aceptar o rechazar un trabajo que te ofrezcan. En tu coche, en la salida de una carrera, Y la empieza                                      |
+| Y                                  | Aceptar la invitación a un equipo. En tu coche, en la salida de una carrera, empezarla                                                     |
 | Mover el ratón                     | Mirar alrededor                                                                                                                            |
 | Botón derecho del ratón (mantener) | Apuntar, usar la mira del rifle de francotirador o cubrirse con la espada o los puños                                                      |
 | Botón izquierdo del ratón / F      | Disparar o golpear (mantener para un combo)                                                                                                |
@@ -225,7 +225,7 @@ Cómo funciona el juego y cómo compilarlo y desplegarlo: [AGENTS.md](AGENTS.md)
 
 ### À propos du jeu
 
-Solstice est un jeu en monde ouvert qui fonctionne dans le navigateur. Roulez le long du front de mer, entrez dans les magasins, les banques et les appartements, acceptez des missions proposées par les passants, braquez une chambre forte et semez la police, grimpez sur les toits, explorez montagnes et forêts, ou chassez des créatures dans des villages médiévaux pour débloquer des épées. Jouez en solo, ou connectez-vous et partagez la ville avec d'autres joueurs.
+Solstice est un jeu en monde ouvert qui fonctionne dans le navigateur. Roulez le long du front de mer, entrez dans les magasins, les banques et les appartements, braquez une chambre forte et semez la police, grimpez sur les toits, explorez montagnes et forêts, ou chassez des créatures dans des villages médiévaux pour débloquer des épées. Jouez en solo, ou connectez-vous et partagez la ville avec d'autres joueurs.
 
 ### Jouer
 
@@ -248,7 +248,7 @@ Les touches correspondent à leur position sur un clavier QWERTY : sur un clavie
 | Espace                 | Frein à main en voiture, saut à pied, sauter vers un arbre ou depuis un arbre                                                                           |
 | E                      | Monter dans un véhicule ou en descendre (en marche, sauter), grimper à un arbre ou à une échelle, accéder au toit, acheter, braquer, percer, se reposer |
 | Q                      | Monter comme passager (en ligne). Derrière le pilote sur la moto, sortez une arme et tirez dans toutes les directions                                   |
-| Y / N                  | Accepter ou refuser une mission qu'on vous propose. Dans votre voiture, sur la ligne de départ d'une course, Y la lance                                 |
+| Y                      | Accepter l'invitation d'une équipe. Dans votre voiture, sur la ligne de départ d'une course, la lancer                                                  |
 | Déplacer la souris     | Regarder autour de soi                                                                                                                                  |
 | Clic droit (maintenir) | Viser, utiliser la lunette du fusil de précision, ou parer avec une épée ou les poings                                                                  |
 | Clic gauche / F        | Tirer ou frapper (maintenir pour un enchaînement)                                                                                                       |

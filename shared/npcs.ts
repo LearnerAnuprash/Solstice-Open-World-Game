@@ -214,15 +214,6 @@ export const BANK_WALLS: readonly Wall[] = [
   [-202.6, -201.4, -175.2, -174],
   [-197.6, -196.4, -175.2, -174],
 ];
-/** Where the Purple Kings of a Clean Sweep stand: x, z and the way they face. */
-export const SWEEP_SPOTS: readonly (readonly [number, number, number])[] = [
-  [340, 344, 0],
-  [346, 358, 1.3],
-  [356, 340, 2.6],
-  [362, 354, 3.9],
-  [350, 364, 5.2],
-  [336, 360, 0.2],
-];
 /** The graffiti wall and the burning barrels on the Kings' lot. */
 export const LOT_WALLS: readonly Wall[] = [
   [385.5, 386.5, 314, 386],

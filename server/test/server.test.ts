@@ -15,7 +15,6 @@ import {
   GUNMAN_FIELDS,
   GUNMAN_KING,
   STREET_PEOPLE,
-  SWEEP_SPOTS,
   TRAFFIC_FIELDS,
   pocketsOf,
 } from '../../shared/npcs.ts';
@@ -979,35 +978,6 @@ describe('shared world', () => {
     await maya.next('coop-result');
     maya.move(0, 0);
     leo.move(3, 0);
-  });
-
-  test("Clean Sweep: one player's job, but its Kings are there for everyone", async () => {
-    for (const c of [maya, leo]) c.messages.length = 0;
-    maya.move(345, 335);
-    leo.move(300, 340);
-    await sleep(50);
-    maya.send({ type: 'sweep', on: true });
-    assert.equal((await maya.next('sweep')).left, SWEEP_SPOTS.length);
-    const kings = (list: number[]) =>
-      list.filter(
-        (_, k) => k % GUNMAN_FIELDS === 0 && list[k + 1] === GUNMAN_KING && list[k + 6] > 0,
-      );
-    const hers = kings((await maya.next('npcs', (m) => kings(m.gunmen).length === 6)).gunmen);
-    const his = kings((await leo.next('npcs', (m) => kings(m.gunmen).length === 6)).gunmen);
-    assert.deepEqual(his, hers);
-    await leo.next('gunfire');
-    for (const i of hers) maya.send({ type: 'gunman-hit', i, damage: 250 });
-    await maya.next('sweep', (m) => m.left === 0);
-    for (const i of hers) await leo.next('gunman-down', (m) => m.i === i);
-    maya.send({ type: 'sweep', on: false });
-    // Called off halfway, the Kings go home.
-    maya.send({ type: 'sweep', on: true });
-    await maya.next('sweep', (m) => m.left === 6);
-    maya.send({ type: 'sweep', on: false });
-    const world = instance.hub.worlds[0];
-    await until(() =>
-      [...world.gunmen.men.values()].every((m) => m.kind !== GUNMAN_KING || m.leaving !== null),
-    );
   });
 
   test('what the dead drop is there for everybody, and goes to whoever gets to it first', async () => {

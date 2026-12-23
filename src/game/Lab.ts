@@ -75,7 +75,8 @@ export class Lab {
   private phase: 'walk' | 'enter' | 'work' | 'exit' = 'work';
   /** Time in the current phase, which gestures play against. */
   private clock = 0;
-  private readonly position = new THREE.Vector3();
+  /** Where he is standing or sitting. */
+  readonly position = new THREE.Vector3();
   private angle = 0;
   private path: THREE.Vector3[] = [];
   private greeted = false;

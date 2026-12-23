@@ -51,7 +51,6 @@ export class Input {
       Space: 'jump',
       KeyX: 'dodge',
       KeyY: 'accept',
-      KeyN: 'decline',
       Digit1: 'weapon1',
       Digit2: 'weapon2',
       Digit3: 'weapon3',

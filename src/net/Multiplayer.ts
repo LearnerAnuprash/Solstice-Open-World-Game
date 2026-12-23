@@ -282,8 +282,6 @@ export class Multiplayer {
   onCopStruck: ((at: THREE.Vector3, damage: number) => void) | null = null;
   /** Another player lost health in sight. */
   onBleed: ((at: THREE.Vector3, damage: number) => void) | null = null;
-  /** Kings still standing in this player's own Clean Sweep; null until the server says. */
-  sweep: number | null = null;
   /** Solstice Bank's vault, as the server has it. */
   bank: BankView | null = null;
   onCreatureDown: ((index: number, mine: boolean) => void) | null = null;
@@ -385,7 +383,6 @@ export class Multiplayer {
     this.crew = null;
     this.coop = null;
     this.bank = null;
-    this.sweep = null;
     this.onDrops?.([]);
     this.onStaff?.([]);
     this.onCrew?.(null);
@@ -510,9 +507,6 @@ export class Multiplayer {
         return;
       case 'bank':
         this.bank = message.bank;
-        return;
-      case 'sweep':
-        this.sweep = message.left;
         return;
       case 'drop':
         this.onDrops?.([message.drop]);

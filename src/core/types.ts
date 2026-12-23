@@ -59,7 +59,6 @@ export type Action =
   | 'weaponNext'
   | 'weaponPrevious'
   | 'accept'
-  | 'decline'
   | 'chat'
   | 'players'
   | 'jobs'
