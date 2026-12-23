@@ -21,6 +21,7 @@ export type PictogramName =
   | 'safehouse'
   | 'village'
   | 'peak'
+  | 'airport'
   | 'cabin'
   | 'lookout';
 
@@ -206,6 +207,30 @@ const DRAW: Record<PictogramName, (c: Pen) => void> = {
       c.lineTo(0.75 * s, 0.25);
       c.stroke();
     }
+  },
+  /** An airliner from above, climbing to the right. */
+  airport(c) {
+    c.save();
+    c.rotate(Math.PI / 4);
+    c.beginPath();
+    for (const side of [1, -1]) {
+      const points = [
+        [0, -1],
+        [0.13, -0.8],
+        [0.14, -0.3],
+        [0.95, 0.25],
+        [0.95, 0.45],
+        [0.14, 0.2],
+        [0.1, 0.65],
+        [0.38, 0.86],
+        [0.38, 1],
+        [0, 0.9],
+      ];
+      points.forEach(([x, y], i) => (i ? c.lineTo(x! * side, y!) : c.moveTo(x! * side, y!)));
+      c.closePath();
+    }
+    c.fill();
+    c.restore();
   },
   peak(c) {
     c.beginPath();

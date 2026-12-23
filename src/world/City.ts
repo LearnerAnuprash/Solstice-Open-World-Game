@@ -81,6 +81,8 @@ const PAVEMENT = 0.26;
 const SURFACES: Partial<Record<string, [SurfaceName, number, number?]>> = {
   pavement: ['concrete_pavement', 0.6],
   countryRoad: ['asphalt_02', 0.5],
+  runway: ['asphalt_02', 0.4],
+  tarmac: ['concrete_pavement', 0.4],
   roofing: ['bitumen', 0],
   marble: ['marble_01', 0.35],
   plaster: ['plastered_wall', 0],
@@ -130,6 +132,8 @@ export class City {
   readonly ironwork = new StaticBatch({ chunk: 140, origin: -560, range: 200, shadows: true });
   /** Rocks of the far ranges, in big cells: lost in the haze well before the cell ends. */
   readonly distant = new StaticBatch({ chunk: 800, origin: -800, range: 1500, shadows: true });
+  /** The airport, in cells as long as the runway is far from everything else. */
+  readonly airfield = new StaticBatch({ chunk: 480, origin: -1440, range: 1500, shadows: true });
   /** Every ladder and roof stairwell. */
   readonly ladders: Ladder[] = [];
   readonly lifts: Lift[] = [];
@@ -219,6 +223,27 @@ export class City {
       planks: material(0x8a6a4c, { roughness: 0.9 }, { u: 2, v: 2 }),
       corrugated: material(0x8c9397, { metalness: 0.4, roughness: 0.6 }, { u: 3, v: 3 }),
       rock: material(0x8e8a84, { roughness: 0.95 }, { u: 3, v: 3 }),
+      // Laid flat on the ground, so drawn over it even from an aircraft's height.
+      runway: material(
+        0x6b7076,
+        { roughness: 0.96, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -8 },
+        { u: 7, v: 7 },
+      ),
+      tarmac: material(
+        0xb3b6b4,
+        { roughness: 0.95, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -4 },
+        { u: 5, v: 5 },
+      ),
+      paint: material(0xf1f1ea, {
+        polygonOffset: true,
+        polygonOffsetFactor: -4,
+        polygonOffsetUnits: -16,
+      }),
+      paintYellow: material(0xe9b63c, {
+        polygonOffset: true,
+        polygonOffsetFactor: -4,
+        polygonOffsetUnits: -16,
+      }),
       dirt: material(0x8d7458, { roughness: 1, side: THREE.DoubleSide }, { u: 3, v: 3 }),
       glass: material(0xa9c4cf, {
         transparent: true,
@@ -286,7 +311,7 @@ export class City {
     this.props.build(scene);
     this.vegetation.build(scene);
     this.batch.build(scene);
-    for (const batch of [this.detail, this.ironwork, this.distant]) batch.build(scene);
+    for (const batch of this.cellBatches) batch.build(scene);
     this.shadowCasters.push(...this.batch.casters);
     this.collision = new CollisionWorld(this.colliders);
     for (const entry of this.dynamicColliders) this.collision.track(entry);
@@ -744,12 +769,7 @@ export class City {
     this.box(-603, 0.24, 320, 24, 0.02, 0.13, m.white);
     this.box(-660, 0.2, 430, 80, 0.4, 14, m.planks);
     for (let x = -695; x < -620; x += 7) this.box(x, 0.43, 430, 0.1, 0.02, 14, m.dark);
-    this.colliders.push({
-      minX: -1100,
-      maxX: WORLD.minX,
-      minZ: WORLD.minZ - 500,
-      maxZ: WORLD.maxZ + 500,
-    });
+    this.surfaces.add({ minX: -700, maxX: -620, minZ: 423, maxZ: 437, y: 0.42 });
   }
   groundHeight(x: number, z: number) {
     return terrainHeight(x, z);
@@ -1111,11 +1131,14 @@ export class City {
    * nearby, and the shadow casters in the sun's box. Redone each time the player has moved
    * a dozen meters, so it costs nothing on most frames.
    */
+  private get cellBatches() {
+    return [this.detail, this.ironwork, this.distant, this.airfield];
+  }
   updateVisibility(focus: Position2D) {
     if (Math.hypot(focus.x - this.shownAround.x, focus.z - this.shownAround.z) < 12) return;
     this.shownAround = { x: focus.x, z: focus.z };
     // Venue fittings, ironwork, furniture, the far ranges' rocks and trees: only the cells in sight.
-    for (const batch of [this.detail, this.ironwork, this.distant]) batch.show(focus);
+    for (const batch of this.cellBatches) batch.show(focus);
     this.furniture.show(focus);
     this.vegetation.show(focus);
     this.wilds?.show(focus);
@@ -1233,6 +1256,7 @@ export class City {
     const biome = biomeAt(position);
     if (biome !== 'city')
       return {
+        coast: 'SOLSTICE BAY',
         countryside: 'GOLDEN MEADOWS',
         forest: 'PINE HOLLOW',
         desert: 'SUNDUST VALLEY',
