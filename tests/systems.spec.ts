@@ -7,6 +7,7 @@ import type { Controls } from '../src/core/types.js';
 import { fakeCity } from './helpers/city.js';
 import { Dialogue, EARSHOT, SHOUTING } from '../src/game/Dialogue.js';
 import { Traffic } from '../src/entities/Traffic.js';
+import { keepSounding, reopenOutputs } from '../src/core/AudioOutput.js';
 import { CREATURE_DENS, PATROL_CARS, VILLAGE_WALLS, trafficPlan } from '../shared/npcs.js';
 
 const drive: Controls = { throttle: 1, steer: 0, boost: false, brake: false };
@@ -943,4 +944,44 @@ test('a line stops when its speaker dies or is left behind, and what they had qu
   dialogue.update(0.1);
   expect(subtitle).toBe('Come in.');
   expect(said).toEqual(['Lovely morning.', 'Help!', 'As I was saying', 'Come in.']);
+});
+
+test('sound comes back when opening the microphone takes the output away', async () => {
+  class FakeContext extends EventTarget {
+    state = 'running';
+    currentTime = 0;
+    calls: string[] = [];
+    become(state: string) {
+      this.state = state;
+      this.dispatchEvent(new Event('statechange'));
+    }
+    suspend() {
+      this.calls.push('suspend');
+      this.become('suspended');
+      return Promise.resolve();
+    }
+    resume() {
+      this.calls.push('resume');
+      if (this.state !== 'running') this.become('running');
+      return Promise.resolve();
+    }
+  }
+  const context = new FakeContext();
+  const release = keepSounding(context as unknown as AudioContext);
+  // Interrupted by the device: resumed at once.
+  context.become('interrupted');
+  expect(context.state).toBe('running');
+  // Still "running", but into the old output: closed and opened again, exactly once.
+  context.calls = [];
+  reopenOutputs();
+  await expect.poll(() => context.calls).toEqual(['suspend', 'resume']);
+  expect(context.state).toBe('running');
+  // Two changes in quick succession end up sounding too.
+  reopenOutputs();
+  reopenOutputs();
+  await expect.poll(() => context.calls.length).toBe(6);
+  expect(context.state).toBe('running');
+  release();
+  context.become('suspended');
+  expect(context.state).toBe('suspended');
 });
