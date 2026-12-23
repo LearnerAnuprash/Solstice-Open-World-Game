@@ -27,29 +27,30 @@ npm run dev
 
 ### Controls
 
-| Key                | Action                                                                                                                     |
-| ------------------ | -------------------------------------------------------------------------------------------------------------------------- |
-| W A S D / arrows   | Drive or walk                                                                                                              |
-| Shift              | Nitro in a car, sprint on foot, hold your breath in the sniper scope                                                       |
-| Space              | Handbrake in a car, jump on foot, leap at or push off a tree                                                               |
-| E                  | Get in or out of a vehicle (at speed, jump out), climb a tree or ladder, take the stairs to a roof, shop, rob, drill, rest |
-| Q                  | Ride along as a passenger (online). Behind the rider on a bike, pick a gun and shoot in any direction                      |
-| Y                  | Join a crew that invites you. In your car at a race's start line, start the race                                           |
-| Mouse              | Look around                                                                                                                |
-| Right mouse (hold) | Aim, look through the sniper scope, or guard with a sword or fists                                                         |
-| Left mouse / F     | Shoot or strike (hold for a combo)                                                                                         |
-| X                  | Dodge roll                                                                                                                 |
-| Mouse wheel        | Switch between the weapons you carry                                                                                       |
-| 1 to 9             | Pick a weapon you carry (1 is always your fists)                                                                           |
-| R                  | Reload. In a race, put your car back on the road                                                                           |
-| C                  | Change the camera: close, far or first person                                                                              |
-| H                  | Horn, or the emergency lights in a police car or ambulance                                                                 |
-| Tab (hold)         | Map                                                                                                                        |
-| G                  | Emotes: dance, sit, talk, kneel, crouch                                                                                    |
-| Enter              | Chat (online): `/c` for your crew, `/w name` to whisper, `/help` for help                                                  |
-| P / J              | Player list and crew / co-op jobs (online)                                                                                 |
-| V (hold)           | Talk to your crew anywhere and to players nearby (online)                                                                  |
-| Escape             | Release the mouse, open the pause menu                                                                                     |
+| Key                | Action                                                                                                                                           |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| W A S D / arrows   | Drive or walk                                                                                                                                    |
+| Shift              | Nitro in a car, sprint on foot, hold your breath in the sniper scope                                                                             |
+| Space              | Handbrake in a car, jump on foot, leap at or push off a tree                                                                                     |
+| Helicopter         | W S tilt forward and back, A D turn, left and right arrows slide, Space climb, Shift descend, let go to hover. The city keeps two at the airport |
+| E                  | Get in or out of a vehicle (at speed, jump out), climb a tree or ladder, take the stairs to a roof, shop, rob, drill, rest                       |
+| Q                  | Ride along as a passenger (online). Behind the rider on a bike, pick a gun and shoot in any direction                                            |
+| Y                  | Join a crew that invites you. In your car at a race's start line, start the race                                                                 |
+| Mouse              | Look around                                                                                                                                      |
+| Right mouse (hold) | Aim, look through the sniper scope, or guard with a sword or fists                                                                               |
+| Left mouse / F     | Shoot or strike (hold for a combo)                                                                                                               |
+| X                  | Dodge roll                                                                                                                                       |
+| Mouse wheel        | Switch between the weapons you carry                                                                                                             |
+| 1 to 9             | Pick a weapon you carry (1 is always your fists)                                                                                                 |
+| R                  | Reload. In a race, put your car back on the road                                                                                                 |
+| C                  | Change the camera: close, far or first person                                                                                                    |
+| H                  | Horn, or the emergency lights in a police car or ambulance                                                                                       |
+| Tab (hold)         | Map                                                                                                                                              |
+| G                  | Emotes: dance, sit, talk, kneel, crouch                                                                                                          |
+| Enter              | Chat (online): `/c` for your crew, `/w name` to whisper, `/help` for help                                                                        |
+| P / J              | Player list and crew / co-op jobs (online)                                                                                                       |
+| V (hold)           | Talk to your crew anywhere and to players nearby (online)                                                                                        |
+| Escape             | Release the mouse, open the pause menu                                                                                                           |
 
 ### Support the game
 
@@ -80,29 +81,30 @@ npm run dev
 
 ### 操作按键
 
-| 按键             | 作用                                                                             |
-| ---------------- | -------------------------------------------------------------------------------- |
-| W A S D / 方向键 | 驾驶或行走                                                                       |
-| Shift            | 驾车时使用氮气加速，步行时冲刺，使用狙击镜时屏住呼吸                             |
-| 空格键           | 驾车时拉手刹，步行时跳跃，跳向树干或从树上跳开                                   |
-| E                | 上下车（高速行驶时跳车）、爬树或爬梯子、走楼梯上屋顶、购物、抢劫、钻开金库、休息 |
-| Q                | 作为乘客搭车（在线）。坐在摩托车后座时，可以拿出枪朝任意方向射击                 |
-| Y                | 接受队伍邀请；开车停在赛车起点时，开始比赛                                       |
-| 移动鼠标         | 环顾四周                                                                         |
-| 按住鼠标右键     | 瞄准、使用狙击镜，或用剑或拳头格挡                                               |
-| 鼠标左键 / F     | 射击或攻击（按住可连击）                                                         |
-| X                | 翻滚闪避                                                                         |
-| 鼠标滚轮         | 切换携带的武器                                                                   |
-| 1 到 9           | 选择携带的武器（1 始终是拳头）                                                   |
-| R                | 装弹；比赛中把车放回路上                                                         |
-| C                | 切换镜头：近距离、远距离或第一人称                                               |
-| H                | 鸣笛；在警车或救护车上开关警灯                                                   |
-| 按住 Tab         | 地图                                                                             |
-| G                | 动作表情：跳舞、坐下、交谈、跪下、蹲下                                           |
-| Enter            | 聊天（在线）：`/c` 发给队友，`/w 名字` 私聊，`/help` 查看帮助                    |
-| P / J            | 玩家列表和队伍 / 合作任务（在线）                                                |
-| 按住 V           | 与队友（不限距离）和附近的玩家语音（在线）                                       |
-| Escape           | 释放鼠标，打开暂停菜单                                                           |
+| 按键             | 作用                                                                                         |
+| ---------------- | -------------------------------------------------------------------------------------------- |
+| W A S D / 方向键 | 驾驶或行走                                                                                   |
+| Shift            | 驾车时使用氮气加速，步行时冲刺，使用狙击镜时屏住呼吸                                         |
+| 空格键           | 驾车时拉手刹，步行时跳跃，跳向树干或从树上跳开                                               |
+| 直升机           | W S 前倾和后倾，A D 转向，左右方向键侧移，空格上升，Shift 下降，松开按键即悬停。机场停着两架 |
+| E                | 上下车（高速行驶时跳车）、爬树或爬梯子、走楼梯上屋顶、购物、抢劫、钻开金库、休息             |
+| Q                | 作为乘客搭车（在线）。坐在摩托车后座时，可以拿出枪朝任意方向射击                             |
+| Y                | 接受队伍邀请；开车停在赛车起点时，开始比赛                                                   |
+| 移动鼠标         | 环顾四周                                                                                     |
+| 按住鼠标右键     | 瞄准、使用狙击镜，或用剑或拳头格挡                                                           |
+| 鼠标左键 / F     | 射击或攻击（按住可连击）                                                                     |
+| X                | 翻滚闪避                                                                                     |
+| 鼠标滚轮         | 切换携带的武器                                                                               |
+| 1 到 9           | 选择携带的武器（1 始终是拳头）                                                               |
+| R                | 装弹；比赛中把车放回路上                                                                     |
+| C                | 切换镜头：近距离、远距离或第一人称                                                           |
+| H                | 鸣笛；在警车或救护车上开关警灯                                                               |
+| 按住 Tab         | 地图                                                                                         |
+| G                | 动作表情：跳舞、坐下、交谈、跪下、蹲下                                                       |
+| Enter            | 聊天（在线）：`/c` 发给队友，`/w 名字` 私聊，`/help` 查看帮助                                |
+| P / J            | 玩家列表和队伍 / 合作任务（在线）                                                            |
+| 按住 V           | 与队友（不限距离）和附近的玩家语音（在线）                                                   |
+| Escape           | 释放鼠标，打开暂停菜单                                                                       |
 
 ### 支持本游戏
 
@@ -133,29 +135,30 @@ npm run dev
 
 ### नियन्त्रणहरू
 
-| कि                         | काम                                                                                                  |
-| -------------------------- | ---------------------------------------------------------------------------------------------------- |
-| W A S D / एरो कि           | गाडी चलाउने वा हिँड्ने                                                                                   |
-| Shift                      | गाडीमा नाइट्रो, पैदल हुँदा दौडने, स्नाइपर स्कोप हेर्दा सास रोक्ने                                               |
-| Space                      | गाडीमा ह्यान्डब्रेक, पैदल हुँदा उफ्रने, रूखमा हाम फाल्ने वा रूखबाट हाम फाल्ने                                       |
-| E                          | गाडी चढ्ने वा ओर्लने (वेगमा हाम फाल्ने), रूख वा भर्‍याङ चढ्ने, सिँढीबाट छतमा जाने, किन्ने, लुट्ने, ड्रिल गर्ने, आराम गर्ने  |
-| Q                          | यात्रु भएर गाडीमा बस्ने (अनलाइन)। मोटरसाइकलको पछाडिको सिटमा बसेर बन्दुक निकालेर जुनसुकै दिशामा गोली चलाउन सकिन्छ |
-| Y                          | टोलीको निमन्त्रणा स्वीकार गर्ने। दौडको सुरु रेखामा गाडीभित्र हुँदा दौड सुरु गर्ने                                   |
-| माउस चलाउने                 | वरिपरि हेर्ने                                                                                           |
-| माउसको दायाँ बटन (थिचिराख्ने) | निसाना लगाउने, स्नाइपर स्कोप हेर्ने, वा तरबार वा मुक्काले बचाउ गर्ने                                            |
-| माउसको बायाँ बटन / F        | गोली हान्ने वा प्रहार गर्ने (लगातार प्रहारका लागि थिचिराख्नुहोस्)                                             |
-| X                          | गुल्टिएर छल्ने                                                                                           |
-| माउसको ह्वील                | आफूसँग भएका हतियार बदल्ने                                                                                |
-| 1 देखि 9                    | आफूसँग भएको हतियार छान्ने (1 सधैँ मुक्का हो)                                                                 |
-| R                          | गोली भर्ने। दौडमा गाडीलाई फेरि सडकमा राख्ने                                                               |
-| C                          | क्यामेरा बदल्ने: नजिक, टाढा वा फर्स्ट पर्सन                                                                 |
-| H                          | हर्न; प्रहरीको गाडी वा एम्बुलेन्समा आपत्कालीन बत्ती बाल्ने वा निभाउने                                           |
-| Tab (थिचिराख्ने)             | नक्सा                                                                                                 |
-| G                          | हाउभाउ: नाच्ने, बस्ने, कुरा गर्ने, घुँडा टेक्ने, टुक्रुक्क बस्ने                                                       |
-| Enter                      | च्याट (अनलाइन): `/c` आफ्नो टोलीलाई, `/w नाम` एक जनालाई मात्र, `/help` मद्दत                              |
-| P / J                      | खेलाडीको सूची र टोली / मिलेर गर्ने काम (अनलाइन)                                                           |
-| V (थिचिराख्ने)               | टोलीसँग जहाँबाट पनि र नजिकका खेलाडीसँग बोल्ने (अनलाइन)                                                     |
-| Escape                     | माउस छोड्ने, पज मेनु खोल्ने                                                                                |
+| कि                         | काम                                                                                                                                   |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| W A S D / एरो कि           | गाडी चलाउने वा हिँड्ने                                                                                                                    |
+| Shift                      | गाडीमा नाइट्रो, पैदल हुँदा दौडने, स्नाइपर स्कोप हेर्दा सास रोक्ने                                                                                |
+| Space                      | गाडीमा ह्यान्डब्रेक, पैदल हुँदा उफ्रने, रूखमा हाम फाल्ने वा रूखबाट हाम फाल्ने                                                                        |
+| हेलिकप्टर                    | W S ले अगाडि र पछाडि ढल्काउने, A D ले घुमाउने, बायाँ र दायाँ एरोले छेउतिर सर्ने, Space ले माथि, Shift ले तल, छोडेपछि हावामै अडिने। विमानस्थलमा दुईवटा छन् |
+| E                          | गाडी चढ्ने वा ओर्लने (वेगमा हाम फाल्ने), रूख वा भर्‍याङ चढ्ने, सिँढीबाट छतमा जाने, किन्ने, लुट्ने, ड्रिल गर्ने, आराम गर्ने                                   |
+| Q                          | यात्रु भएर गाडीमा बस्ने (अनलाइन)। मोटरसाइकलको पछाडिको सिटमा बसेर बन्दुक निकालेर जुनसुकै दिशामा गोली चलाउन सकिन्छ                                  |
+| Y                          | टोलीको निमन्त्रणा स्वीकार गर्ने। दौडको सुरु रेखामा गाडीभित्र हुँदा दौड सुरु गर्ने                                                                    |
+| माउस चलाउने                 | वरिपरि हेर्ने                                                                                                                            |
+| माउसको दायाँ बटन (थिचिराख्ने) | निसाना लगाउने, स्नाइपर स्कोप हेर्ने, वा तरबार वा मुक्काले बचाउ गर्ने                                                                             |
+| माउसको बायाँ बटन / F        | गोली हान्ने वा प्रहार गर्ने (लगातार प्रहारका लागि थिचिराख्नुहोस्)                                                                              |
+| X                          | गुल्टिएर छल्ने                                                                                                                            |
+| माउसको ह्वील                | आफूसँग भएका हतियार बदल्ने                                                                                                                 |
+| 1 देखि 9                    | आफूसँग भएको हतियार छान्ने (1 सधैँ मुक्का हो)                                                                                                  |
+| R                          | गोली भर्ने। दौडमा गाडीलाई फेरि सडकमा राख्ने                                                                                                |
+| C                          | क्यामेरा बदल्ने: नजिक, टाढा वा फर्स्ट पर्सन                                                                                                  |
+| H                          | हर्न; प्रहरीको गाडी वा एम्बुलेन्समा आपत्कालीन बत्ती बाल्ने वा निभाउने                                                                            |
+| Tab (थिचिराख्ने)             | नक्सा                                                                                                                                  |
+| G                          | हाउभाउ: नाच्ने, बस्ने, कुरा गर्ने, घुँडा टेक्ने, टुक्रुक्क बस्ने                                                                                        |
+| Enter                      | च्याट (अनलाइन): `/c` आफ्नो टोलीलाई, `/w नाम` एक जनालाई मात्र, `/help` मद्दत                                                               |
+| P / J                      | खेलाडीको सूची र टोली / मिलेर गर्ने काम (अनलाइन)                                                                                            |
+| V (थिचिराख्ने)               | टोलीसँग जहाँबाट पनि र नजिकका खेलाडीसँग बोल्ने (अनलाइन)                                                                                      |
+| Escape                     | माउस छोड्ने, पज मेनु खोल्ने                                                                                                                 |
 
 ### खेललाई सहयोग गर्नुहोस्
 
@@ -186,29 +189,30 @@ npm run dev
 
 ### Controles
 
-| Tecla                              | Acción                                                                                                                                     |
-| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| W A S D / flechas                  | Conducir o caminar                                                                                                                         |
-| Shift                              | Nitro en coche, correr a pie, contener la respiración al usar la mira                                                                      |
-| Espacio                            | Freno de mano en coche, saltar a pie, saltar hacia un árbol o desde él                                                                     |
-| E                                  | Subir o bajar de un vehículo (en marcha, saltar), trepar a un árbol o una escalera, subir a la azotea, comprar, robar, taladrar, descansar |
-| Q                                  | Ir de pasajero (en línea). Detrás del piloto en la moto, saca un arma y dispara en cualquier dirección                                     |
-| Y                                  | Aceptar la invitación a un equipo. En tu coche, en la salida de una carrera, empezarla                                                     |
-| Mover el ratón                     | Mirar alrededor                                                                                                                            |
-| Botón derecho del ratón (mantener) | Apuntar, usar la mira del rifle de francotirador o cubrirse con la espada o los puños                                                      |
-| Botón izquierdo del ratón / F      | Disparar o golpear (mantener para un combo)                                                                                                |
-| X                                  | Esquivar rodando                                                                                                                           |
-| Rueda del ratón                    | Cambiar entre las armas que llevas                                                                                                         |
-| 1 a 9                              | Elegir un arma de las que llevas (1 siempre son los puños)                                                                                 |
-| R                                  | Recargar. En una carrera, devuelve tu coche a la carretera                                                                                 |
-| C                                  | Cambiar la cámara: cerca, lejos o primera persona                                                                                          |
-| H                                  | Claxon, o luces de emergencia en un coche de policía o una ambulancia                                                                      |
-| Tab (mantener)                     | Mapa                                                                                                                                       |
-| G                                  | Gestos: bailar, sentarse, hablar, arrodillarse, agacharse                                                                                  |
-| Enter                              | Chat (en línea): `/c` para tu equipo, `/w nombre` para susurrar, `/help` para ver la ayuda                                                 |
-| P / J                              | Lista de jugadores y equipo / trabajos cooperativos (en línea)                                                                             |
-| V (mantener)                       | Hablar con tu equipo a cualquier distancia y con los jugadores cercanos (en línea)                                                         |
-| Escape                             | Soltar el ratón, abrir el menú de pausa                                                                                                    |
+| Tecla                              | Acción                                                                                                                                                                            |
+| ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| W A S D / flechas                  | Conducir o caminar                                                                                                                                                                |
+| Shift                              | Nitro en coche, correr a pie, contener la respiración al usar la mira                                                                                                             |
+| Espacio                            | Freno de mano en coche, saltar a pie, saltar hacia un árbol o desde él                                                                                                            |
+| Helicóptero                        | W S inclinar adelante y atrás, A D girar, flechas izquierda y derecha para deslizarse, Espacio subir, Mayús bajar, suelta todo para quedarte en el aire. Hay dos en el aeropuerto |
+| E                                  | Subir o bajar de un vehículo (en marcha, saltar), trepar a un árbol o una escalera, subir a la azotea, comprar, robar, taladrar, descansar                                        |
+| Q                                  | Ir de pasajero (en línea). Detrás del piloto en la moto, saca un arma y dispara en cualquier dirección                                                                            |
+| Y                                  | Aceptar la invitación a un equipo. En tu coche, en la salida de una carrera, empezarla                                                                                            |
+| Mover el ratón                     | Mirar alrededor                                                                                                                                                                   |
+| Botón derecho del ratón (mantener) | Apuntar, usar la mira del rifle de francotirador o cubrirse con la espada o los puños                                                                                             |
+| Botón izquierdo del ratón / F      | Disparar o golpear (mantener para un combo)                                                                                                                                       |
+| X                                  | Esquivar rodando                                                                                                                                                                  |
+| Rueda del ratón                    | Cambiar entre las armas que llevas                                                                                                                                                |
+| 1 a 9                              | Elegir un arma de las que llevas (1 siempre son los puños)                                                                                                                        |
+| R                                  | Recargar. En una carrera, devuelve tu coche a la carretera                                                                                                                        |
+| C                                  | Cambiar la cámara: cerca, lejos o primera persona                                                                                                                                 |
+| H                                  | Claxon, o luces de emergencia en un coche de policía o una ambulancia                                                                                                             |
+| Tab (mantener)                     | Mapa                                                                                                                                                                              |
+| G                                  | Gestos: bailar, sentarse, hablar, arrodillarse, agacharse                                                                                                                         |
+| Enter                              | Chat (en línea): `/c` para tu equipo, `/w nombre` para susurrar, `/help` para ver la ayuda                                                                                        |
+| P / J                              | Lista de jugadores y equipo / trabajos cooperativos (en línea)                                                                                                                    |
+| V (mantener)                       | Hablar con tu equipo a cualquier distancia y con los jugadores cercanos (en línea)                                                                                                |
+| Escape                             | Soltar el ratón, abrir el menú de pausa                                                                                                                                           |
 
 ### Apoya el juego
 
@@ -241,29 +245,30 @@ npm run dev
 
 Les touches correspondent à leur position sur un clavier QWERTY : sur un clavier AZERTY, W A S D devient Z Q S D, et la touche Q devient A.
 
-| Touche                 | Action                                                                                                                                                  |
-| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| W A S D / flèches      | Conduire ou marcher                                                                                                                                     |
-| Maj                    | Nitro en voiture, sprint à pied, retenir son souffle dans la lunette                                                                                    |
-| Espace                 | Frein à main en voiture, saut à pied, sauter vers un arbre ou depuis un arbre                                                                           |
-| E                      | Monter dans un véhicule ou en descendre (en marche, sauter), grimper à un arbre ou à une échelle, accéder au toit, acheter, braquer, percer, se reposer |
-| Q                      | Monter comme passager (en ligne). Derrière le pilote sur la moto, sortez une arme et tirez dans toutes les directions                                   |
-| Y                      | Accepter l'invitation d'une équipe. Dans votre voiture, sur la ligne de départ d'une course, la lancer                                                  |
-| Déplacer la souris     | Regarder autour de soi                                                                                                                                  |
-| Clic droit (maintenir) | Viser, utiliser la lunette du fusil de précision, ou parer avec une épée ou les poings                                                                  |
-| Clic gauche / F        | Tirer ou frapper (maintenir pour un enchaînement)                                                                                                       |
-| X                      | Esquiver en roulade                                                                                                                                     |
-| Molette                | Changer d'arme parmi celles que vous portez                                                                                                             |
-| 1 à 9                  | Choisir une arme que vous portez (1 correspond toujours aux poings)                                                                                     |
-| R                      | Recharger. En course, remet votre voiture sur la route                                                                                                  |
-| C                      | Changer de caméra : proche, éloignée ou à la première personne                                                                                          |
-| H                      | Klaxon, ou gyrophares dans une voiture de police ou une ambulance                                                                                       |
-| Tab (maintenir)        | Carte                                                                                                                                                   |
-| G                      | Gestes : danser, s'asseoir, parler, s'agenouiller, s'accroupir                                                                                          |
-| Entrée                 | Discussion (en ligne) : `/c` pour votre équipe, `/w nom` pour chuchoter, `/help` pour l'aide                                                            |
-| P / J                  | Liste des joueurs et équipe / missions en coopération (en ligne)                                                                                        |
-| V (maintenir)          | Parler à votre équipe à toute distance et aux joueurs proches (en ligne)                                                                                |
-| Échap                  | Libérer la souris, ouvrir le menu pause                                                                                                                 |
+| Touche                 | Action                                                                                                                                                                                   |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| W A S D / flèches      | Conduire ou marcher                                                                                                                                                                      |
+| Maj                    | Nitro en voiture, sprint à pied, retenir son souffle dans la lunette                                                                                                                     |
+| Espace                 | Frein à main en voiture, saut à pied, sauter vers un arbre ou depuis un arbre                                                                                                            |
+| Hélicoptère            | W S incliner vers l’avant ou l’arrière, A D tourner, flèches gauche et droite pour glisser, Espace monter, Maj descendre, tout lâcher pour rester sur place. Il y en a deux à l’aéroport |
+| E                      | Monter dans un véhicule ou en descendre (en marche, sauter), grimper à un arbre ou à une échelle, accéder au toit, acheter, braquer, percer, se reposer                                  |
+| Q                      | Monter comme passager (en ligne). Derrière le pilote sur la moto, sortez une arme et tirez dans toutes les directions                                                                    |
+| Y                      | Accepter l'invitation d'une équipe. Dans votre voiture, sur la ligne de départ d'une course, la lancer                                                                                   |
+| Déplacer la souris     | Regarder autour de soi                                                                                                                                                                   |
+| Clic droit (maintenir) | Viser, utiliser la lunette du fusil de précision, ou parer avec une épée ou les poings                                                                                                   |
+| Clic gauche / F        | Tirer ou frapper (maintenir pour un enchaînement)                                                                                                                                        |
+| X                      | Esquiver en roulade                                                                                                                                                                      |
+| Molette                | Changer d'arme parmi celles que vous portez                                                                                                                                              |
+| 1 à 9                  | Choisir une arme que vous portez (1 correspond toujours aux poings)                                                                                                                      |
+| R                      | Recharger. En course, remet votre voiture sur la route                                                                                                                                   |
+| C                      | Changer de caméra : proche, éloignée ou à la première personne                                                                                                                           |
+| H                      | Klaxon, ou gyrophares dans une voiture de police ou une ambulance                                                                                                                        |
+| Tab (maintenir)        | Carte                                                                                                                                                                                    |
+| G                      | Gestes : danser, s'asseoir, parler, s'agenouiller, s'accroupir                                                                                                                           |
+| Entrée                 | Discussion (en ligne) : `/c` pour votre équipe, `/w nom` pour chuchoter, `/help` pour l'aide                                                                                             |
+| P / J                  | Liste des joueurs et équipe / missions en coopération (en ligne)                                                                                                                         |
+| V (maintenir)          | Parler à votre équipe à toute distance et aux joueurs proches (en ligne)                                                                                                                 |
+| Échap                  | Libérer la souris, ouvrir le menu pause                                                                                                                                                  |
 
 ### Soutenir le jeu
 

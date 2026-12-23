@@ -192,6 +192,10 @@ export class Input {
   get steer() {
     return Number(this.has('KeyA', 'ArrowLeft')) - Number(this.has('KeyD', 'ArrowRight'));
   }
+  /** Arrow keys alone: a helicopter slips sideways with them, and turns with A and D. */
+  get slide() {
+    return Number(this.has('ArrowLeft')) - Number(this.has('ArrowRight'));
+  }
   get boost() {
     return this.has('ShiftLeft', 'ShiftRight');
   }

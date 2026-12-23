@@ -76,6 +76,8 @@ class RemotePlayer {
   speed = 0;
   /** How fast they are turning, for steering the front wheels of their car. */
   turn = 0;
+  /** How the aircraft they fly is tilted. */
+  readonly air = { pitch: 0, roll: 0, power: 0 };
   /** The snapshots they are being drawn between, and how far from one to the other. */
   private before: Sample | null = null;
   private share = 1;
@@ -126,6 +128,14 @@ class RemotePlayer {
     } else {
       this.position.addScaledVector(this.velocity, dt);
       this.position.lerp(this.target, 1 - Math.exp(-dt * 18));
+    }
+    if (b.air) {
+      const from = a.air ?? b.air,
+        share = clamp(t, 0, 1);
+      for (const key of ['pitch', 'roll', 'power'] as const) {
+        const wanted = from[key] + (b.air[key] - from[key]) * share;
+        this.air[key] += (wanted - this.air[key]) * (1 - Math.exp(-dt * 14));
+      }
     }
     const turn = angleDelta(a.angle, b.angle);
     this.turn = span > 0 ? damp(this.turn, turn / span, 10, dt) : 0;
@@ -192,6 +202,8 @@ export interface NetCar {
   local: boolean;
   /** Jumped out of and still rolling, at this speed, on another player's game. */
   rolling?: number;
+  /** Seconds an aircraft has hung in the air with nobody flying it. */
+  adrift?: number;
 }
 
 export interface LocalPlayer {
@@ -256,6 +268,8 @@ export class Multiplayer {
   /** A shared car appeared that this game did not have; add it to the drivable cars. */
   onCarAdded: ((vehicle: Vehicle, info: CarInfo) => void) | null = null;
   onCarRemoved: ((vehicle: Vehicle) => void) | null = null;
+  /** An aircraft blew up here. */
+  onWreck: ((at: THREE.Vector3, vehicle: Vehicle | null) => void) | null = null;
   /** Any shared car went away, ours included. */
   onCarGone: ((id: string, vehicle: Vehicle) => void) | null = null;
   /** Seats changed: the game checks whether it still has the one it thinks it has. */
@@ -526,9 +540,14 @@ export class Multiplayer {
       case 'car-roll': {
         const car = this.cars.get(message.id);
         if (!car) return;
-        const { x, y, z, angle } = message;
-        Object.assign(car.info, { x, y, z, angle });
+        const { x, y, z, angle, air } = message;
+        Object.assign(car.info, { x, y, z, angle, air });
         car.rolling = message.speed;
+        return;
+      }
+      case 'car-wrecked': {
+        const vehicle = this.cars.get(message.id)?.vehicle ?? null;
+        this.onWreck?.(new THREE.Vector3(message.x, message.y, message.z), vehicle);
         return;
       }
       case 'creature-down':
@@ -711,7 +730,7 @@ export class Multiplayer {
     if (!car || !self) return;
     if (car.info.driver === self) {
       car.info.driver = null;
-      Object.assign(car.info, pose);
+      Object.assign(car.info, { air: undefined, ...pose });
     } else car.info.passengers = car.info.passengers.filter((p) => p !== self);
     this.send({ type: 'car-exit', id, pose });
   }
@@ -720,9 +739,17 @@ export class Multiplayer {
     const car = this.carOf(vehicle);
     if (!car || car.info.driver) return;
     const { x, y, z } = vehicle.position;
-    const pose = { x, y, z, angle: vehicle.angle };
-    Object.assign(car.info, pose);
+    const air = vehicle.air?.grounded === false ? { air: vehicle.air.attitude() } : {};
+    const pose = { x, y, z, angle: vehicle.angle, ...air };
+    Object.assign(car.info, { air: undefined, ...pose });
     this.send({ type: 'car-roll', id: car.info.id, pose, speed: vehicle.speed });
+  }
+  /** Tell the others that the aircraft this player flew (or left) blew up. */
+  wreck(vehicle: Vehicle) {
+    const car = this.carOf(vehicle);
+    if (!car) return;
+    const { x, y, z } = vehicle.position;
+    this.send({ type: 'car-wreck', id: car.info.id, pose: { x, y, z, angle: vehicle.angle } });
   }
   carOf(vehicle: Vehicle | null) {
     return vehicle?.netId ? (this.cars.get(vehicle.netId) ?? null) : null;
@@ -753,6 +780,7 @@ export class Multiplayer {
         vehicle.position.copy(driver.position);
         vehicle.angle = driver.angle;
         vehicle.speed = driver.speed;
+        if (vehicle.air) Object.assign(vehicle.air, driver.air, { grounded: false });
         vehicle.steering = damp(
           vehicle.steering,
           clamp(
@@ -775,6 +803,16 @@ export class Multiplayer {
         vehicle.speed = damp(vehicle.speed, car.rolling ?? 0, car.rolling ? 12 : 4, dt);
         vehicle.steering = damp(vehicle.steering, 0, 4, dt);
         vehicle.parked = !info.driver;
+        if (vehicle.air) {
+          // Its pilot vanished in mid-air (lost their connection): it is found on the ground.
+          car.adrift = info.air && !info.driver && !car.rolling ? (car.adrift ?? 0) + dt : 0;
+          if (info.air && car.adrift > 1.5) {
+            info.y = this.ground(info.x, info.z, info.y) + 0.05;
+            delete info.air;
+          }
+          vehicle.air.grounded = !info.air;
+          if (info.air) Object.assign(vehicle.air, info.air);
+        }
       }
       vehicle.orient((x, z) => this.ground(x, z, vehicle.position.y + 0.5));
       vehicle.animate(dt);
@@ -849,7 +887,11 @@ export class Multiplayer {
       avatar.root.visible = !seated || inside;
       // On a bike's pillion with a gun, they turn in the seat to point it where they aim.
       const gunner =
-        inside && !!car.vehicle.bike && !!b.aim && !!WEAPONS[b.weapon]?.magazine && !b.dead;
+        inside &&
+        (!!car.vehicle.bike || !!car.vehicle.air) &&
+        !!b.aim &&
+        !!WEAPONS[b.weapon]?.magazine &&
+        !b.dead;
       remote.weapon.visible = gunner || (!seated && (!climb || climb.perch));
       if (inside)
         seatOccupant(

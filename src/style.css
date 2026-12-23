@@ -1924,6 +1924,16 @@ body > .settings {
   letter-spacing: 2px;
   opacity: 0.85;
 }
+#flight-info {
+  display: none;
+  font-variant-numeric: tabular-nums;
+}
+.speedo.flying #flight-info {
+  display: block;
+}
+.speedo.flying #gear {
+  display: none;
+}
 .speedo-read {
   display: flex;
   align-items: baseline;

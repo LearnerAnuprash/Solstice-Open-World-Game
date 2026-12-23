@@ -164,7 +164,7 @@ export class ChaseCamera {
     starter: Vehicle,
     /** Riding as a passenger: the first-person seat is the one beside the driver. */
     passenger = false,
-    /** On a bike's pillion with a gun: the view looks over their shoulder, anywhere. */
+    /** On a bike's pillion or in an aircraft with a gun: the view looks over their shoulder, anywhere. */
     gunner = false,
   ) {
     if (welcome) {
@@ -289,22 +289,31 @@ export class ChaseCamera {
       return;
     }
     const far = this.mode === 1;
+    const { air } = vehicle;
     const van = vehicle.kind === 'ambulance';
     const distance = Math.max(far ? 7 : 4.3, vehicle.length * (far ? 1.95 : 1.22) + 0.6);
-    const height = (far ? 3.0 : 1.75) + (van ? 1.1 : 0);
+    const height = air ? (far ? 5.6 : 4) : (far ? 3.0 : 1.75) + (van ? 1.1 : 0);
     this.desired.set(
       focus.x + Math.sin(viewAngle) * distance,
       Math.max(0.65, focus.y + height + (input.pitch - 0.1) * distance * 0.8),
       focus.z + Math.cos(viewAngle) * distance,
     );
-    city.resolve(this.desired, 0.6);
+    if (air) {
+      // Over the rooftops walls only matter where they stand between the two.
+      this.eye.copy(focus).setY(focus.y + 2);
+      this.forward.subVectors(this.desired, this.eye);
+      const reach = this.forward.length();
+      const clear = city.rayDistance(this.eye, this.forward.normalize(), reach, 0.4);
+      if (clear < reach)
+        this.desired.copy(this.eye).addScaledVector(this.forward, Math.max(1, clear - 0.4));
+    } else city.resolve(this.desired, 0.6);
     this.desired.y = Math.max(
       this.desired.y,
       city.groundHeight(this.desired.x, this.desired.z) + 0.7,
     );
     this.target.set(
       focus.x - Math.sin(viewAngle) * 4,
-      focus.y + (van ? 1.7 : 1.15),
+      focus.y + (air ? 2 : van ? 1.7 : 1.15),
       focus.z - Math.cos(viewAngle) * 4,
     );
     // Ease the camera's offset from the car, not its world position: a world-space lag grows

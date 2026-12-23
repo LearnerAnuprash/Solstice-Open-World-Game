@@ -81,6 +81,8 @@ export function hourAt(start: number, seconds: number) {
 }
 
 /** Passenger seats besides the driver's. */
+/** Kinds that fly: they are tilted by their pilots, not by the ground. */
+export const flies = (kind: string) => kind === 'helicopter' || kind === 'plane';
 export const passengerSeats = (kind: string) => (kind === 'motorcycle' ? 1 : 3);
 
 export interface Appearance {
@@ -133,6 +135,8 @@ export interface PlayerState {
   ready?: boolean;
   /** Getting into or out of a car, or thrown to the ground. */
   scene?: ScenePose;
+  /** Flying: how the aircraft they pilot is tilted. */
+  air?: Attitude;
   /** Working the drill at the bank's vault. */
   drill?: boolean;
   /** The sender's clock (seconds) when this was taken, so others can replay it smoothly. */
@@ -162,11 +166,19 @@ export interface CopSnapshot {
   officers: number[];
 }
 
+/** How an aircraft is tilted (radians) and how fast its engine turns (0 to 1). */
+export interface Attitude {
+  pitch: number;
+  roll: number;
+  power: number;
+}
 export interface CarPose {
   x: number;
   y: number;
   z: number;
   angle: number;
+  /** An aircraft in the air. */
+  air?: Attitude;
 }
 /** A car everyone in the world sees: parked where it was left, or driven by someone. */
 export interface CarInfo extends CarPose {
@@ -489,6 +501,8 @@ export type ServerMessage =
   | { type: 'cop-hit'; x: number; z: number; damage: number }
   /** A car nobody is driving any more, still rolling. */
   | ({ type: 'car-roll'; id: string; speed: number } & CarPose)
+  /** It blew up: `car-gone` follows. Whoever is aboard dies with it. */
+  | ({ type: 'car-wrecked'; id: string } & CarPose)
   | { type: 'error'; reason: string };
 
 export type RtcSignal =
@@ -516,6 +530,8 @@ export type ClientMessage =
   | { type: 'car-exit'; id: string; pose: CarPose }
   /** The car this player jumped out of is still rolling. */
   | { type: 'car-roll'; id: string; pose: CarPose; speed: number }
+  /** The aircraft this player was flying (or jumped out of) blew up here. */
+  | { type: 'car-wreck'; id: string; pose: CarPose }
   | { type: 'ped'; event: PedEvent }
   /** The street people this player is fighting (BRAWL_FIELDS per entry). */
   | { type: 'brawl'; list: number[] }
@@ -622,6 +638,8 @@ export function parseState(m: Obj): PlayerState | null {
         pitch: Math.max(-1.5, Math.min(1.5, aim.pitch)),
       };
   }
+  const air = state.vehicle && parseAttitude(m.air);
+  if (air) state.air = air;
   if (str(m.emote, 24) && /^[a-z]+$/.test(m.emote)) state.emote = m.emote;
   const cops = parseCops(m.cops);
   if (cops) state.cops = cops;
@@ -681,13 +699,24 @@ function parseCops(v: unknown): CopSnapshot | null {
   return cars && officers && (cars.length || officers.length) ? { cars, officers } : null;
 }
 
+function parseAttitude(v: unknown): Attitude | null {
+  if (!isObj(v) || !finite(v.pitch) || !finite(v.roll) || !finite(v.power)) return null;
+  return {
+    pitch: within(v.pitch, 1.6),
+    roll: within(v.roll, Math.PI),
+    power: Math.max(0, Math.min(1, v.power)),
+  };
+}
+
 function parsePose(v: unknown): CarPose | null {
   if (!isObj(v) || !finite(v.x) || !finite(v.y) || !finite(v.z) || !finite(v.angle)) return null;
+  const air = parseAttitude(v.air);
   return {
     x: within(v.x, 5000),
-    y: within(v.y, 500),
+    y: within(v.y, 1000),
     z: within(v.z, 5000),
     angle: Math.atan2(Math.sin(v.angle), Math.cos(v.angle)),
+    ...(air ? { air } : {}),
   };
 }
 
@@ -888,6 +917,10 @@ export function parseClientMessage(raw: unknown): ClientMessage | null {
       return carId(m.id) && pose && finite(m.speed)
         ? { type: 'car-roll', id: m.id, pose, speed: within(m.speed, 150) }
         : null;
+    }
+    case 'car-wreck': {
+      const pose = parsePose(m.pose);
+      return carId(m.id) && pose ? { type: 'car-wreck', id: m.id, pose } : null;
     }
     case 'brawl': {
       const list = numbers(m.list, 6, LIMITS.brawlers);

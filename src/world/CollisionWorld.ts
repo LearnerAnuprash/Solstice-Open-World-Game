@@ -83,6 +83,18 @@ export class CollisionWorld {
    * overlaps, so it touches walls exactly where its body is and fits any gap wider than it.
    */
   resolveFootprint(footprint: Footprint, y?: number) {
+    return this.push(footprint, y, VEHICLE_HEIGHT);
+  }
+  /** The same for an aircraft: `top` says how high a collider without a top of its own is. */
+  resolveTall(hull: Footprint, y: number, rise: number, top: (box: Bounds) => number) {
+    return this.push(hull, y, rise, top);
+  }
+  private push(
+    footprint: Footprint,
+    y: number | undefined,
+    height: number,
+    top?: (box: Bounds) => number,
+  ) {
     let hit = false;
     const r = reach(footprint);
     for (let pass = 0; pass < 3; pass++) {
@@ -96,7 +108,8 @@ export class CollisionWorld {
           b.maxZ < footprint.z - r
         )
           continue;
-        if (!this.blocks(b, y, VEHICLE_HEIGHT)) continue;
+        if (!this.blocks(b, y, height)) continue;
+        if (top && y !== undefined && b.maxY === undefined && y >= top(b)) continue;
         const push = separation(footprint, boxFootprint(b, scratch));
         if (!push) continue;
         footprint.x += push.x;

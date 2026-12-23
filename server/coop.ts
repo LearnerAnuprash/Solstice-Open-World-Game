@@ -3,6 +3,7 @@
 // mission is a short story in phases; every phase has its own objective and map target.
 import {
   VAULT_STACKS,
+  flies,
   truckAt,
   type BankView,
   type CarInfo,
@@ -392,7 +393,9 @@ export class CoopMission {
   /** Sitting at the wheel of their own car, not a bike, by the start line. */
   private lined(m: Member) {
     const car = m.driving ? this.world.car(m.driving) : undefined;
-    return !!car && car.kind !== 'motorcycle' && near(m, this.job.start, ASSEMBLE);
+    return (
+      !!car && car.kind !== 'motorcycle' && !flies(car.kind) && near(m, this.job.start, ASSEMBLE)
+    );
   }
   /** A race goes on whoever drops out of it; it is over when nobody is left to finish. */
   private race(crew: Member[], now: number) {

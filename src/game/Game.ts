@@ -24,6 +24,7 @@ import { Blood } from '../rendering/Blood.js';
 import { DrivingEffects } from '../rendering/DrivingEffects.js';
 import { City } from '../world/City.js';
 import { Vehicle } from '../entities/Vehicle.js';
+import type { Aircraft } from '../entities/Aircraft.js';
 import { Avatar } from '../entities/Avatar.js';
 import { seatOccupant, type SeatAim } from '../entities/Seats.js';
 import { releaseWeapon, weaponModel } from '../entities/WeaponModel.js';
@@ -46,7 +47,7 @@ import { CROWD_LIMIT } from '../entities/ReferenceCrowd.js';
 import { Boutique } from './Boutique.js';
 import { canWear, outfitById, outfitPrice } from '../../shared/outfits.js';
 import { Minimap, LEGEND, type Blip } from '../ui/Minimap.js';
-import { AudioEngine } from './AudioEngine.js';
+import { AudioEngine, type RotorSound } from './AudioEngine.js';
 import { Combat, type HitKind } from './Combat.js';
 import { impactDamage } from './Vitals.js';
 import { meleeWeapon, STRIKE, WHOOSH } from './Melee.js';
@@ -112,7 +113,7 @@ const JUMP_SPEED = 6;
 /** Leaving the world reloads the page into the main menu (and, solo, skips signing in). */
 export const MENU_FLAG = 'solstice.menu';
 export const SOLO_FLAG = 'solstice.solo';
-import { angleDelta, damp, distance2D } from '../core/math.js';
+import { angleDelta, clamp, damp, distance2D } from '../core/math.js';
 import { crowdAppearance } from '../core/Appearance.js';
 import type { Action, Atmosphere, Position2D } from '../core/types.js';
 
@@ -540,13 +541,14 @@ export class Game {
       state.angle = car.angle;
       state.speed = car.speed;
     }
-    if (this.vehicle?.netId)
+    if (this.vehicle?.netId) {
       state.vehicle = {
         id: this.vehicle.netId,
         kind: this.vehicle.kind,
         color: this.vehicle.color,
       };
-    else if (this.riding?.netId) {
+      if (this.vehicle.air) state.air = this.vehicle.air.attitude();
+    } else if (this.riding?.netId) {
       state.ride = this.riding.netId;
       // A pillion gunner: others see the gun turned where they are aiming.
       if (this.gunner) {
@@ -702,6 +704,12 @@ export class Game {
       if (vehicle === this.riding) this.leaveRide(false);
       this.removeVehicle(vehicle);
     };
+    this.net.onWreck = (at, vehicle) => {
+      if (vehicle && vehicle === this.riding) this.thrownFromWreck(vehicle);
+      this.combat.flash(at);
+      this.audio.explosion(distance2D(at, this.graphics.camera.position));
+    };
+    this.coasting.onWreck = (car) => this.wreck(car);
     this.net.onCarGone = (id, vehicle) => {
       // Still driving it: share it again so the others keep seeing it.
       if (vehicle === this.vehicle && this.net.online)
@@ -1406,9 +1414,9 @@ export class Game {
         );
       return;
     }
-    // A passenger only gets in and out and looks around; on a bike's pillion they can also
-    // pick a weapon and reload it.
-    const pillion = !!this.riding?.bike && (action.startsWith('weapon') || action === 'reload');
+    // A passenger only gets in and out and looks around; on a bike's pillion or aboard an
+    // aircraft they can also pick a weapon and reload it.
+    const pillion = !!this.riding?.open && (action.startsWith('weapon') || action === 'reload');
     if (
       this.riding &&
       !pillion &&
@@ -2098,7 +2106,9 @@ export class Game {
     return car === this.starter || this.traffic.vehicles.includes(car) ? car.id : undefined;
   }
   private pose(car: Vehicle): CarPose {
-    return { x: car.position.x, y: car.position.y, z: car.position.z, angle: car.angle };
+    const { x, y, z } = car.position;
+    const air = car.air?.grounded === false ? { air: car.air.attitude() } : {};
+    return { x, y, z, angle: car.angle, ...air };
   }
   /** The driver about to be dragged out of the car being boarded, while still in it. */
   private victim: Vehicle | null = null;
@@ -2184,6 +2194,10 @@ export class Game {
           ? `${car.name} · The keys are yours · Friends can ride along with Q`
           : `${car.name} · The keys are yours.`,
     );
+    if (car.kind === 'helicopter')
+      this.hud.toast(
+        'Space climbs · Shift descends · W S tilt · A D turn · ← → slide · let go to hover',
+      );
     // Taking a cruiser off its patrol, or in front of officers, is a crime.
     if (
       car.kind === 'police' &&
@@ -2194,10 +2208,55 @@ export class Game {
     )
       this.wanted.report(2);
   }
+  /** When E was last pressed high up: jumping takes a second press, to be sure. */
+  private daredevil = -Infinity;
+  /** Out onto the ground, or, in the air, out of the door. */
+  private leaveAircraft(air: Aircraft, step: () => void, jump: () => void) {
+    if (air.grounded) step();
+    else if (air.height < 5 || this.elapsed - this.daredevil < 2.5) jump();
+    else {
+      this.daredevil = this.elapsed;
+      this.hud.toast(`${Math.round(air.height)} m up · Press E again to jump out.`);
+    }
+  }
+  /** It came down too hard: it blows up, and whoever is aboard with it. */
+  private wreck(car: Vehicle) {
+    const at = car.position.clone();
+    at.y += 1.2;
+    const aboard = car === this.vehicle || car === this.riding;
+    if (car === this.vehicle) {
+      if (car.netId && this.net.online) this.net.exit(car.netId, this.pose(car));
+      this.vehicle = null;
+      this.stopping = false;
+      car.controlled = false;
+    }
+    if (aboard) this.thrownFromWreck(car);
+    this.combat.blast(at, this.character, this.crowd, this.city, this.monsters);
+    this.audio.explosion(distance2D(at, this.graphics.camera.position));
+    this.camera.shake(0.9);
+    if (car.netId && this.net.online) this.net.wreck(car);
+    else this.returnCar(car);
+  }
+  private thrownFromWreck(car: Vehicle) {
+    this.riding = null;
+    const { character } = this;
+    character.position.set(car.position.x, car.position.y + 0.3, car.position.z);
+    character.mesh.visible = true;
+    character.vitals.damage(999, 'explosion');
+    this.camera.glide();
+  }
   /** Pulling up to get out. */
   private stopping = false;
   /** E behind the wheel: stop and climb out, or, too fast for that, jump. */
   private getOut(car: Vehicle) {
+    if (car.air) {
+      this.leaveAircraft(
+        car.air,
+        () => this.leaveDriverSeat(),
+        () => this.jumpOut(car, -1),
+      );
+      return;
+    }
     // On the grid the doors stay shut until the lights go green.
     if (this.race.waiting) return;
     const speed = Math.abs(car.speed);
@@ -2221,7 +2280,7 @@ export class Game {
       this.coasting.release(car);
     } else this.riding = null;
     this.doors.swing(car, side, true, 1.4);
-    if (car.kind !== 'motorcycle') this.audio.door(true);
+    if (!car.open) this.audio.door(true);
     const character = this.character;
     const reach = car.halfWidth + 0.6;
     const cos = Math.cos(car.angle),
@@ -2232,10 +2291,24 @@ export class Game {
       car.position.z - side * sin * reach,
     );
     this.city.resolve(character.position, 0.4, 0, 0, car.position.y);
-    character.position.y =
-      this.city.groundAt(character.position.x, character.position.z, car.position.y + 0.4) + 0.3;
+    const ground = this.city.groundAt(
+      character.position.x,
+      character.position.z,
+      car.position.y + 0.4,
+    );
     character.angle = car.angle;
     character.mesh.visible = true;
+    if (car.air && car.position.y > ground + 2.5) {
+      // Out into the air: it is a long way down.
+      character.position.y = car.position.y + 0.3;
+      character.grounded = false;
+      character.verticalSpeed = car.verticalSpeed;
+      this.camera.glide();
+      this.input.clear();
+      this.nearby = null;
+      return;
+    }
+    character.position.y = ground + 0.3;
     character.bail(vx + side * cos * 1.8, vz - side * sin * 1.8);
     // Walking pace is a stumble; at highway speed it can kill.
     character.vitals.damage(Math.max(0, speed - 8) * 2.1, 'fall');
@@ -2344,9 +2417,22 @@ export class Game {
   private leaveRide(notify = true) {
     const car = this.riding;
     if (!car) return;
-    if (notify && !this.character.vitals.dead && Math.abs(car.speed) > 2) {
-      this.jumpOut(car, 1);
-      return;
+    if (notify && !this.character.vitals.dead) {
+      if (car.air && !car.air.grounded) {
+        // Its height is only reckoned on its pilot's game.
+        car.air.height =
+          car.position.y - this.city.deckAt(car.position.x, car.position.z, car.position.y);
+        this.leaveAircraft(
+          car.air,
+          () => undefined,
+          () => this.jumpOut(car, 1),
+        );
+        return;
+      }
+      if (Math.abs(car.speed) > 2) {
+        this.jumpOut(car, 1);
+        return;
+      }
     }
     this.riding = null;
     if (notify && car.netId && this.net.online) this.net.exit(car.netId, this.pose(car));
@@ -2449,8 +2535,14 @@ export class Game {
   /** Out of their depth in the bay: the coast guard puts them, and their car, on dry land. */
   private rescue() {
     const { x, z } = this.vehicle?.position ?? this.character.position;
+    const ditched = !!this.vehicle?.air?.ditched;
     const feet = this.vehicle?.position.y ?? this.character.position.y - 0.3;
-    if (this.riding || feet > SEA_LEVEL - 0.9 || terrainHeight(x, z) > SEA_LEVEL - 0.9) return;
+    if (
+      this.riding ||
+      (!ditched && feet > SEA_LEVEL - 0.9) ||
+      terrainHeight(x, z) > SEA_LEVEL - 0.9
+    )
+      return;
     const land = ashore(x, z);
     const ground = this.city.groundHeight(land.x, land.z);
     if (this.vehicle) this.vehicle.teleport(land);
@@ -2519,7 +2611,10 @@ export class Game {
       this.respawnTimer = 3;
       this.cancelBoarding();
       this.input.clear();
-      if (this.vehicle) {
+      if (this.vehicle?.air && !this.vehicle.air.grounded) {
+        // Shot at the controls: it goes down without them.
+        this.jumpOut(this.vehicle, -1);
+      } else if (this.vehicle) {
         this.vehicle.stop();
         this.vehicle.controlled = false;
         this.vehicle.parked = true;
@@ -2741,6 +2836,10 @@ export class Game {
         if ((hitBuilding || hitCar) && this.vehicle.collisionCooldown <= 0) {
           this.audio.collision();
           this.vehicle.collisionCooldown = 0.5;
+        }
+        if (this.vehicle.air?.wrecked) {
+          this.wreck(this.vehicle);
+          return;
         }
         // Driving off a roof, garage deck or ledge hurts once the drop is several meters.
         if (this.vehicle.landingImpact > 13) {
@@ -3158,10 +3257,11 @@ export class Game {
       this.combat,
     );
     const car = this.vehicle ?? this.riding;
+    this.audio.rotor(frozen ? null : this.nearestRotor());
     this.audio.update(
       car?.speed ?? 0,
       !!this.vehicle && this.input.throttle > 0,
-      !!car,
+      !!car && !car.air,
       frozen,
       car?.gearbox ?? null,
     );
@@ -3233,6 +3333,24 @@ export class Game {
       )
       .concat(this.race.rivals);
   }
+  /** The loudest helicopter around: how near, how fast it turns and how hard it works. */
+  private nearestRotor(): RotorSound | null {
+    let best: RotorSound | null = null;
+    const eye = this.graphics.camera.position;
+    for (const car of this.vehicles) {
+      if (car.kind !== 'helicopter' || !car.air || car.air.power < 0.02) continue;
+      const own = car === this.vehicle || car === this.riding;
+      const near = own ? 1 : 1 / (1 + (car.position.distanceTo(eye) / 28) ** 1.4);
+      if (near < 0.02 || (best && best.near > near)) continue;
+      const load = clamp(
+        0.35 + Math.abs(car.air.pitch) + Math.max(0, car.verticalSpeed) * 0.05,
+        0,
+        1,
+      );
+      best = { near, power: car.air.power, load, inside: own && this.camera.firstPerson };
+    }
+    return best;
+  }
   /** Cars far from the camera are a few pixels across, usually behind buildings: skip them. */
   private cullVehicles() {
     const eye = this.graphics.camera.position;
@@ -3240,7 +3358,9 @@ export class Game {
     for (const car of this.vehicles) {
       const dx = car.position.x - eye.x,
         dz = car.position.z - eye.z;
-      car.mesh.visible = car === this.vehicle || car === this.riding || dx * dx + dz * dz < sight;
+      // Aircraft stand out against the sky from much further off.
+      const reach = car.air && !car.air.grounded ? sight * 9 : sight;
+      car.mesh.visible = car === this.vehicle || car === this.riding || dx * dx + dz * dz < reach;
     }
   }
   /** Per-frame online work: chat fades, push to talk, 3D voices and the co-op beacon. */
@@ -3320,11 +3440,11 @@ export class Game {
       this.agents.provoke(agent);
     if (this.combat.lastShot) this.net.shot(this.combat.lastShot.from, this.combat.lastShot.to);
   }
-  /** Riding on a bike's pillion with a gun in hand: the passenger who can shoot. */
+  /** On a bike's pillion or aboard an aircraft, a gun in hand: the passenger who can shoot. */
   private get gunner() {
     return (
       !this.vehicle &&
-      !!this.riding?.bike &&
+      !!this.riding?.open &&
       !!this.character.arsenal.weapon.magazine &&
       !this.character.vitals.dead
     );

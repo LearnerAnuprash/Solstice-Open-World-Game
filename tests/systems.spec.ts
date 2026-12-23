@@ -167,6 +167,8 @@ test('regional terrain keeps the city flat, changes elevation and grounds every 
     scene = new THREE.Scene();
   const speeds = new Map<VehicleKind, number>();
   for (const kind of Object.keys(VEHICLE_TYPES) as VehicleKind[]) {
+    // Aircraft have tests of their own.
+    if (VEHICLE_TYPES[kind].role === 'air') continue;
     const car = new Vehicle(scene, 0, 0xffffff, { x: 1150, z: -1250 }, 0, kind);
     for (let i = 0; i < 120; i++) car.update(1 / 60, drive, world);
     expect(car.position.y).toBeCloseTo(terrainHeight(car.position.x, car.position.z) + 0.05);

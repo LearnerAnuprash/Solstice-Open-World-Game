@@ -402,6 +402,22 @@ export class Combat {
   get activeRockets() {
     return this.rockets.filter((rocket) => rocket.context).length;
   }
+  /** Something other than a rocket blows up: everyone near it is hurt, near or far seen. */
+  blast(
+    at: THREE.Vector3,
+    character: Character,
+    crowd: Pedestrians,
+    city: City,
+    monsters?: Monsters,
+  ) {
+    this.explode(at, character, crowd, city, monsters);
+  }
+  /** A blast somewhere else's game reckons the damage of. */
+  flash(at: THREE.Vector3) {
+    const blast = this.blasts.find((blast) => blast.ttl === 0) ?? this.blasts[0];
+    blast.mesh.position.copy(at);
+    blast.ttl = 0.45;
+  }
   private explode(
     center: THREE.Vector3,
     character: Character,

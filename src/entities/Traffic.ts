@@ -85,6 +85,19 @@ export class Traffic {
       this.vehicles.push(car);
       this.spots.set(car, { x, z, angle: 0 });
     }
+    this.hangar(scene);
+  }
+  /** Aircraft waiting on their stands: the city's, like its parked cars. */
+  private hangar(scene: THREE.Scene) {
+    for (const [x, z, angle, kind, color] of [
+      [-1150, -350, -Math.PI / 2, 'helicopter', 0xb3271e],
+      [-1150, -400, -Math.PI / 2, 'helicopter', 0x1d5fa8],
+    ] as const) {
+      const craft = new Vehicle(scene, 100 + this.vehicles.length, color, { x, z }, angle, kind);
+      craft.parked = true;
+      this.vehicles.push(craft);
+      this.spots.set(craft, { x, z, angle });
+    }
   }
   /**
    * A street car someone had taken is the city's again: a parked one goes back to its spot,
