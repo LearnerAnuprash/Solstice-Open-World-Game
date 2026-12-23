@@ -16,6 +16,7 @@ import { helicopterModel } from './Helicopter.js';
 import { HelicopterFlight } from './HelicopterFlight.js';
 import { planeModel } from './Plane.js';
 import { PlaneFlight } from './PlaneFlight.js';
+import { TankRig, tankModel } from './Tank.js';
 import { Gearbox } from './Gearbox.js';
 
 /**
@@ -81,6 +82,7 @@ function makeTaxiSign() {
   taxiSign.name = 'TAXI_SIGN';
   return taxiSign.clone();
 }
+const charred = new THREE.MeshStandardMaterial({ color: 0x15130f, roughness: 1 });
 const spin = new THREE.Quaternion();
 const COLUMN = new THREE.Vector3(0, 0, 1);
 
@@ -200,6 +202,7 @@ const CODED: Partial<Record<VehicleKind, () => THREE.Group>> = {
   policebike: policeBikeModel,
   helicopter: helicopterModel,
   plane: planeModel,
+  panzer: tankModel,
 };
 
 /** Where the lights on the roof stand: out from the middle, over the roof, and along it. */
@@ -391,9 +394,11 @@ export class Vehicle {
   }
   /** How it flies, and its rotors and gauges; null for everything on wheels. */
   air: Aircraft | null = null;
+  /** A tank's turret, tracks and armor; null for everything else. */
+  armor: TankRig | null = null;
   /** Got into over the side: there is no door to open. */
   get open() {
-    return !!this.bike || !!this.air;
+    return !!this.bike || !!this.air || !!this.armor;
   }
   /** A sport bike's moving parts (steering, wheels, stand, lean); null on four wheels. */
   bike: BikeRig | null = null;
@@ -430,7 +435,7 @@ export class Vehicle {
     if (on === this.seatView) return;
     this.seatView = on;
     // The bike's own model is its cockpit: tank, bars, screen and a live dash.
-    if (on && !this.cockpit && !this.bike && !this.air) {
+    if (on && !this.cockpit && !this.open) {
       this.cockpit = new Cockpit(this.cabin, this.body.scale);
       this.cockpit.group.position.copy(this.eyeOffset);
       this.body.add(this.cockpit.group);
@@ -456,6 +461,16 @@ export class Vehicle {
   seatEye(seat: number, target: THREE.Vector3) {
     if (this.bike) return this.bike.point(seat ? 'EYE_PILLION' : 'EYE_RIDER', target);
     if (this.air) return this.air.point(`EYE_${seat}`, target);
+    // The driver is down inside; a passenger stands in the open hatch, round with the turret.
+    if (this.armor) {
+      const { yaw } = this.armor;
+      if (!seat) return target.set(0, 1.25, -1.4);
+      return target.set(
+        -0.52 * Math.cos(yaw) + 0.32 * Math.sin(yaw),
+        2.72,
+        0.2 + 0.52 * Math.sin(yaw) + 0.32 * Math.cos(yaw),
+      );
+    }
     target.copy(EYES[this.cabin]).add(this.eyeOffset);
     if (seat % 2) target.x = -target.x;
     if (seat >= 2) {
@@ -572,7 +587,7 @@ export class Vehicle {
         this.emergencyLights.push(light);
       }
     }
-    if (this.kind === 'policebike')
+    if (this.kind === 'policebike' || this.kind === 'panzer')
       model.traverse((object) => {
         if (!(object instanceof THREE.Mesh) || !object.name.startsWith('BEACON')) return;
         object.material = (object.material as THREE.Material).clone();
@@ -592,6 +607,7 @@ export class Vehicle {
       // Skids and wheels stand on the paving as drawn, a little over the ground.
       this.body.position.y = 0.08;
     }
+    if (this.kind === 'panzer') this.armor = new TankRig(model);
     this.referenceModel = true;
   }
   private model: THREE.Object3D | null = null;
@@ -612,7 +628,12 @@ export class Vehicle {
     if (this.air) return this.air.fly(dt, input, city);
     const beforeSpeed = this.speed;
     this.boosting =
-      input.boost && input.throttle > 0 && this.nitro > 0 && this.speed > 3 && !input.brake;
+      !this.armor &&
+      input.boost &&
+      input.throttle > 0 &&
+      this.nitro > 0 &&
+      this.speed > 3 &&
+      !input.brake;
     this.nitro = clamp(this.nitro + (this.boosting ? -27 : 10) * dt, 0, 100);
     const maxSpeed = this.specs.speed + (this.boosting ? 20 : 0);
     if (input.throttle > 0)
@@ -624,14 +645,18 @@ export class Vehicle {
             : this.specs.acceleration) * dt;
     else if (input.throttle < 0) this.speed -= (this.speed > 0 ? 33 : 10) * dt;
     else this.speed = damp(this.speed, 0, 0.38, dt);
-    this.speed = clamp(this.speed, -13, maxSpeed);
+    this.speed = clamp(this.speed, this.armor ? -6 : -13, maxSpeed);
     if (input.brake) this.speed = damp(this.speed, 0, 1.7, dt);
     this.speed -= this.speed * Math.abs(this.speed) * 0.0014 * dt;
     this.steering = damp(this.steering, input.steer, 7, dt);
+    // Tracks turn a tank on the spot.
+    const bite = this.armor
+      ? this.speed < -0.5
+        ? -0.8
+        : 1 - 0.35 * clamp(this.speed / 17, 0, 1)
+      : clamp(this.speed / 9, -1, 1);
     const turn =
-      ((input.brake ? this.specs.handling * 1.6 : this.specs.handling) *
-        this.steering *
-        clamp(this.speed / 9, -1, 1)) /
+      ((input.brake ? this.specs.handling * 1.6 : this.specs.handling) * this.steering * bite) /
       (1 + Math.abs(this.speed) * 0.016);
     this.angle += turn * dt;
     const direction = forward(this.angle);
@@ -754,6 +779,16 @@ export class Vehicle {
       (light.material as THREE.MeshStandardMaterial).emissiveIntensity =
         this.siren && Math.floor(this.lightTime * 8) % 2 === i % 2 ? 6 : 0.15;
     });
+    if (this.armor) {
+      const turned = Math.atan2(
+        Math.sin(this.angle - this.lastHeading),
+        Math.cos(this.angle - this.lastHeading),
+      );
+      this.lastHeading = this.angle;
+      const manned = this.controlled || !this.parked || this.remote;
+      this.armor.update(dt, this.speed, dt > 0 ? clamp(turned / dt, -2, 2) : 0, manned);
+      return;
+    }
     if (this.bike) {
       this.bike.update(dt, {
         speed: this.speed,
@@ -788,6 +823,14 @@ export class Vehicle {
         .copy(this.steeringRest)
         .multiply(spin.setFromAxisAngle(COLUMN, this.steering * 2.3));
   }
+  private lastHeading = 0;
+  /** Burnt out: black all over, its lights dead. */
+  char() {
+    this.siren = false;
+    this.body.traverse((object) => {
+      if (object instanceof THREE.Mesh) object.material = charred;
+    });
+  }
   stop() {
     this.speed = 0;
     this.velocity.set(0, 0);
@@ -799,6 +842,7 @@ export class Vehicle {
     this.verticalSpeed = 0;
     this.airborne = false;
     this.air?.reset();
+    this.armor?.reset();
     this.position.set(position.x, terrainHeight(position.x, position.z) + 0.05, position.z);
     this.previousPosition.copy(this.position);
     this.angle = angle;

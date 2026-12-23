@@ -43,7 +43,9 @@ export function seatOccupant(
     ride(avatar, vehicle, vehicle.bike, seat, dt, aim);
     return;
   }
-  if (vehicle.air) {
+  // Down inside a tank nobody sees the driver.
+  if (vehicle.armor) avatar.root.visible = seat > 0;
+  if (vehicle.air || vehicle.armor) {
     aboard(avatar, vehicle, seat, dt, aim);
     return;
   }

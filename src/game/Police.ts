@@ -1,6 +1,8 @@
 import { blank, separation } from '../core/Footprint.js';
 import * as THREE from 'three';
 import { crewOf, missing, OFFICER_KITS, PURSUIT, type PoliceKind } from '../../shared/police.js';
+import { GUN_HIGH, GUN_LOW } from '../entities/Tank.js';
+import { SHELL_SPEED } from './Combat.js';
 import { impactDamage } from './Vitals.js';
 import { Vehicle } from '../entities/Vehicle.js';
 import type { Agent, Agents } from '../entities/Agents.js';
@@ -60,8 +62,15 @@ interface Unit {
   stuck: number;
   leaving: boolean;
   kind: PoliceKind;
+  /** A tank's gunner: seconds spent taking aim, and until they take the next one. */
+  aim: number;
+  rest: number;
 }
 
+/** How far a tank sees to shoot, where it stops to, and how long it takes aim (m, s). */
+const TANK_SIGHT = 150,
+  TANK_STAND = 60,
+  TANK_AIM = 2.4;
 const CITY_LIMIT = 600;
 /** The most vehicles after one player at once. */
 const MOST = 6;
@@ -148,7 +157,16 @@ export class Police {
     car.siren = true;
     car.parked = false;
     this.onVehicle?.(car, true);
-    this.units.push({ car, officers: [], deployed: false, stuck: 0, leaving: false, kind });
+    this.units.push({
+      car,
+      officers: [],
+      deployed: false,
+      stuck: 0,
+      leaving: false,
+      kind,
+      aim: 0,
+      rest: 2,
+    });
   }
   private removeUnit(unit: Unit) {
     this.units.splice(this.units.indexOf(unit), 1);
@@ -181,12 +199,13 @@ export class Police {
     // The first arrives quickly; more stars bring faster and heavier units.
     const active = this.units.filter((unit) => !unit.leaving);
     this.spawnTimer -= dt;
+    this.tankRest = Math.max(0, this.tankRest - dt);
     const next =
       active.length < MOST
-        ? missing(
-            level,
-            active.map((unit) => unit.kind),
-          )
+        ? missing(level, [
+            ...active.map((unit) => unit.kind),
+            ...(this.tankRest > 0 ? ['panzer'] : []),
+          ])
         : null;
     if (next && this.spawnTimer <= 0) {
       this.spawn(next, target);
@@ -204,6 +223,8 @@ export class Police {
       const distance = distance2D(car.position, target);
       if (car.controlled) {
         // The player took the cruiser; it is theirs now.
+        // Whoever was inside a tank climbs out after it.
+        if (car.armor && !unit.deployed) this.deploy(unit, level, false);
         car.siren = false;
         this.units.splice(this.units.indexOf(unit), 1);
         continue;
@@ -240,6 +261,7 @@ export class Police {
         }
         continue;
       }
+      if (car.armor && this.gunnery(unit, dt, target, playerVehicle)) continue;
       // Drive toward the player.
       car.previousPosition.copy(car.position);
       const { pace, pull } = PURSUIT[unit.kind];
@@ -279,13 +301,80 @@ export class Police {
       const floor = car.position.y;
       car.alignToGround((x, z) => this.city.groundAt(x, z, floor + 0.5));
       car.animate(dt);
-      // Pull up and deploy officers.
-      if (distance < (playerSlow ? 22 : 14) && car.speed < 9) {
+      // Pull up and deploy officers; a tank's crew stay inside.
+      if (!car.armor && distance < (playerSlow ? 22 : 14) && car.speed < 9) {
         unit.deployed = true;
         this.deploy(unit, level, !!playerVehicle);
       }
     }
     void elapsed;
+  }
+  /** The tank takes aim at the player, or (false) loses them again. */
+  onTankAim: ((unit: Vehicle, aiming: boolean) => void) | null = null;
+  /** It fires: from where, and which way. */
+  onTankFire: ((from: THREE.Vector3, way: THREE.Vector3) => void) | null = null;
+  /** After one is destroyed the next takes a while (s). */
+  private tankRest = 0;
+  private readonly gun = new THREE.Vector3();
+  private readonly way = new THREE.Vector3();
+  private readonly mark = new THREE.Vector3();
+  /**
+   * The tank's gunner: lay the gun on the player, give them time to see it coming, fire
+   * where they are heading, reload. True while the tank should stand still to do it.
+   */
+  private gunnery(unit: Unit, dt: number, target: THREE.Vector3, driving: Vehicle | null) {
+    const { car } = unit;
+    const armor = car.armor!;
+    armor.pivot(this.gun);
+    this.mark.copy(target);
+    this.mark.y += 0.7;
+    this.way.subVectors(this.mark, this.gun);
+    const distance = this.way.length();
+    const clear =
+      !unit.leaving &&
+      distance < TANK_SIGHT &&
+      this.city.rayDistance(this.gun, this.way.divideScalar(distance), distance) >= distance - 1;
+    if (!clear) {
+      if (unit.aim > 0.3) this.onTankAim?.(car, false);
+      unit.aim = 0;
+      armor.aim(0, 0);
+      return false;
+    }
+    unit.rest = Math.max(0, unit.rest - dt);
+    // The last half second is on a fixed spot: whoever keeps moving is not there any more.
+    if (unit.aim < TANK_AIM - 0.5) {
+      const lead = driving ? (distance / SHELL_SPEED) * 0.8 : 0;
+      this.mark.x += (driving?.velocity.x ?? 0) * lead;
+      this.mark.z += (driving?.velocity.y ?? 0) * lead;
+      this.way.subVectors(this.mark, this.gun);
+      const flat = Math.hypot(this.way.x, this.way.z);
+      const pitch = Math.atan2(this.way.y, flat);
+      armor.aim(Math.atan2(-this.way.x, -this.way.z) - car.angle, pitch);
+      // It cannot lift its gun to someone high overhead.
+      if (pitch > GUN_HIGH || pitch < GUN_LOW - 0.05) unit.aim = 0;
+    }
+    if (unit.rest <= 0 && (unit.aim > 0 || armor.off < 0.12)) {
+      if (!unit.aim) this.onTankAim?.(car, true);
+      unit.aim += dt;
+      if (unit.aim >= TANK_AIM && armor.fire()) {
+        unit.aim = 0;
+        unit.rest = 2.6;
+        this.onTankFire?.(armor.muzzle(this.gun, this.way) && this.gun, this.way);
+      }
+    }
+    if (distance > TANK_STAND) return false;
+    car.speed = damp(car.speed, 0, 2, dt);
+    car.previousPosition.copy(car.position);
+    car.animate(dt);
+    return true;
+  }
+  /** A blast reached a tank of theirs; true once that finishes it. */
+  hurtTank(car: Vehicle, damage: number) {
+    const unit = this.units.find((u) => u.car === car);
+    if (!unit || !car.armor?.hurt(damage)) return false;
+    this.units.splice(this.units.indexOf(unit), 1);
+    this.tankRest = 60;
+    return true;
   }
   /** Everyone out: down both sides, the ones in the back behind those in front. */
   private deploy(unit: Unit, level: number, driving: boolean) {
@@ -347,11 +436,13 @@ export class Police {
         vehicle.speed *= 0.92;
         continue;
       }
-      vehicle.position.x += push.x * 0.7;
-      vehicle.position.z += push.z * 0.7;
-      car.position.x -= push.x * 0.3;
-      car.position.z -= push.z * 0.3;
-      vehicle.speed *= 0.6;
+      // Nothing moves a tank, and a tank moves anything.
+      const mine = car.armor ? 1 : vehicle.armor ? 0 : 0.7;
+      vehicle.position.x += push.x * mine;
+      vehicle.position.z += push.z * mine;
+      car.position.x -= push.x * (1 - mine);
+      car.position.z -= push.z * (1 - mine);
+      vehicle.speed *= vehicle.armor ? 0.97 : 0.6;
       car.speed *= 0.4;
     }
   }

@@ -277,6 +277,15 @@ export class Traffic {
       if (Math.abs(vehicle.position.y - other.position.y) > 2) continue;
       const push = separation(vehicle.footprint(this.shapeA), other.footprint(this.shapeB));
       if (!push) continue;
+      // A tank shoves whatever is in its way aside.
+      if (vehicle.armor && !other.armor) {
+        other.position.x -= push.x;
+        other.position.z -= push.z;
+        other.speed *= 0.3;
+        vehicle.speed *= 0.97;
+        hit = true;
+        continue;
+      }
       vehicle.position.x += push.x;
       vehicle.position.z += push.z;
       vehicle.speed *= -0.25;

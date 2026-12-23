@@ -26,6 +26,7 @@ import {
   hourAt,
   parseLoadout,
   parseClientMessage,
+  armored,
   flies,
   passengerSeats,
   type Appearance,
@@ -63,6 +64,7 @@ export class Player {
   readonly eventTimes: number[] = [];
   readonly pedTimes: number[] = [];
   readonly hitTimes: number[] = [];
+  readonly shellTimes: number[] = [];
   readonly lootTimes: number[] = [];
   readonly staffTimes: number[] = [];
   /** Weapons picked up off the street: a save need not have paid for them. */
@@ -408,6 +410,20 @@ export class World {
         return this.loot(player, m, now);
       case 'pickup':
         return this.pickUp(player, m.id);
+      case 'shell': {
+        // From a tank they drive, or from the one the police sent after them.
+        const driving = armored(player.state.vehicle?.kind ?? '');
+        if (m.police ? player.state.wanted < 5 : !driving) return;
+        if (Math.hypot(m.from[0]! - player.state.x, m.from[2]! - player.state.z) > 220) return;
+        if (!within(player.shellTimes, 2, 2000, now)) return;
+        for (const other of this.players.values()) {
+          if (other === player || distance(other.state, player.state) > 450) continue;
+          const spared =
+            player.passive || other.passive || inSafeZone(other.state) || inSafeZone(player.state);
+          other.send({ type: 'shell', from: m.from, way: m.way, live: m.police || !spared });
+        }
+        return;
+      }
       case 'shot':
         for (const other of this.players.values())
           if (other !== player && distance(other.state, player.state) < 450)
@@ -903,7 +919,7 @@ export class World {
   /** An aircraft came down hard: everyone sees it go up, and it is gone. */
   private wreckCar(player: Player, id: string, pose: CarPose) {
     const car = this.cars.get(id);
-    if (!car || !flies(car.kind)) return;
+    if (!car || !(flies(car.kind) || armored(car.kind))) return;
     if (car.driver !== player.id && (car.driver || car.roller !== player.id)) return;
     if (Math.hypot(pose.x - car.x, pose.z - car.z) > 60) return;
     this.broadcast({ type: 'car-wrecked', id, ...pose });

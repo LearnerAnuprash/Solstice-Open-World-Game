@@ -103,9 +103,10 @@ export class ChaseCamera {
     city: City,
     viewAngle: number,
     speedFov: number,
+    tank = false,
   ) {
-    const aiming = character.aiming;
-    const scoped = aiming && character.arsenal.slot === 5;
+    const aiming = tank ? input.aiming : character.aiming;
+    const scoped = !tank && aiming && character.arsenal.slot === 5;
     this.updateSway(dt, scoped && !character.vitals.dead, input.boost);
     const pitch = input.pitch - character.recoil + this.sway.y;
     const aimAngle = viewAngle + this.sway.x;
@@ -115,11 +116,17 @@ export class ChaseCamera {
       -Math.cos(aimAngle) * Math.cos(pitch),
     );
     const focus = vehicle.position;
-    vehicle.eye(this.target, true);
-    this.target.y -= 0.12;
-    this.desired
-      .copy(this.target)
-      .addScaledVector(this.forward, scoped ? -0.05 : aiming ? -1.7 : -3.3);
+    // Driving a tank: behind the turret, or, up close, along the gun's own sight.
+    const driving = tank && !!vehicle.armor;
+    if (driving) {
+      this.target.copy(focus);
+      this.target.y += 2.7;
+    } else {
+      vehicle.eye(this.target, true);
+      this.target.y -= 0.12;
+    }
+    const back = driving ? (this.firstPerson ? -0.05 : aiming ? -5 : -9.5) : aiming ? -1.7 : -3.3;
+    this.desired.copy(this.target).addScaledVector(this.forward, scoped ? -0.05 : back);
     if (!scoped) {
       this.desired.x += Math.cos(viewAngle) * (aiming ? 0.55 : 0.5);
       this.desired.z -= Math.sin(viewAngle) * (aiming ? 0.55 : 0.5);
@@ -142,7 +149,7 @@ export class ChaseCamera {
     this.camera.lookAt(this.eye.copy(this.camera.position).addScaledVector(this.forward, 100));
     this.camera.fov = damp(
       this.camera.fov,
-      aiming ? character.arsenal.weapon.aimFov : 60 + speedFov * 0.5,
+      aiming ? (tank ? 34 : character.arsenal.weapon.aimFov) : 60 + speedFov * 0.5,
       14,
       dt,
     );
@@ -281,8 +288,9 @@ export class ChaseCamera {
     }
     // A little extra field of view sells speed; much more makes the car shrink away.
     const speedFov = Math.min(7, Math.abs(vehicle.speed) * 0.1) + (vehicle.boosting ? 3 : 0);
-    if (gunner && !this.firstPerson) {
-      this.gunnerView(dt, vehicle, character, input, city, viewAngle, speedFov);
+    const tank = gunner && !!vehicle.armor && !passenger;
+    if (gunner && (tank || !this.firstPerson)) {
+      this.gunnerView(dt, vehicle, character, input, city, viewAngle, speedFov, tank);
       return;
     }
     if (this.firstPerson) {

@@ -3,7 +3,7 @@
  * chase) and for everyone who watches it. Snapshots name vehicles and officers by their
  * place in these lists, so new entries go at the end. Free of imports, like protocol.ts.
  */
-export const POLICE_KINDS = ['police', 'policebike', 'interceptor', 'swat'] as const;
+export const POLICE_KINDS = ['police', 'policebike', 'interceptor', 'swat', 'panzer'] as const;
 export type PoliceKind = (typeof POLICE_KINDS)[number];
 export const isPolice = (kind: string): kind is PoliceKind =>
   (POLICE_KINDS as readonly string[]).includes(kind);
@@ -91,10 +91,13 @@ export const PURSUIT: Record<PoliceKind, Crewed> = {
   policebike: { pace: 50, pull: 2.4 },
   interceptor: { pace: 54, pull: 2.2 },
   swat: { pace: 29, pull: 1.3 },
+  panzer: { pace: 15, pull: 0.8 },
 };
 /** Who gets out of it, as places in OFFICER_KITS. */
 export function crewOf(kind: PoliceKind, level: number): readonly number[] {
   if (kind === 'swat') return [3, 3, 4, 3];
+  // They only leave it when somebody else takes it.
+  if (kind === 'panzer') return [3, 3];
   if (kind === 'policebike') return [2];
   if (kind === 'interceptor') return [1, 1];
   return level >= 3 ? [1, 0] : [0, 0];
@@ -105,7 +108,7 @@ const RESPONSE: readonly (readonly PoliceKind[])[] = [
   ['police', 'policebike'],
   ['police', 'policebike', 'interceptor'],
   ['police', 'policebike', 'interceptor', 'swat'],
-  ['policebike', 'interceptor', 'interceptor', 'swat'],
+  ['interceptor', 'panzer', 'policebike', 'swat', 'interceptor'],
 ];
 /** What is sent at a wanted level, the first to come first. */
 export const response = (level: number) => RESPONSE[Math.max(0, Math.min(5, Math.floor(level)))]!;

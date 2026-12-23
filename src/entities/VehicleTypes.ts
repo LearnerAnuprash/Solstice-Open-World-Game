@@ -241,6 +241,18 @@ export const VEHICLE_TYPES = {
     width: 2.3,
     role: 'service',
   },
+  panzer: {
+    name: 'HARGROVE MAMMOTH',
+    model: null,
+    drive: 'TRACKS · 120 MM GUN',
+    speed: 17,
+    acceleration: 7,
+    handling: 0.75,
+    radius: 2.4,
+    length: 7,
+    width: 3.56,
+    role: 'armor',
+  },
   // The fastest thing in Bay City, and the only one built in code (SportBike.ts): no file.
   helicopter: {
     name: 'HARGROVE OSPREY',
