@@ -218,6 +218,18 @@ export const VEHICLE_TYPES = {
     width: 2.4,
     role: 'air',
   },
+  plane: {
+    name: 'ASHCOMBE COURIER',
+    model: null,
+    drive: 'TWIN PROPS',
+    speed: 92,
+    acceleration: 9,
+    handling: 1,
+    radius: 2.6,
+    length: 10.3,
+    width: 2,
+    role: 'air',
+  },
   motorcycle: {
     name: 'KAZEYAMA KIRIKAZE',
     model: null,

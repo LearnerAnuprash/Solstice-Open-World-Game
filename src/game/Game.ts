@@ -65,7 +65,7 @@ import { BRAWL_FIELDS, PATROL_CARS, TRAFFIC_CARS } from '../../shared/npcs.js';
 import { Voice, type VoiceMode } from './Voice.js';
 import { Dialogue, LINES, pick, type Speaker } from './Dialogue.js';
 import * as THREE from 'three';
-import { Multiplayer } from '../net/Multiplayer.js';
+import { Multiplayer, seedOf } from '../net/Multiplayer.js';
 import type { VoiceMode as VoiceChatMode } from '../net/VoiceChat.js';
 import { Social } from '../ui/Social.js';
 import { signOut, type Session } from '../ui/Login.js';
@@ -97,6 +97,8 @@ import { PHASE_HOURS, clockText, daylight } from '../core/Daylight.js';
 const COMPASS_POINTS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'] as const;
 /** Meters from the camera beyond which cars are not drawn. */
 const VEHICLE_SIGHT = 350;
+/** Throttle shut, wheel brakes on. */
+const SHUT_DOWN = Object.freeze({ throttle: -1, steer: 0, boost: false, brake: false });
 /** Both feet off, handbrake up. */
 const PULLING_UP = Object.freeze({ throttle: 0, steer: 0, boost: false, brake: true });
 /** The vault until the server says otherwise. */
@@ -113,7 +115,7 @@ const JUMP_SPEED = 6;
 /** Leaving the world reloads the page into the main menu (and, solo, skips signing in). */
 export const MENU_FLAG = 'solstice.menu';
 export const SOLO_FLAG = 'solstice.solo';
-import { angleDelta, clamp, damp, distance2D } from '../core/math.js';
+import { angleDelta, damp, distance2D } from '../core/math.js';
 import { crowdAppearance } from '../core/Appearance.js';
 import type { Action, Atmosphere, Position2D } from '../core/types.js';
 
@@ -709,6 +711,10 @@ export class Game {
       this.combat.flash(at);
       this.audio.explosion(distance2D(at, this.graphics.camera.position));
     };
+    this.character.onCanopy = () => {
+      this.audio.canopy();
+      this.camera.shake(0.5);
+    };
     this.coasting.onWreck = (car) => this.wreck(car);
     this.net.onCarGone = (id, vehicle) => {
       // Still driving it: share it again so the others keep seeing it.
@@ -1013,6 +1019,7 @@ export class Game {
         setTimeout(() => resolve(false), 12000);
       });
     net.onWelcome = (first, progress) => {
+      this.character.canopy = seedOf(net.self?.id ?? '');
       this.pickups.clear();
       if (first) {
         this.applyProgress(progress);
@@ -2194,6 +2201,10 @@ export class Game {
           ? `${car.name} · The keys are yours · Friends can ride along with Q`
           : `${car.name} · The keys are yours.`,
     );
+    if (car.kind === 'plane')
+      this.hud.toast(
+        'W S throttle · A D steer and bank · Space nose up · Shift nose down · take off past 120 km/h',
+      );
     if (car.kind === 'helicopter')
       this.hud.toast(
         'Space climbs · Shift descends · W S tilt · A D turn · ← → slide · let go to hover',
@@ -2212,7 +2223,8 @@ export class Game {
   private daredevil = -Infinity;
   /** Out onto the ground, or, in the air, out of the door. */
   private leaveAircraft(air: Aircraft, step: () => void, jump: () => void) {
-    if (air.grounded) step();
+    if (air.grounded && Math.abs(this.vehicle?.speed ?? 0) > 2) this.stopping = true;
+    else if (air.grounded) step();
     else if (air.height < 5 || this.elapsed - this.daredevil < 2.5) jump();
     else {
       this.daredevil = this.elapsed;
@@ -2244,6 +2256,16 @@ export class Game {
     character.mesh.visible = true;
     character.vitals.damage(999, 'explosion');
     this.camera.glide();
+  }
+  /** In the air on their own: how to open the parachute, or steer it. */
+  private divePrompt(): { key: string; text: string } | null {
+    const { dive } = this.character;
+    if (!dive) return null;
+    const { x, y, z } = this.character.position;
+    const height = Math.max(0, Math.round(y - this.city.deckAt(x, z, y)));
+    return dive.opening
+      ? { key: 'S', text: `Slow down to land · ${height} m` }
+      : { key: 'Space', text: `Open your parachute · ${height} m` };
   }
   /** Pulling up to get out. */
   private stopping = false;
@@ -2303,6 +2325,7 @@ export class Game {
       character.position.y = car.position.y + 0.3;
       character.grounded = false;
       character.verticalSpeed = car.verticalSpeed;
+      character.drift.set(car.velocity.x, 0, car.velocity.y);
       this.camera.glide();
       this.input.clear();
       this.nearby = null;
@@ -2823,7 +2846,11 @@ export class Game {
         this.character.arsenal.update(dt, false);
         const hitBuilding = this.vehicle.update(
           dt,
-          this.stopping ? PULLING_UP : this.race.controls(this.input),
+          this.stopping
+            ? this.vehicle.air
+              ? SHUT_DOWN
+              : PULLING_UP
+            : this.race.controls(this.input),
           this.city,
         );
         // Before the bump pushes the cars apart and takes the speed off.
@@ -2933,6 +2960,7 @@ export class Game {
       const labPrompt =
         this.vehicle || this.riding ? null : (this.lab?.prompt(this.character.position) ?? null);
       this.prompt =
+        this.divePrompt() ??
         this.climb.prompt(this.character.vitals.stamina, this.character.vitals.exhausted) ??
         crew ??
         heist ??
@@ -3102,6 +3130,8 @@ export class Game {
     for (const car of this.vehicles) {
       if (distance2D(at, car.position) > car.length) continue;
       if (Math.abs(at.y - car.position.y) > 2) continue;
+      // Just jumped out of it, in the air: they part by themselves.
+      if (car.air && !car.air.grounded && !character.grounded) continue;
       // Up on the bonnet, or over the roof: it passes under them.
       if (character.tumble && character.tumble.height > 0.9) continue;
       const speed = Math.abs(car.speed);
@@ -3259,7 +3289,7 @@ export class Game {
     const car = this.vehicle ?? this.riding;
     this.audio.rotor(frozen ? null : this.nearestRotor());
     this.audio.update(
-      car?.speed ?? 0,
+      car?.speed ?? (this.character.dive ? this.character.verticalSpeed * 1.6 : 0),
       !!this.vehicle && this.input.throttle > 0,
       !!car && !car.air,
       frozen,
@@ -3333,21 +3363,23 @@ export class Game {
       )
       .concat(this.race.rivals);
   }
-  /** The loudest helicopter around: how near, how fast it turns and how hard it works. */
+  /** The loudest aircraft around: how near, how fast it turns and how hard it works. */
   private nearestRotor(): RotorSound | null {
     let best: RotorSound | null = null;
     const eye = this.graphics.camera.position;
     for (const car of this.vehicles) {
-      if (car.kind !== 'helicopter' || !car.air || car.air.power < 0.02) continue;
+      if (!car.air || car.air.power < 0.02) continue;
       const own = car === this.vehicle || car === this.riding;
       const near = own ? 1 : 1 / (1 + (car.position.distanceTo(eye) / 28) ** 1.4);
       if (near < 0.02 || (best && best.near > near)) continue;
-      const load = clamp(
-        0.35 + Math.abs(car.air.pitch) + Math.max(0, car.verticalSpeed) * 0.05,
-        0,
-        1,
-      );
-      best = { near, power: car.air.power, load, inside: own && this.camera.firstPerson };
+      const load = car.air.effort();
+      best = {
+        near,
+        power: car.air.power,
+        load,
+        inside: own && this.camera.firstPerson,
+        plane: car.kind === 'plane',
+      };
     }
     return best;
   }

@@ -124,6 +124,8 @@ export interface PlayerState {
   cops?: CopSnapshot;
   /** Up a tree. */
   climb?: ClimbPose;
+  /** Falling a long way, or under a parachute. */
+  dive?: DivePose;
   /**
    * A melee blow or dodge roll in progress: the move's name, a count that tells two alike
    * apart, and how far into its clip it is (s).
@@ -141,6 +143,14 @@ export interface PlayerState {
   drill?: boolean;
   /** The sender's clock (seconds) when this was taken, so others can replay it smoothly. */
   t?: number;
+}
+
+/** A player falling through the air, and how the body lies (radians). */
+export interface DivePose {
+  /** The parachute: 0 packed (free fall) to 1 open. */
+  open: number;
+  pitch: number;
+  roll: number;
 }
 
 /**
@@ -665,6 +675,13 @@ export function parseState(m: Obj): PlayerState | null {
       clip: Math.max(0, Math.min(SCENE_CLIPS.length - 1, Math.floor(scene.clip))),
       at: Math.max(0, Math.min(10, scene.at)),
       pitch: within(scene.pitch, 40),
+    };
+  const dive = m.dive;
+  if (isObj(dive) && finite(dive.open) && finite(dive.pitch) && finite(dive.roll))
+    state.dive = {
+      open: Math.max(0, Math.min(1, dive.open)),
+      pitch: within(dive.pitch, 1.6),
+      roll: within(dive.roll, 1.6),
     };
   const climb = m.climb;
   if (

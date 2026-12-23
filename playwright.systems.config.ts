@@ -12,6 +12,7 @@ export default defineConfig({
     'race.spec.ts',
     'airport.spec.ts',
     'helicopter.spec.ts',
+    'plane.spec.ts',
   ],
   workers: 1,
   reporter: 'list',

@@ -11,6 +11,8 @@ import { BIKE_LIME, BikeRig, sportBikeModel } from './SportBike.js';
 import type { Aircraft } from './Aircraft.js';
 import { helicopterModel } from './Helicopter.js';
 import { HelicopterFlight } from './HelicopterFlight.js';
+import { planeModel } from './Plane.js';
+import { PlaneFlight } from './PlaneFlight.js';
 import { Gearbox } from './Gearbox.js';
 
 /**
@@ -193,6 +195,7 @@ export interface VehicleWorld {
 const CODED: Partial<Record<VehicleKind, () => THREE.Group>> = {
   motorcycle: sportBikeModel,
   helicopter: helicopterModel,
+  plane: planeModel,
 };
 
 export class Vehicle {
@@ -551,9 +554,10 @@ export class Vehicle {
     this.rider.visible = false;
     this.body.add(model);
     this.model = model;
-    if (this.kind === 'helicopter') {
-      this.air = new HelicopterFlight(this, model);
-      // Skids stand on the paving as drawn, a little over the ground.
+    if (this.kind === 'helicopter' || this.kind === 'plane') {
+      const Flight = this.kind === 'plane' ? PlaneFlight : HelicopterFlight;
+      this.air = new Flight(this, model);
+      // Skids and wheels stand on the paving as drawn, a little over the ground.
       this.body.position.y = 0.08;
     }
     this.referenceModel = true;
