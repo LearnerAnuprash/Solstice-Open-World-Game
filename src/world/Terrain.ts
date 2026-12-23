@@ -2,15 +2,16 @@ import * as THREE from 'three';
 import { clamp } from '../core/math.js';
 import type { Position2D } from '../core/types.js';
 import { SUBURB } from '../../shared/homes.js';
+import { AIRPORT, SEABED, onAirport } from '../../shared/airport.js';
 import { GORGE, TRACKS, distances, trackLine } from '../../shared/race.js';
 
 /**
  * The whole map: Bay City on the west coast, its countryside, and beyond them the
  * Kestrel Peaks to the north, the Ironspine Range to the east and the Red Mesa desert to
- * the south. `CORE` is the region as it was first laid out; everything generated there
+ * the south, and to the west the bay with the airport's island. `CORE` is the region as it was first laid out; everything generated there
  * (villages, farms, forest) keeps its place, and the new land is grown around it.
  */
-export const WORLD = Object.freeze({ minX: -624, maxX: 3888, minZ: -3600, maxZ: 3104, step: 16 });
+export const WORLD = Object.freeze({ minX: -1904, maxX: 3888, minZ: -3600, maxZ: 3104, step: 16 });
 export const CORE = Object.freeze({ minX: -624, maxX: 2416, minZ: -2240, maxZ: 2240 });
 export const VILLAGES = [
   { x: 1050, z: -900, name: 'PINE HOLLOW', elevation: 39 },
@@ -126,6 +127,22 @@ function wilds(x: number, z: number) {
   if (south) y += south * (1 - east) * (12 + 80 * mesas(x, z));
   return y * valley;
 }
+/**
+ * West of the city: the land runs down into the bay, where a causeway leads out to the
+ * airport's island, level from shore to shore.
+ */
+function bay(x: number, z: number, land: number) {
+  const out = CORE.minX - x;
+  let y = land + (SEABED - land) * smooth(16, 130, out);
+  const { island, causeway, elevation } = AIRPORT;
+  if (x > island.maxX - 60) {
+    const bank = 1 - smooth(16, 46, Math.abs(z - causeway.z));
+    y += (elevation * smooth(0, 72, out) - y) * bank;
+  }
+  const dx = Math.max(island.minX - x, 0, x - island.maxX),
+    dz = Math.max(island.minZ - z, 0, z - island.maxZ);
+  return y + (elevation - y) * (1 - smooth(16, 62, Math.hypot(dx, dz)));
+}
 /** The natural ground, before the mountain roads and the race tracks are graded into it. */
 export function ground(x: number, z: number) {
   const outskirts = smooth(625, 1080, Math.max(Math.abs(x), Math.abs(z)));
@@ -143,7 +160,7 @@ export function ground(x: number, z: number) {
   // Solstice Heights, the player neighborhood, sits on level ground.
   const level = 1 - smooth(SUBURB.radius, SUBURB.blend, Math.hypot(x - SUBURB.x, z - SUBURB.z));
   y += (SUBURB.elevation - y) * level;
-  return y;
+  return x < CORE.minX ? bay(x, z, y) : y;
 }
 /** A road's center line, every 5 m along a smooth curve through its points. */
 export function roadSamples(route: readonly (readonly number[])[]) {
@@ -323,9 +340,11 @@ export function terrainHeight(x: number, z: number): number {
     d = corner(ix + 1, iz + 1);
   return u + v <= 1 ? a + (b - a) * u + (c - a) * v : d + (c - d) * (1 - u) + (b - d) * (1 - v);
 }
-export type Biome = 'city' | 'countryside' | 'forest' | 'desert' | 'highlands' | 'mountains';
+export type Biome =
+  'coast' | 'city' | 'countryside' | 'forest' | 'desert' | 'highlands' | 'mountains';
 export function biomeAt({ x, z }: Position2D): Biome {
   if (Math.abs(x) < 625 && Math.abs(z) < 625) return 'city';
+  if (x < CORE.minX) return onAirport(x, z) ? 'city' : 'coast';
   // Beyond the first region: the ranges, and the desert and downs to the south.
   if (z < CORE.minZ - 60 || x > CORE.maxX + 140) return 'mountains';
   if (z > CORE.maxZ) return x > 600 ? 'desert' : 'countryside';
@@ -335,6 +354,7 @@ export function biomeAt({ x, z }: Position2D): Biome {
   return 'countryside';
 }
 export const BIOME_COLORS: Record<Biome, number> = {
+  coast: 0xc8b790,
   city: 0x597b65,
   countryside: 0x7e965b,
   forest: 0x3f6b50,
@@ -344,6 +364,7 @@ export const BIOME_COLORS: Record<Biome, number> = {
 };
 /** The named wilds beyond the first region, for the district label and the map. */
 export function wildsName({ x, z }: Position2D) {
+  if (x < CORE.minX) return onAirport(x, z, 20) ? AIRPORT.name : 'SOLSTICE BAY';
   if (z < CORE.minZ - 60) return 'KESTREL PEAKS';
   if (x > CORE.maxX + 140) return 'IRONSPINE RANGE';
   if (z > CORE.maxZ) return x > 600 ? 'RED MESA' : 'SOUTHERN DOWNS';

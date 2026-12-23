@@ -1,3 +1,5 @@
+import { SEA_LEVEL, ashore } from '../../shared/airport.js';
+import { terrainHeight } from '../world/Terrain.js';
 import { pushCircle, separation } from '../core/Footprint.js';
 import { buildMedievalVillages } from '../world/MedievalVillage.js';
 import { dressScenery } from '../world/Scenery.js';
@@ -2444,6 +2446,20 @@ export class Game {
     this.showTime(this.hour, true);
     this.hud.banner('RESTED', 'Health restored · You slept until 07:00', 'good');
   }
+  /** Out of their depth in the bay: the coast guard puts them, and their car, on dry land. */
+  private rescue() {
+    const { x, z } = this.vehicle?.position ?? this.character.position;
+    const feet = this.vehicle?.position.y ?? this.character.position.y - 0.3;
+    if (this.riding || feet > SEA_LEVEL - 0.9 || terrainHeight(x, z) > SEA_LEVEL - 0.9) return;
+    const land = ashore(x, z);
+    const ground = this.city.groundHeight(land.x, land.z);
+    if (this.vehicle) this.vehicle.teleport(land);
+    this.character.position.set(land.x, ground + 0.3, land.z);
+    this.character.stand(ground);
+    this.character.speed = this.character.verticalSpeed = 0;
+    this.camera.snap();
+    this.hud.toast('The coast guard fished you out of the bay.');
+  }
   /** Lose the police and a slice of cash; used for both death and arrest. */
   private penalty(share: number, cap: number) {
     this.loseLoot(this.character.vitals.dead ? 'Wasted' : 'Busted');
@@ -2800,6 +2816,7 @@ export class Game {
           this.character.vitals.health = Math.min(100, this.character.vitals.health + dt * 18);
         this.findNearby();
       }
+      this.rescue();
       const heist = this.heists.update(dt, this.heistContext());
       const home = this.homes.update(
         dt,
