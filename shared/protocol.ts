@@ -51,8 +51,11 @@ export const LIMITS = Object.freeze({
   /** Police and pedestrian news only reaches players this close (m). */
   newsRange: 450,
   /** Police in one snapshot: cruisers and officers. */
-  copCars: 6,
-  copOfficers: 12,
+  copCars: 8,
+  copOfficers: 16,
+  /** How many entries POLICE_KINDS and OFFICER_KITS have (this file imports nothing). */
+  copKinds: 4,
+  copKits: 5,
   /** Hits on creatures and gunmen a player can land in a second. */
   creatureHits: 25,
   /** People in one player's fights at once, in a `brawl` message. */
@@ -83,7 +86,8 @@ export function hourAt(start: number, seconds: number) {
 /** Passenger seats besides the driver's. */
 /** Kinds that fly: they are tilted by their pilots, not by the ground. */
 export const flies = (kind: string) => kind === 'helicopter' || kind === 'plane';
-export const passengerSeats = (kind: string) => (kind === 'motorcycle' ? 1 : 3);
+export const twoWheeled = (kind: string) => kind === 'motorcycle' || kind === 'policebike';
+export const passengerSeats = (kind: string) => (twoWheeled(kind) ? 1 : 3);
 
 export interface Appearance {
   body: string;
@@ -168,8 +172,9 @@ export interface ClimbPose {
 }
 
 /**
- * Flat numbers to keep snapshots small. `cars`: x, y, z, angle, speed per cruiser.
- * `officers`: x, y, z, angle, speed, mode per officer (0 walking, 1 aiming, 2 down).
+ * Flat numbers to keep snapshots small. `cars`: x, y, z, angle, speed, kind per vehicle
+ * (its place in POLICE_KINDS). `officers`: x, y, z, angle, speed, mode (0 walking, 1 aiming,
+ * 2 down), kit per officer (their place in OFFICER_KITS).
  */
 export interface CopSnapshot {
   cars: number[];
@@ -709,11 +714,20 @@ function numbers(v: unknown, size: number, count: number): number[] | null {
   if (!v.every(finite)) return null;
   return (v as number[]).map((n) => Math.round(within(n, 5000) * 10) / 10);
 }
+/** Numbers per vehicle and per officer in a CopSnapshot. */
+export const COP_CAR = 6,
+  COP_OFFICER = 7;
 function parseCops(v: unknown): CopSnapshot | null {
   if (!isObj(v)) return null;
-  const cars = numbers(v.cars, 5, LIMITS.copCars);
-  const officers = numbers(v.officers, 6, LIMITS.copOfficers);
-  return cars && officers && (cars.length || officers.length) ? { cars, officers } : null;
+  const cars = numbers(v.cars, COP_CAR, LIMITS.copCars);
+  const officers = numbers(v.officers, COP_OFFICER, LIMITS.copOfficers);
+  if (!cars || !officers) return null;
+  // Each row ends in a place in a list; one that is not there spoils the whole snapshot.
+  const listed = (rows: number[], size: number, length: number) =>
+    rows.every((n, i) => (i + 1) % size || (Number.isInteger(n) && n >= 0 && n < length));
+  if (!listed(cars, COP_CAR, LIMITS.copKinds)) return null;
+  if (!listed(officers, COP_OFFICER, LIMITS.copKits)) return null;
+  return cars.length || officers.length ? { cars, officers } : null;
 }
 
 function parseAttitude(v: unknown): Attitude | null {

@@ -2,12 +2,15 @@ import { blank, type Footprint } from '../core/Footprint.js';
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { twoWheeled } from '../../shared/protocol.js';
 import { clamp, damp, forward } from '../core/math.js';
 import type { Controls, Position2D } from '../core/types.js';
 import { terrainHeight } from '../world/Terrain.js';
 import { VEHICLE_TYPES, type VehicleKind } from './VehicleTypes.js';
 import { Cockpit, EYES, type CabinKind } from './Cockpit.js';
 import { BIKE_LIME, BikeRig, sportBikeModel } from './SportBike.js';
+import { applyLivery, LIVERY_PAINT, markedGeometry } from './Livery.js';
+import { policeBikeModel } from './PoliceBike.js';
 import type { Aircraft } from './Aircraft.js';
 import { helicopterModel } from './Helicopter.js';
 import { HelicopterFlight } from './HelicopterFlight.js';
@@ -194,8 +197,17 @@ export interface VehicleWorld {
 /** Kinds modelled in code: they never need a stand-in or a download. */
 const CODED: Partial<Record<VehicleKind, () => THREE.Group>> = {
   motorcycle: sportBikeModel,
+  policebike: policeBikeModel,
   helicopter: helicopterModel,
   plane: planeModel,
+};
+
+/** Where the lights on the roof stand: out from the middle, over the roof, and along it. */
+const BEACONS: Partial<Record<VehicleKind, { x: number; y: number; z?: number }>> = {
+  police: { x: 0.36, y: -0.06 },
+  ambulance: { x: 0.78, y: 0.06, z: -1.05 },
+  interceptor: { x: 0.3, y: 0.05 },
+  swat: { x: 0.6, y: 0.05, z: -0.6 },
 };
 
 export class Vehicle {
@@ -274,6 +286,8 @@ export class Vehicle {
     this.name = this.specs.name;
     if (kind === 'ambulance') color = 0xf1f2e9;
     if (kind === 'police') color = 0x15212b;
+    if (kind === 'interceptor' || kind === 'swat' || kind === 'policebike')
+      color = LIVERY_PAINT[kind];
     if (!bodyMaterials.has(color))
       bodyMaterials.set(
         color,
@@ -333,7 +347,7 @@ export class Vehicle {
       for (const side of [-1, 1]) detail(0.04, 0.55, 1.8, side * 1.04, 0.8, 0, frontLight);
       detail(2.1, 0.35, 0.15, 0, 0.6, -2.5, dark);
     }
-    if (kind === 'police' || kind === 'ambulance') {
+    if (kind === 'police' || kind === 'ambulance' || kind === 'interceptor' || kind === 'swat') {
       for (const side of [-1, 1]) {
         const mat = new THREE.MeshStandardMaterial({
           color: side < 0 ? 0x3388ff : 0xff3344,
@@ -362,7 +376,7 @@ export class Vehicle {
         this.wheels.push(wheel);
       }
     const contact = new THREE.Mesh(
-      kind === 'motorcycle' ? bikeContactGeometry : contactGeometry,
+      twoWheeled(kind) ? bikeContactGeometry : contactGeometry,
       contactMaterial,
     );
     contact.position.y = -0.015;
@@ -373,7 +387,7 @@ export class Vehicle {
     this.mesh.rotation.y = angle;
     scene.add(this.mesh);
     if (coded) this.useModel(coded());
-    if (kind === 'motorcycle') this.gearbox = new Gearbox();
+    if (twoWheeled(kind)) this.gearbox = new Gearbox();
   }
   /** How it flies, and its rotors and gauges; null for everything on wheels. */
   air: Aircraft | null = null;
@@ -403,12 +417,12 @@ export class Vehicle {
   private readonly steeringRest = new THREE.Quaternion();
   /** The interior shown by the first-person camera. */
   get cabin(): CabinKind {
-    if (this.kind === 'motorcycle') return 'bike';
+    if (twoWheeled(this.kind)) return 'bike';
     if (this.kind === 'ambulance') return 'van';
     if (!this.referenceModel) return 'car';
     // The Audi and the Ferrari 458 have textured cabins that only lack live dials; the
     // photographed cars' cabins are complete, steering wheel and all.
-    if (this.kind === 'sports' || this.kind === 'ferrari') return 'reference';
+    if (this.kind === 'sports' || this.specs.model === 'ferrari') return 'reference';
     return this.steeringWheel ? 'modeled' : 'car';
   }
   /** Show the driver's-seat interior for the first-person camera, or put it away. */
@@ -469,10 +483,15 @@ export class Vehicle {
     this.wheels.forEach((wheel) => wheel.removeFromParent());
     this.wheels.length = 0;
     const model = source.clone(true);
-    const bike = this.kind === 'motorcycle';
+    const bike = twoWheeled(this.kind);
+    const marked =
+      this.kind === 'interceptor' || this.kind === 'swat' || this.kind === 'policebike'
+        ? this.kind
+        : null;
     const paintable = this.kind !== 'police' && this.kind !== 'ambulance';
     // One copy of the paint per car, shared by its body, doors and wheels.
     let paint: THREE.MeshStandardMaterial | null = null;
+    let signed: THREE.MeshStandardMaterial | null = null;
     model.traverse((object) => {
       if (!(object instanceof THREE.Mesh)) return;
       // The bike's model already says which of its parts are big enough to cast a shadow.
@@ -480,6 +499,14 @@ export class Vehicle {
       object.receiveShadow = true;
       const material = object.material as THREE.MeshStandardMaterial;
       if (material.name === 'paint' && paintable) {
+        // Wheels painted with the body carry no markings.
+        const wheel = !!marked && /^WHEEL/.test(object.name + (object.parent?.name ?? ''));
+        if (marked && !wheel) {
+          object.geometry = markedGeometry(object.geometry as THREE.BufferGeometry);
+          signed ??= applyLivery(paintMaterial(material, LIVERY_PAINT[marked]), marked);
+          object.material = signed;
+          return;
+        }
         paint ??= paintMaterial(material, this.kind === 'taxi' ? TAXI_YELLOW : this.paintColor);
         object.material = paint;
       }
@@ -528,9 +555,8 @@ export class Vehicle {
                 roof.z + 0.08,
               );
     this.eyeOffset.copy(eye).sub(EYES[this.cabin]);
-    if (this.kind === 'police' || this.kind === 'ambulance') {
-      const y = roof.y - (this.kind === 'police' ? 0.06 : -0.06);
-      const z = this.kind === 'police' ? roof.z : -1.05;
+    const lights = BEACONS[this.kind];
+    if (lights) {
       for (const side of [-1, 1]) {
         const light = new THREE.Mesh(
           beaconGeometry,
@@ -541,11 +567,17 @@ export class Vehicle {
             opacity: 0.85,
           }),
         );
-        light.position.set(side * (this.kind === 'police' ? 0.36 : 0.78), y, z);
+        light.position.set(side * lights.x, roof.y + lights.y, lights.z ?? roof.z);
         this.body.add(light);
         this.emergencyLights.push(light);
       }
     }
+    if (this.kind === 'policebike')
+      model.traverse((object) => {
+        if (!(object instanceof THREE.Mesh) || !object.name.startsWith('BEACON')) return;
+        object.material = (object.material as THREE.Material).clone();
+        this.emergencyLights.push(object);
+      });
     if (this.kind === 'taxi') {
       const sign = makeTaxiSign();
       sign.position.set(roof.x, roof.y + 0.09, roof.z + 0.1);
@@ -720,7 +752,7 @@ export class Vehicle {
     if (!this.referenceModel) this.rider.visible = !this.parked || this.controlled;
     this.emergencyLights.forEach((light, i) => {
       (light.material as THREE.MeshStandardMaterial).emissiveIntensity =
-        this.siren && Math.floor(this.lightTime * 8) % 2 === i ? 6 : 0.15;
+        this.siren && Math.floor(this.lightTime * 8) % 2 === i % 2 ? 6 : 0.15;
     });
     if (this.bike) {
       this.bike.update(dt, {
