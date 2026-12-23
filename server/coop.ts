@@ -18,6 +18,7 @@ import { PURSE_PER_RACER, RaceTracker, START_LINE, purse } from '../shared/race.
 import { GUNMAN_GUARD, GUNMAN_KING, type GunmanKind, type Wall } from '../shared/npcs.ts';
 import type { Spot } from './gunmen.ts';
 import { ScriptRun, type Script } from './stages.ts';
+import { SCRIPTED } from './missions/index.ts';
 
 export { alongLoop, truckAt } from '../shared/protocol.ts';
 
@@ -75,6 +76,16 @@ export interface Job extends CrewMission {
   /** One pot for the whole crew: nobody is paid until nobody is wanted. */
   pot?: boolean;
 }
+
+/** Written as stages: the list of phases follows from them. */
+const scripted = ({
+  meet,
+  ...job
+}: Omit<Job, 'kind' | 'phases'> & { meet: string; script: Script }): Job => ({
+  ...job,
+  kind: 'script',
+  phases: [meet, ...job.script.stages.map((stage) => stage.title)],
+});
 
 export const MISSIONS: readonly Job[] = [
   {
@@ -174,6 +185,7 @@ export const MISSIONS: readonly Job[] = [
       'Race! First over the line takes it all',
     ],
   },
+  ...SCRIPTED.map(scripted),
 ];
 
 /** The cards clients show, without the server's bookkeeping. */

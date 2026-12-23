@@ -357,7 +357,8 @@ export interface MissionMark {
   /** Fly or drive through it. */
   gate?: boolean;
   /** What stands there. */
-  prop?: 'case' | 'crate' | 'flask' | 'machine' | 'panel' | 'rifle' | 'papers' | 'recorder';
+  prop?:
+    'case' | 'crate' | 'flask' | 'machine' | 'panel' | 'rifle' | 'papers' | 'recorder' | 'podium';
 }
 /** A crew mission in progress, as each member sees it. */
 export interface CoopState {
@@ -391,6 +392,8 @@ export interface CoopState {
   meter?: { label: string; value: number; good?: boolean };
   /** Radar sees whatever flies higher than this (m). */
   ceiling?: number;
+  /** A gun everyone in the crew has for as long as this lasts (its slot in WEAPONS). */
+  lend?: number;
   /** Who the carrier is bringing along, when it is a person. */
   guest?: string;
   /** Creatures keep coming around this place. */

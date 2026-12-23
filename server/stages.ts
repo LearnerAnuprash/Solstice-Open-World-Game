@@ -36,6 +36,8 @@ export interface Squad {
   count?: { base: number; each: number };
   /** They start shooting at once, wherever the crew is. */
   alerted?: boolean;
+  /** They only watch, until this stage is over; then all of them come running. */
+  calm?: boolean;
 }
 export interface MissionVehicle {
   key: string;
@@ -57,6 +59,8 @@ interface Common {
   /** Stars the crew gets as it begins. */
   alarm?: number;
   vehicles?: readonly MissionVehicle[];
+  /** A gun (its slot in WEAPONS) everyone has from here to the end, whoever owns one. */
+  lend?: number;
   squads?: readonly Squad[];
   /**
    * What only one of the crew is told: whoever took the place of that label earlier, or
@@ -108,6 +112,8 @@ interface Defend extends Common {
 interface Board extends Common {
   do: 'board';
   vehicle: string;
+  /** It has not got room for everyone: whoever drives will do. */
+  driver?: boolean;
 }
 /** Take the vehicle through every gate in order. */
 interface Fly extends Common {
@@ -229,9 +235,17 @@ export class ScriptRun {
   private squadName(squad = this.index) {
     return `${this.group}:${squad}`;
   }
+  private lent: number | undefined;
+  /** Some of the last stages' people were only watching so far. */
+  private watching = false;
   private post(squad: Squad) {
     const { base, each } = squad.count ?? { base: squad.spots.length, each: 0 };
     const spots = squad.spots.slice(0, base + each * this.world.members().length);
+    if (squad.calm) {
+      this.watching = true;
+      this.world.post(squad.kind, `${this.group}:watch`, spots, this.script.walls);
+      return;
+    }
     this.posted += spots.length;
     this.world.post(squad.kind, this.squadName(), spots, this.script.walls);
     if (squad.alerted) this.sic(true);
@@ -246,6 +260,13 @@ export class ScriptRun {
   begin(index: number, now: number) {
     this.index = index;
     const stage = this.stage;
+    if (this.watching)
+      this.world.sic(
+        `${this.group}:watch`,
+        this.world.members().map((m) => m.id),
+        true,
+      );
+    this.lent = stage.lend ?? this.lent;
     Object.assign(this, { began: now, bar: 0, held: 0, first: 0, mistakes: 0, passed: 0 });
     Object.assign(this, { wave: 0, health: 1, meter: 0, carrier: null, loot: null, convoy: null });
     this.posted = 0;
@@ -404,7 +425,10 @@ export class ScriptRun {
       }
       case 'board': {
         const car = this.car(stage.vehicle)!;
-        return crew.every((m) => this.aboard(m, car)) ? go() : null;
+        const ready = stage.driver
+          ? crew.some((m) => m.driving === car.id)
+          : crew.every((m) => this.aboard(m, car));
+        return ready ? go() : null;
       }
       case 'fly': {
         const car = this.car(stage.vehicle)!;
@@ -562,6 +586,7 @@ export class ScriptRun {
   }
   cleanup() {
     this.sweep();
+    if (this.watching) this.world.dismiss(`${this.group}:watch`);
     for (const id of this.cars.values()) this.world.removeCar(id);
     this.cars.clear();
   }
@@ -569,6 +594,7 @@ export class ScriptRun {
   describe(state: CoopState, crew: readonly Member[], now: number, member?: Member) {
     const stage = this.stage;
     state.objective = stage.objective;
+    if (this.lent !== undefined) state.lend = this.lent;
     if (stage.seconds)
       state.remaining = Math.min(
         state.remaining,
@@ -714,6 +740,7 @@ export class ScriptRun {
       }
       case 'shoot':
         head(stage.place);
+        state.marks = [mark(stage.place)];
         state.progress = 'One shot. The right one';
         return;
       case 'lose': {
