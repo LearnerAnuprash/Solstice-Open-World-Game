@@ -5,6 +5,7 @@ import { Vehicle } from '../src/entities/Vehicle.js';
 import { SPAWN } from '../src/core/config.js';
 import type { Controls } from '../src/core/types.js';
 import { fakeCity } from './helpers/city.js';
+import { Dialogue, EARSHOT, SHOUTING } from '../src/game/Dialogue.js';
 import { Traffic } from '../src/entities/Traffic.js';
 import { CREATURE_DENS, PATROL_CARS, VILLAGE_WALLS, trafficPlan } from '../shared/npcs.js';
 
@@ -300,7 +301,6 @@ test('death stops the car, then respawns at the nearest hospital with restored v
     wanted: Object.assign(new Wanted(), { level: 3 }),
     police: { reset() {} },
     dialogue: { clear() {} },
-    missions: { abort() {} },
     net: { broadcast() {} },
     climb: new Climb(),
     boarding: { car: null },
@@ -897,4 +897,48 @@ test('a slash catches everyone across its arc, a thrust only the nearest, and wa
   city.buildings.push({ x: 0, z: -0.8, width: 6, depth: 0.2, height: 4 });
   expect(combat.strike(character, MOVES.slash, 1, crowd, city)).toBe(0);
   expect(crowd.walkers[0].health).toBe(100);
+});
+
+test('a line stops when its speaker dies or is left behind, and what they had queued with it', () => {
+  const said: string[] = [];
+  let stops = 0,
+    subtitle = '';
+  const dialogue = new Dialogue(
+    { say: (text) => (said.push(text), 5), stop: () => void stops++ },
+    { subtitle: (_, text) => (subtitle = text) },
+  );
+  let away: number | null = 3;
+  const walker = {
+    name: 'WALKER',
+    voice: { body: 'female' as const, seed: 0.4 },
+    away: () => away,
+  };
+  dialogue.say(walker, 'Lovely morning.');
+  dialogue.say(walker, 'And another thing.');
+  dialogue.update(0.1);
+  expect(subtitle).toBe('Lovely morning.');
+  // Walked off: silence at once, and the second line is never heard.
+  away = EARSHOT + 1;
+  dialogue.update(0.1);
+  expect(stops).toBe(1);
+  expect(subtitle).toBe('');
+  expect(dialogue.busy).toBe(false);
+  // A shout carries further, but not from the dead.
+  const shouting = { ...walker, voice: { ...walker.voice, urgent: true } };
+  away = (EARSHOT + SHOUTING) / 2;
+  dialogue.say(shouting, 'Help!');
+  dialogue.update(0.1);
+  expect(subtitle).toBe('Help!');
+  away = null;
+  dialogue.update(0.1);
+  expect(subtitle).toBe('');
+  // Someone else waiting to speak is not cut off with them, and a radio has no distance.
+  away = 2;
+  dialogue.say(walker, 'As I was saying');
+  dialogue.say({ name: 'RADIO', voice: walker.voice }, 'Come in.');
+  dialogue.update(0.1);
+  away = null;
+  dialogue.update(0.1);
+  expect(subtitle).toBe('Come in.');
+  expect(said).toEqual(['Lovely morning.', 'Help!', 'As I was saying', 'Come in.']);
 });

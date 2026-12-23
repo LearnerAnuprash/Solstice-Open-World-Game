@@ -4,12 +4,10 @@ import type { Position2D } from '../core/types.js';
 import type { Combat } from '../game/Combat.js';
 import type { Vehicle } from '../entities/Vehicle.js';
 import type { Character } from '../entities/Character.js';
-import type { Offer } from '../game/Dialogue.js';
 import type { Prompt } from '../game/Heists.js';
-import type { Mission } from '../game/Missions.js';
 import { SNIPER, WEAPONS, type Arsenal } from '../game/Weapons.js';
 import { element, percent, setStyle, setText } from './dom.js';
-import { countdown, dollars } from '../core/format.js';
+import { dollars } from '../core/format.js';
 interface Handlers {
   play: () => void;
   resume: () => void;
@@ -229,24 +227,6 @@ export class HUD {
     element('subtitle').classList.toggle('hidden', !text);
     element('subtitle-name').textContent = name ?? '';
     element('subtitle-text').textContent = text;
-  }
-  offer(offer: Offer | null) {
-    element('offer').classList.toggle('hidden', !offer);
-    if (!offer) return;
-    element('offer-title').textContent = offer.title + (offer.reward ? ` · ${offer.reward}` : '');
-    element('offer-description').textContent = offer.description;
-  }
-  objective(mission: Mission | null) {
-    element('objective').classList.toggle('hidden', !mission);
-    const row = element('objective-timer-row');
-    row.classList.toggle('hidden', !mission || mission.timeLeft === null);
-    if (!mission) return;
-    setText(element('objective-text'), mission.objective);
-    setText(element('objective-title'), mission.title.toUpperCase());
-    if (mission.timeLeft !== null) {
-      setText(element('objective-timer'), countdown(mission.timeLeft));
-      row.classList.toggle('urgent', mission.timeLeft < 15);
-    }
   }
   /** Context prompt (buy, drill, sleep) that replaces the car prompt while shown. */
   prompt(prompt: Prompt | null) {

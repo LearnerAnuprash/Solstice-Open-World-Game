@@ -10,9 +10,7 @@ import { HOME_PRICE, SUBURB, homeById } from '../shared/homes.ts';
 import {
   BRAWL_FIELDS,
   GUNMAN_GUARD,
-  GUNMAN_KING,
   NPC_RANGE,
-  SWEEP_SPOTS,
   TRAFFIC_CARS,
   isPatrolman,
   pocketsOf,
@@ -66,7 +64,6 @@ export class Player {
   readonly hitTimes: number[] = [];
   readonly lootTimes: number[] = [];
   readonly staffTimes: number[] = [];
-  readonly sweepTimes: number[] = [];
   /** Weapons picked up off the street: a save need not have paid for them. */
   readonly found = new Set<number>();
   /** Server-granted money and xp since the last save, so saves can be checked. */
@@ -175,9 +172,6 @@ interface Pot {
 const STAFF_RETURN = 90_000,
   DROP_LIFE = 120_000,
   MAX_DROPS = 80;
-/** The Kings of one player's Clean Sweep, and how near the lot they notice who came (m). */
-const sweepOf = (player: Player) => `sweep:${player.id}`;
-const SWEEP_REACH = 60;
 /** The vault is closed up again this long after a robbery, once the bank is empty (ms). */
 const VAULT_RESET = 60_000;
 
@@ -335,7 +329,6 @@ export class World {
       else this.dropCar(car.id);
     }
     this.leaveCrew(player, false);
-    this.endSweep(player);
     // Whoever leaves gives up their cut; the others' money still depends on the others.
     for (const pot of this.pots) pot.members = pot.members.filter((m) => m !== player);
     for (const other of this.players.values()) {
@@ -517,8 +510,6 @@ export class World {
         this.sendCoop(crew, now);
         return;
       }
-      case 'sweep':
-        return m.on ? this.startSweep(player, now) : this.endSweep(player);
       case 'coop-quit':
         if (player.crew?.mission && player.crew.leader === player)
           player.crew.mission.quit(`${player.name} called off the mission.`);
@@ -973,7 +964,6 @@ export class World {
       dead: p.state.dead,
       driving: !!p.state.vehicle || !!p.state.ride,
     }));
-    this.stepSweeps();
     for (const shot of this.gunmen.step(dt, marks)) {
       const man = this.gunmen.men.get(shot.i)!;
       this.nearby(man, LIMITS.newsRange, {
@@ -1075,37 +1065,6 @@ export class World {
     for (const [id, at] of this.staff)
       if (now - at > STAFF_RETURN) back = this.staff.delete(id) || back;
     if (back) this.broadcast({ type: 'staff', down: [...this.staff.keys()] });
-  }
-
-  // ----- Clean Sweep: one player's job, but the Kings are there for everyone -------------
-
-  /** Whose Kings are on the lot, and how many of them their owner was last told of. */
-  private readonly sweeps = new Map<Player, number>();
-  private startSweep(player: Player, now: number) {
-    if (this.sweeps.has(player) || !within(player.sweepTimes, 4, 60_000, now)) return;
-    this.gunmen.spawn(
-      GUNMAN_KING,
-      sweepOf(player),
-      SWEEP_SPOTS.map(([x, z, angle]) => ({ x, z, angle })),
-    );
-    this.sweeps.set(player, -1);
-  }
-  private endSweep(player: Player) {
-    if (this.sweeps.delete(player)) this.gunmen.standDown(sweepOf(player), () => true);
-  }
-  /** They go for whoever came to clear them out, and for the crew that came along. */
-  private stepSweeps() {
-    for (const [player, told] of this.sweeps) {
-      const group = sweepOf(player);
-      const near = (p: Player) =>
-        Math.hypot(p.state.x - PLACES.lot.x, p.state.z - PLACES.lot.z) < SWEEP_REACH;
-      const foes = [player, ...(player.crew?.members ?? [])].filter(near).map((p) => p.id);
-      if (foes.length) this.gunmen.sic(group, foes);
-      const left = this.gunmen.alive(group);
-      if (left === told) continue;
-      this.sweeps.set(player, left);
-      player.send({ type: 'sweep', left });
-    }
   }
 
   // ----- cash and pistols on the ground ---------------------------------------------------
