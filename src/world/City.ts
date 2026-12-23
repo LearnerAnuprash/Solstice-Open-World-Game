@@ -9,6 +9,7 @@ import type { Ladder, Lift } from './Ladders.js';
 import type { PictogramName } from '../ui/Pictograms.js';
 import { StreetProps } from './StreetProps.js';
 import { terrainHeight, biomeAt, wildsName, WORLD } from './Terrain.js';
+import { SEA_LEVEL } from '../../shared/airport.js';
 import { SUBURB } from '../../shared/homes.js';
 import { createRegion } from './Region.js';
 import { CollisionWorld } from './CollisionWorld.js';
@@ -865,6 +866,50 @@ export class City {
     footprint.x = Math.max(WORLD.minX + edge, Math.min(WORLD.maxX - edge, x));
     footprint.z = Math.max(WORLD.minZ + edge, Math.min(WORLD.maxZ - edge, z));
     return hit || propHit || x !== footprint.x || z !== footprint.z;
+  }
+  /** An aircraft's hull against everything that reaches up to it, and the world's edge. */
+  resolveHull(hull: Footprint, y: number, rise: number) {
+    const hit = this.collision.resolveTall(hull, y, rise, (box) => this.topOf(box));
+    const edge = Math.max(hull.halfLength, hull.halfWidth);
+    const { x, z } = hull;
+    hull.x = Math.max(WORLD.minX + edge, Math.min(WORLD.maxX - edge, x));
+    hull.z = Math.max(WORLD.minZ + edge, Math.min(WORLD.maxZ - edge, z));
+    return hit || x !== hull.x || z !== hull.z;
+  }
+  private readonly tops = new Map<Bounds, number>();
+  /**
+   * How high a collider drawn up without a top really reaches: a building's height, a tree
+   * or lamp's crown for a thin one, a fence or a planter's for the rest.
+   */
+  private topOf(box: Bounds) {
+    let top = this.tops.get(box);
+    if (top === undefined) {
+      const x = (box.minX + box.maxX) / 2,
+        z = (box.minZ + box.maxZ) / 2;
+      const wide = Math.max(box.maxX - box.minX, box.maxZ - box.minZ);
+      top = this.buildingTop(x, z) ?? terrainHeight(x, z) + (wide < 1.8 ? 8 : wide < 12 ? 5 : 3);
+      this.tops.set(box, top);
+    }
+    return top;
+  }
+  /** The top of the building standing here, if one is. */
+  private buildingTop(x: number, z: number) {
+    const b = this.buildings.find(
+      (b) => Math.abs(b.x - x) <= b.width / 2 && Math.abs(b.z - z) <= b.depth / 2,
+    );
+    return b && !b.hollow ? (b.roof ?? terrainHeight(b.x, b.z) + b.height) : undefined;
+  }
+  /** What something flying at height `y` would come down on: ground, roof or the sea. */
+  deckAt(x: number, z: number, y: number) {
+    const ground = this.groundAt(x, z, y, 1.4);
+    // Roofs nobody can walk on still hold up whatever lands there.
+    const roof = y > ground + 4 ? this.buildingTop(x, z) : undefined;
+    const deck = roof !== undefined && roof <= y + 1.4 ? Math.max(ground, roof) : ground;
+    return Math.max(deck, this.sea(x, z) ?? -Infinity);
+  }
+  /** The bay's surface, where the seabed lies under it. */
+  sea(x: number, z: number) {
+    return terrainHeight(x, z) < SEA_LEVEL - 0.6 && x < -600 ? SEA_LEVEL - 0.1 : undefined;
   }
   resolve(position: Position2D, radius: number, speed = 0, direction = 0, y?: number) {
     const hit = this.collision.resolve(position, radius, y);

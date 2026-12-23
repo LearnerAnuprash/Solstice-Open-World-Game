@@ -175,9 +175,9 @@ export class CarDoors {
   private readonly moving = new Set<Vehicle>();
   /** Doors were opened or shut, for the sound. */
   onSwing: ((vehicle: Vehicle, open: boolean) => void) | null = null;
-  /** Cut this car's doors, ready to open. A motorcycle has none. */
+  /** Cut this car's doors, ready to open. A motorcycle or a helicopter has none. */
   prepare(vehicle: Vehicle): Record<Side, Door> | null {
-    if (vehicle.kind === 'motorcycle' || !vehicle.referenceModel) return null;
+    if (vehicle.open || !vehicle.referenceModel) return null;
     const known = this.fitted.get(vehicle);
     if (known) return known;
     const cut = doorCut(vehicle);

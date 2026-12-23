@@ -8,6 +8,9 @@ import { terrainHeight } from '../world/Terrain.js';
 import { VEHICLE_TYPES, type VehicleKind } from './VehicleTypes.js';
 import { Cockpit, EYES, type CabinKind } from './Cockpit.js';
 import { BIKE_LIME, BikeRig, sportBikeModel } from './SportBike.js';
+import type { Aircraft } from './Aircraft.js';
+import { helicopterModel } from './Helicopter.js';
+import { HelicopterFlight } from './HelicopterFlight.js';
 import { Gearbox } from './Gearbox.js';
 
 /**
@@ -178,7 +181,19 @@ export interface VehicleWorld {
   /** Move a car's footprint out of everything solid; true when it touched something. */
   resolveFootprint?(footprint: Footprint, speed?: number, direction?: number, y?: number): boolean;
   groundAt?(x: number, z: number, y: number, step?: number): number;
+  /** An aircraft's hull, from `y` up to `rise` above it, against everything that tall. */
+  resolveHull?(hull: Footprint, y: number, rise: number): boolean;
+  /** What an aircraft at height `y` would come down on: ground, roof or the sea. */
+  deckAt?(x: number, z: number, y: number): number;
+  /** The sea's surface here, if there is sea. */
+  sea?(x: number, z: number): number | undefined;
 }
+
+/** Kinds modelled in code: they never need a stand-in or a download. */
+const CODED: Partial<Record<VehicleKind, () => THREE.Group>> = {
+  motorcycle: sportBikeModel,
+  helicopter: helicopterModel,
+};
 
 export class Vehicle {
   readonly mesh = new THREE.Group();
@@ -207,6 +222,11 @@ export class Vehicle {
     out.x = this.position.x;
     out.z = this.position.z;
     out.angle = this.angle;
+    if (this.air) {
+      // An aircraft's tail reaches further back than its nose does forward.
+      out.x += Math.sin(this.angle) * this.air.centre;
+      out.z += Math.cos(this.angle) * this.air.centre;
+    }
     out.halfLength = this.specs.length / 2;
     out.halfWidth = this.specs.width / 2;
     return out;
@@ -262,7 +282,8 @@ export class Vehicle {
           clearcoatRoughness: 0.16,
         }),
       );
-    if (kind !== 'ambulance' && kind !== 'motorcycle') {
+    const coded = CODED[kind];
+    if (kind !== 'ambulance' && !coded) {
       for (const [geometry, material] of [
         [bodyGeometry, bodyMaterials.get(color)!],
         [trimGeometry, dark],
@@ -328,7 +349,7 @@ export class Vehicle {
       }
     }
     // The bike is modelled in code, so it never needs a stand-in.
-    for (const x of kind === 'motorcycle' ? [] : [-1.03, 1.03])
+    for (const x of coded ? [] : [-1.03, 1.03])
       for (const z of [-1.4, 1.42]) {
         const wheel = new THREE.Mesh(tireGeometry, rubber);
         wheel.position.set(x, 0.41, z);
@@ -348,10 +369,14 @@ export class Vehicle {
     this.angle = angle;
     this.mesh.rotation.y = angle;
     scene.add(this.mesh);
-    if (kind === 'motorcycle') {
-      this.useModel(sportBikeModel());
-      this.gearbox = new Gearbox();
-    }
+    if (coded) this.useModel(coded());
+    if (kind === 'motorcycle') this.gearbox = new Gearbox();
+  }
+  /** How it flies, and its rotors and gauges; null for everything on wheels. */
+  air: Aircraft | null = null;
+  /** Got into over the side: there is no door to open. */
+  get open() {
+    return !!this.bike || !!this.air;
   }
   /** A sport bike's moving parts (steering, wheels, stand, lean); null on four wheels. */
   bike: BikeRig | null = null;
@@ -388,7 +413,7 @@ export class Vehicle {
     if (on === this.seatView) return;
     this.seatView = on;
     // The bike's own model is its cockpit: tank, bars, screen and a live dash.
-    if (on && !this.cockpit && !this.bike) {
+    if (on && !this.cockpit && !this.bike && !this.air) {
       this.cockpit = new Cockpit(this.cabin, this.body.scale);
       this.cockpit.group.position.copy(this.eyeOffset);
       this.body.add(this.cockpit.group);
@@ -413,6 +438,7 @@ export class Vehicle {
    */
   seatEye(seat: number, target: THREE.Vector3) {
     if (this.bike) return this.bike.point(seat ? 'EYE_PILLION' : 'EYE_RIDER', target);
+    if (this.air) return this.air.point(`EYE_${seat}`, target);
     target.copy(EYES[this.cabin]).add(this.eyeOffset);
     if (seat % 2) target.x = -target.x;
     if (seat >= 2) {
@@ -525,6 +551,11 @@ export class Vehicle {
     this.rider.visible = false;
     this.body.add(model);
     this.model = model;
+    if (this.kind === 'helicopter') {
+      this.air = new HelicopterFlight(this, model);
+      // Skids stand on the paving as drawn, a little over the ground.
+      this.body.position.y = 0.08;
+    }
     this.referenceModel = true;
   }
   private model: THREE.Object3D | null = null;
@@ -542,6 +573,7 @@ export class Vehicle {
     this.landingImpact = 0;
     this.collisionCooldown = Math.max(0, this.collisionCooldown - dt);
     this.previousPosition.copy(this.position);
+    if (this.air) return this.air.fly(dt, input, city);
     const beforeSpeed = this.speed;
     this.boosting =
       input.boost && input.throttle > 0 && this.nitro > 0 && this.speed > 3 && !input.brake;
@@ -654,6 +686,8 @@ export class Vehicle {
    * when it first appeared, so it slides sideways as its driver turns.
    */
   orient(ground: (x: number, z: number) => number = terrainHeight) {
+    // In the air it is tilted as its pilot has it, not as the ground lies.
+    if (this.air && !this.air.grounded) return this.air.pose();
     const f = forward(this.angle),
       x = this.position.x,
       z = this.position.z;
@@ -678,6 +712,7 @@ export class Vehicle {
   }
   animate(dt: number) {
     this.lightTime += dt;
+    if (this.air) return this.air.animate(dt);
     if (!this.referenceModel) this.rider.visible = !this.parked || this.controlled;
     this.emergencyLights.forEach((light, i) => {
       (light.material as THREE.MeshStandardMaterial).emissiveIntensity =
@@ -727,6 +762,7 @@ export class Vehicle {
     this.stop();
     this.verticalSpeed = 0;
     this.airborne = false;
+    this.air?.reset();
     this.position.set(position.x, terrainHeight(position.x, position.z) + 0.05, position.z);
     this.previousPosition.copy(this.position);
     this.angle = angle;

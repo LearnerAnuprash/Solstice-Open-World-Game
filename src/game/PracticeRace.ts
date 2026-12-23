@@ -92,7 +92,7 @@ export class PracticeRace {
   prompt(): Prompt | null {
     if (!this.near) return null;
     const { vehicle, best } = this.world;
-    if (!vehicle || vehicle.kind === 'motorcycle')
+    if (!vehicle || vehicle.open)
       return { text: 'Sundust Run · bring a car (four wheels) here for a practice race' };
     return {
       key: 'Y',
@@ -102,7 +102,7 @@ export class PracticeRace {
   /** Y at the marker, at the wheel. True when a race began. */
   start() {
     const { vehicle: car, scene, city } = this.world;
-    if (!this.near || !car || car.kind === 'motorcycle') return false;
+    if (!this.near || !car || car.open) return false;
     const go = this.clock + GRID_SECONDS;
     const entrant = (id: string, name: string, slot: number): Entrant => ({
       state: { id, name, slot, passed: 0, route: null, progress: 0, time: null, out: false },

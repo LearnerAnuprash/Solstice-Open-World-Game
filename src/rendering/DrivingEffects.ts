@@ -52,7 +52,7 @@ export class DrivingEffects {
     this.headlights.visible = !!vehicle;
     if (!vehicle) return;
     this.headlights.position.copy(vehicle.position);
-    this.headlights.rotation.y = vehicle.angle;
+    this.headlights.rotation.set(vehicle.air ? -0.35 : 0, vehicle.angle, 0, 'YXZ');
     for (const lamp of this.lamps) lamp.intensity = night ? 35 : 4;
     if (vehicle.boosting) {
       this.exhaust.position.set(
@@ -64,7 +64,7 @@ export class DrivingEffects {
       this.exhaust.scale.z = 0.7 + Math.random() * 0.7;
     }
     this.markTimer += dt;
-    if (braking && Math.abs(vehicle.speed) > 6 && this.markTimer > 0.035) {
+    if (braking && !vehicle.air && Math.abs(vehicle.speed) > 6 && this.markTimer > 0.035) {
       this.markTimer = 0;
       for (const side of [-1, 1]) {
         this.transform.position.set(

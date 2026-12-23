@@ -69,6 +69,10 @@ export interface Controls {
   steer: number;
   boost: boolean;
   brake: boolean;
+  /** Aircraft: slip sideways without turning, 1 to the left. */
+  slide?: number;
+  /** Aircraft: nobody is flying it any more. */
+  idle?: boolean;
 }
 export interface SaveData {
   bestTime: number | null;

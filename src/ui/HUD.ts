@@ -26,6 +26,7 @@ export class HUD {
   private readonly speed = element('speed');
   private readonly gear = element('gear');
   private readonly nitro = element('nitro-bar');
+  private readonly flight = element('flight-info');
   private readonly vehicleName = element('vehicle-name');
   private readonly districtLabel = element('district');
   private readonly feed = element('toast');
@@ -283,6 +284,17 @@ export class HUD {
   ) {
     this.driveInfo.classList.toggle('hidden', !vehicle);
     if (vehicle) {
+      const { air } = vehicle;
+      this.driveInfo.classList.toggle('flying', !!air);
+      if (air) {
+        const climb = vehicle.verticalSpeed;
+        setText(
+          this.flight,
+          air.power < 0.94 && air.grounded
+            ? `ENGINE ${Math.round(air.power * 100)}%`
+            : `ALT ${Math.round(vehicle.position.y)} M ${climb > 0.7 ? '▲' : climb < -0.7 ? '▼' : '·'} HULL ${Math.round(air.condition)}%`,
+        );
+      }
       const speed = Math.round(Math.abs(vehicle.speed) * 3.6);
       setText(this.speed, String(speed));
       setText(
@@ -294,7 +306,7 @@ export class HUD {
             : // A bike's own gearbox, which its dash and engine note follow too.
               String(vehicle.gearbox?.gear ?? Math.min(6, 1 + Math.floor(speed / 35))),
       );
-      setStyle(this.nitro, 'width', percent(vehicle.nitro));
+      setStyle(this.nitro, 'width', percent(air ? air.condition : vehicle.nitro));
       setText(this.vehicleName, vehicle.name);
     }
     setText(this.districtLabel, district);

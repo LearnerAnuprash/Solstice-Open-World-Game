@@ -3,7 +3,7 @@ import type { Avatar, SeatPose } from './Avatar.js';
 import type { BikeRig } from './SportBike.js';
 import type { Vehicle } from './Vehicle.js';
 
-/** A pillion passenger's gun: where it points, relative to the bike, and what it is doing. */
+/** A passenger's gun: where it points, relative to the bike or aircraft, and what it is doing. */
 export interface SeatAim {
   /** Radians round from straight ahead, positive to the left. */
   yaw: number;
@@ -43,6 +43,10 @@ export function seatOccupant(
     ride(avatar, vehicle, vehicle.bike, seat, dt, aim);
     return;
   }
+  if (vehicle.air) {
+    aboard(avatar, vehicle, seat, dt, aim);
+    return;
+  }
   avatar.seat(seat ? 'passenger' : 'driver', dt);
   // Eyes where the cabin's eyes are, hips no lower than a seat cushion.
   vehicle.seatEye(seat, eye);
@@ -54,6 +58,35 @@ export function seatOccupant(
     eye.x - head.x,
     Math.max(eye.y - head.y - 0.09, 0.25 - hips.y),
     eye.z - head.z + 0.07,
+  );
+}
+
+/**
+ * In an aircraft's seat: the pilot with a hand on the stick, passengers at ease or turned
+ * in the seat to shoot out of the open doors.
+ */
+function aboard(avatar: Avatar, vehicle: Vehicle, seat: number, dt: number, aim?: SeatAim | null) {
+  const armed = seat > 0 && !!aim?.armed;
+  avatar.seat(
+    seat ? 'passenger' : 'driver',
+    dt,
+    armed && aim ? { armed: true, aiming: aim.aiming, attack: aim.attack, pitch: aim.pitch } : {},
+  );
+  vehicle.seatEye(seat, eye);
+  avatar.jointPosition('Head', head);
+  avatar.root.position.set(eye.x - head.x, eye.y - head.y - 0.09, eye.z - head.z + 0.07);
+  if (armed && aim) point(avatar, vehicle, aim);
+}
+/** Round in the seat toward the target, the spine sharing the twist; the head looks on. */
+function point(avatar: Avatar, vehicle: Vehicle, aim: SeatAim) {
+  const twist = THREE.MathUtils.clamp(aim.yaw, -MAX_TWIST, MAX_TWIST);
+  for (const [joint, share] of TWIST) avatar.turn(joint, twist * share, 'y');
+  avatar.turn('neck_01', THREE.MathUtils.clamp((aim.yaw - twist) * 0.6, -0.9, 0.9), 'y');
+  // Then the barrel brought exactly onto the aim, level with the road or up and down.
+  const heading = vehicle.angle + aim.yaw,
+    level = Math.cos(aim.pitch);
+  avatar.aimGun(
+    spot.set(-Math.sin(heading) * level, Math.sin(aim.pitch), -Math.cos(heading) * level),
   );
 }
 
@@ -95,18 +128,7 @@ function ride(
   vehicle.body.getWorldQuaternion(bodyTurn);
   const own = (x: number, y: number, z: number, target: THREE.Vector3) =>
     target.set(x, y, z).applyQuaternion(bodyTurn);
-  if (armed && aim) {
-    // Round in the seat toward the target, the spine sharing the twist; the head looks on.
-    const twist = THREE.MathUtils.clamp(aim.yaw, -MAX_TWIST, MAX_TWIST);
-    for (const [joint, share] of TWIST) avatar.turn(joint, twist * share, 'y');
-    avatar.turn('neck_01', THREE.MathUtils.clamp((aim.yaw - twist) * 0.6, -0.9, 0.9), 'y');
-    // Then the barrel brought exactly onto the aim, level with the road or up and down.
-    const heading = vehicle.angle + aim.yaw,
-      level = Math.cos(aim.pitch);
-    avatar.aimGun(
-      spot.set(-Math.sin(heading) * level, Math.sin(aim.pitch), -Math.cos(heading) * level),
-    );
-  }
+  if (armed && aim) point(avatar, vehicle, aim);
   // Feet: the rider's knees in against the tank, the pillion's out round the rider.
   const stopped = !pillion && Math.abs(vehicle.speed) < 1 && !vehicle.airborne;
   const down = THREE.MathUtils.damp(footDown.get(avatar) ?? 0, stopped ? 1 : 0, 6, dt);

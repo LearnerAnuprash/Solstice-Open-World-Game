@@ -26,6 +26,7 @@ import {
   hourAt,
   parseLoadout,
   parseClientMessage,
+  flies,
   passengerSeats,
   type Appearance,
   type BankView,
@@ -383,6 +384,8 @@ export class World {
         return this.exitCar(player, m.id, m.pose, now);
       case 'car-roll':
         return this.rollCar(player, m.id, m.pose, m.speed, now);
+      case 'car-wreck':
+        return this.wreckCar(player, m.id, m.pose);
       case 'ped':
         return this.pedEvent(player, m.event, now);
       case 'brawl':
@@ -879,7 +882,8 @@ export class World {
     if (car.driver === player.id) {
       car.driver = null;
       // Trust the driver's last pose, but not a teleport.
-      if (Math.hypot(pose.x - car.x, pose.z - car.z) < 60) Object.assign(car, pose);
+      if (Math.hypot(pose.x - car.x, pose.z - car.z) < 60)
+        Object.assign(car, { air: undefined, ...pose });
     } else if (car.passengers.includes(player.id))
       car.passengers = car.passengers.filter((p) => p !== player.id);
     else return;
@@ -892,9 +896,18 @@ export class World {
     const car = this.cars.get(id);
     if (!car || car.driver || car.roller !== player.id) return;
     if (Math.hypot(pose.x - car.x, pose.z - car.z) > 40) return;
-    Object.assign(car, pose);
+    Object.assign(car, { air: undefined, ...pose });
     car.touched = now;
     this.nearby(car, LIMITS.newsRange, { type: 'car-roll', id, ...pose, speed }, player);
+  }
+  /** An aircraft came down hard: everyone sees it go up, and it is gone. */
+  private wreckCar(player: Player, id: string, pose: CarPose) {
+    const car = this.cars.get(id);
+    if (!car || !flies(car.kind)) return;
+    if (car.driver !== player.id && (car.driver || car.roller !== player.id)) return;
+    if (Math.hypot(pose.x - car.x, pose.z - car.z) > 60) return;
+    this.broadcast({ type: 'car-wrecked', id, ...pose });
+    this.dropCar(id);
   }
   /** Leave whatever seat the player is in (leaving, entering another car, dying…). */
   private leaveSeat(player: Player) {

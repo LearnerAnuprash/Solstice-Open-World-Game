@@ -1157,6 +1157,47 @@ describe('shared world', () => {
     maya.move(310, 212);
   });
 
+  test('a helicopter: flown with its tilt, ridden by three, and gone for everyone when wrecked', async () => {
+    const world = instance.hub.worlds[0];
+    const idOf = (name: string) => [...world.players.values()].find((p) => p.name === name)!.id;
+    const mayaId = idOf('Maya'),
+      leoId = idOf('Leo');
+    const id = `${mayaId}.90`;
+    const at = { x: -1150, y: 1.6, z: -350, angle: 1 };
+    const air = { pitch: -0.3, roll: 0.1, power: 1 };
+    const vehicle = { id, kind: 'helicopter', color: 0xb3271e };
+    maya.move(at.x, at.z);
+    leo.move(at.x + 2, at.z);
+    await leo.next('state', (m) => m.id === mayaId && m.x === at.x);
+    maya.send({
+      type: 'car-claim',
+      car: { ...vehicle, ...at, driver: mayaId, passengers: [] },
+      seat: 'driver',
+    });
+    await leo.next('car', (m) => m.car.id === id && m.car.driver === mayaId);
+    leo.send({ type: 'car-enter', id, seat: 'passenger' });
+    await maya.next('car', (m) => m.car.id === id && m.car.passengers.includes(leoId));
+    // Its tilt and its height travel with it; nonsense is kept in bounds or left out.
+    maya.move(at.x + 5, at.z, { y: 480, vehicle, air });
+    const flying = await leo.next('state', (m) => m.id === mayaId && !!m.vehicle && m.y === 480);
+    assert.deepEqual(flying.air, air);
+    maya.move(at.x + 6, at.z, { vehicle, air: { ...air, power: 9 } });
+    const bound = await leo.next('state', (m) => m.id === mayaId && m.x === at.x + 6);
+    assert.equal(bound.air?.power, 1);
+    maya.move(at.x + 7, at.z, { vehicle, air: { pitch: 'up' } });
+    const plain = await leo.next('state', (m) => m.id === mayaId && m.x === at.x + 7);
+    assert.equal(plain.air, undefined);
+    // Only its pilot can say it is wrecked.
+    leo.send({ type: 'car-wreck', id, pose: at });
+    maya.send({ type: 'car-exit', id, pose: { ...at, y: 60, air } });
+    const left = await leo.next('car', (m) => m.car.id === id && m.car.driver === null);
+    assert.deepEqual(left.car.air, air);
+    maya.send({ type: 'car-wreck', id, pose: at });
+    const wreck = await leo.next('car-wrecked', (m) => m.id === id);
+    assert.equal(wreck.x, at.x);
+    await leo.next('car-gone', (m) => m.id === id);
+  });
+
   test('police and pedestrians are shared with players nearby', async () => {
     maya.move(0, 0);
     leo.move(30, 0);

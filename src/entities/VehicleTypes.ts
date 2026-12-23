@@ -206,6 +206,18 @@ export const VEHICLE_TYPES = {
     role: 'service',
   },
   // The fastest thing in Bay City, and the only one built in code (SportBike.ts): no file.
+  helicopter: {
+    name: 'HARGROVE OSPREY',
+    model: null,
+    drive: 'TURBINE · 4 BLADES',
+    speed: 66,
+    acceleration: 7,
+    handling: 1.3,
+    radius: 1.7,
+    length: 9.4,
+    width: 2.4,
+    role: 'air',
+  },
   motorcycle: {
     name: 'KAZEYAMA KIRIKAZE',
     model: null,
