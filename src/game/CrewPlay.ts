@@ -58,6 +58,14 @@ export function beam(color: number, radius: number, opacity: number) {
   return mesh;
 }
 
+/** The mission whose marker is nearest, of those in reach: some have theirs side by side. */
+export function startAt<M extends { start: Position2D }>(missions: readonly M[], p: Position2D) {
+  const away = (m: M) => Math.hypot(m.start.x - p.x, m.start.z - p.z);
+  return missions
+    .filter((m) => away(m) < START_REACH)
+    .reduce<M | null>((best, m) => (best && away(best) <= away(m) ? best : m), null);
+}
+
 /**
  * The player's side of crew missions: the ★ start markers (only shown to crews), the alarm
  * when a phase trips it, the armored truck on its shared route, the siege at Pine Hollow and
@@ -115,10 +123,7 @@ export class CrewPlay {
   private startHere(): CrewMission | null {
     if (!this.net.online || this.net.coop) return null;
     const p = this.world.focus;
-    return (
-      this.net.missions.find((m) => Math.hypot(m.start.x - p.x, m.start.z - p.z) < START_REACH) ??
-      null
-    );
+    return startAt(this.net.missions, p);
   }
   prompt(driving = false): Prompt | null {
     const job = this.job;

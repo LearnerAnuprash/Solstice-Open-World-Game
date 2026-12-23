@@ -6,6 +6,7 @@ import { SEA_LEVEL } from '../shared/airport.js';
 import { MISSIONS } from '../server/coop.js';
 import { WEAPONS } from '../src/game/Weapons.js';
 import { Arsenal, FISTS, SNIPER } from '../src/game/Weapons.js';
+import { startAt } from '../src/game/CrewPlay.js';
 import { withoutPainting } from './helpers/city.js';
 
 /** The scripted missions against the city as it is built: every place can be reached. */
@@ -106,6 +107,11 @@ for (const job of scripted)
     }
     expect(wrong).toEqual([]);
   });
+
+test('every mission can be started from its own marker', () => {
+  for (const job of MISSIONS) expect(startAt(MISSIONS, job.start)?.id).toBe(job.id);
+  expect(startAt(MISSIONS, { x: 3000, z: 3000 })).toBeNull();
+});
 
 test('a gun on loan goes back, and never into a save', () => {
   const arsenal = new Arsenal();
