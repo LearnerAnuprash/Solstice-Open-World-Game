@@ -54,7 +54,7 @@ function play(job: Job, people: number) {
           for (const i of order) {
             if (r.at !== at || mission.done) break;
             go(0, stage.places[i]!, { drilling: true });
-            r.run(Math.max(0.5, stage.hold));
+            r.run(stage.hold + 0.5);
           }
         crew.forEach((m) => (m.drilling = false));
         break;
@@ -132,6 +132,44 @@ describe('the scripted missions', () => {
         assert.equal([...done.pay.values()][0]!.cash, job.reward);
       }
     });
+
+  /** One of them, played up to a stage and left there. */
+  const upTo = (id: string, kind: Stage['do']) => {
+    const job = scripted.find((j) => j.id === id)!;
+    const index = job.script!.stages.findIndex((stage) => stage.do === kind);
+    const stages = job.script!.stages.slice(index);
+    const r = rig(stages, 2, { ...job, script: { ...job.script, stages } });
+    r.all(job.start.x, job.start.z);
+    r.run();
+    return { ...r, stage: job.script!.stages[index]! };
+  };
+
+  test('Volatile Ingredients: the mixture goes off in whoever is too slow with it', () => {
+    const { mission, run, stage } = upTo('volatile', 'carry');
+    run(stage.seconds! + 1);
+    assert.equal(mission.done?.passed, false);
+    assert.match(mission.done!.detail, /went off/);
+  });
+
+  test('The Antidote: nothing brews while nobody is there, and time runs out', () => {
+    const { mission, run, stage, all, state } = upTo('antidote', 'defend');
+    all(0, 0);
+    run(20);
+    assert.equal(state().bar ?? 0, 0);
+    assert.equal(stage.do, 'defend');
+    run(20 * 60);
+    assert.equal(mission.done?.passed, false);
+  });
+
+  test('Professor Down: he does not live through everything that hits whoever has him', () => {
+    const { mission, run, stage, put, crew } = upTo('professor', 'carry');
+    if (stage.do !== 'carry') throw new Error('not the carry');
+    put(0, stage.from.x, stage.from.z);
+    run(1);
+    for (let i = 0; i < 10; i++) mission.run!.struck(crew[0]!.id, 20);
+    run(1);
+    assert.match(mission.done?.detail ?? '', /Krosto did not make it/);
+  });
 
   test('what they say is short, and free of em dashes', () => {
     for (const job of scripted) {
