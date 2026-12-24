@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { fromCamera, plainer } from '../rendering/Simpler.js';
 import { Vehicle } from '../entities/Vehicle.js';
 import { Avatar } from '../entities/Avatar.js';
 import { UNIFORMS } from '../../shared/outfits.js';
@@ -173,6 +174,7 @@ export class RemotePolice {
       const root = officer.avatar.root;
       root.position.copy(officer.position);
       root.rotation.set(0, officer.angle, 0);
+      officer.avatar.setPlain(plainer(fromCamera(officer.position), officer.avatar.isPlain));
       const aiming = officer.mode === 1;
       officer.avatar.pose(0, target.speed, aiming, 0, false, dt, {
         dead: officer.mode === 2,

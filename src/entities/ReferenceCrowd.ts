@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { plainer } from '../rendering/Simpler.js';
 import type { ReferenceAssets } from '../assets/ReferenceAssets.js';
 import { crowdAppearance } from '../core/Appearance.js';
 import type { Position2D } from '../core/types.js';
@@ -99,7 +100,10 @@ export class ReferenceCrowd {
       }
       const walker = walkers[index];
       const gone = walker.health <= 0 ? (walker.hurtTime - LIES) / FADES : 0;
-      if (gone <= 0) slot.avatar.setShadows(distance < 30 ** 2);
+      if (gone <= 0) {
+        slot.avatar.setShadows(distance < 30 ** 2);
+        slot.avatar.setPlain(plainer(Math.sqrt(distance), slot.avatar.isPlain));
+      }
       slot.avatar.fade(gone);
       slot.avatar.root.visible = true;
       this.place(slot.avatar, walker);
@@ -172,7 +176,12 @@ export class ReferenceCrowd {
    */
   revealForWarmup() {
     const hidden = this.slots.filter((slot) => !slot.avatar.root.visible);
-    for (const slot of hidden) slot.avatar.root.visible = true;
+    for (const slot of hidden) {
+      slot.avatar.root.visible = true;
+      // Work out how they look from afar now, not when they first walk off.
+      slot.avatar.setPlain(true);
+      slot.avatar.setPlain(false);
+    }
     // And one half gone, for the way the dead dissolve.
     this.slots[0]?.avatar.fade(0.5);
     return () => {

@@ -1,6 +1,8 @@
 import { HIT_AT, type MovePose } from '../game/Melee.js';
 import { RigAnimator, type RigState } from './RigAnimator.js';
 import * as THREE from 'three';
+import { OUTFITS, UNIFORMS } from '../../shared/outfits.js';
+import { simpler } from '../rendering/Simpler.js';
 import { clone } from 'three/addons/utils/SkeletonUtils.js';
 import { HAIR_COLORS, normalizeAppearance, type Appearance } from '../core/Appearance.js';
 import type { ReferenceAssets } from '../assets/ReferenceAssets.js';
@@ -117,6 +119,25 @@ const SPIN: Path = [
 ];
 
 /** The supplied Quaternius skeleton, posed without replacing its meshes. */
+/** How coarse a person seen from afar is, in meters. */
+const PLAIN_CELL = 0.045;
+/**
+ * Work out while loading how everyone looks from afar, in every outfit and uniform, so
+ * that nobody's arrival (an officer's, in a chase) holds up a frame.
+ */
+export function preparePlainLooks(assets: ReferenceAssets) {
+  const styles = [...OUTFITS, ...Object.values(UNIFORMS)];
+  for (const [body, model] of assets.characters)
+    model.traverse((object) => {
+      if (!(object instanceof THREE.SkinnedMesh) || !/superhero/i.test(object.name)) return;
+      for (const style of styles) {
+        const dressing = assets.clothes.dress(body, style, object.geometry);
+        simpler(dressing.body, PLAIN_CELL);
+        for (const { geometry } of dressing.garments) simpler(geometry, PLAIN_CELL);
+      }
+    });
+}
+
 export class Avatar {
   readonly root = new THREE.Group();
   appearance: Appearance;
@@ -169,8 +190,41 @@ export class Avatar {
       if (!(object instanceof THREE.Mesh)) return;
       const face = /^(Eyes|Eyebrows)/.test(object.name);
       if (face || object.name === 'hood')
-        object.visible = !this.firstPerson && !(face && this.plastic);
+        object.visible = !this.firstPerson && !(face && (this.plastic || this.plain));
     });
+  }
+  private plain = false;
+  /** Drawn plainer: far enough off that nobody can tell (see `plainer`). */
+  get isPlain() {
+    return this.plain;
+  }
+  setPlain(on: boolean) {
+    if (on === this.plain || !this.bodyMesh) return;
+    this.plain = on;
+    this.applyDetail();
+    this.applyFirstPerson();
+  }
+  /** The full model of each mesh that is showing its plainer build. */
+  private readonly full = new Map<THREE.Mesh, THREE.BufferGeometry>();
+  private applyDetail() {
+    for (const [mesh, geometry] of this.full) mesh.geometry = geometry;
+    this.full.clear();
+    if (!this.plain) return;
+    const reduce = (mesh: THREE.Mesh) => {
+      this.full.set(mesh, mesh.geometry);
+      // Some hair is modelled in centimeters and scaled down.
+      let scale = 1;
+      if (!(mesh instanceof THREE.SkinnedMesh))
+        for (let o: THREE.Object3D | null = mesh; o && o !== this.attachments; o = o.parent)
+          scale *= o.matrixAutoUpdate ? o.scale.x : o.matrix.getMaxScaleOnAxis();
+      mesh.geometry = simpler(mesh.geometry, Number((PLAIN_CELL / scale).toPrecision(4)));
+    };
+    if (this.bodyMesh) reduce(this.bodyMesh);
+    for (const garment of this.garments) reduce(garment);
+    for (const hair of this.hair)
+      hair.traverse((object) => {
+        if (object instanceof THREE.Mesh) reduce(object);
+      });
   }
   /** World position of the head joint, posed for this frame. */
   headPosition(target: THREE.Vector3) {
@@ -193,6 +247,8 @@ export class Avatar {
   private wear() {
     this.fade(0);
     if (!this.bodyMesh || !this.bodySource) return;
+    const plain = this.plain;
+    this.setPlain(false);
     for (const garment of this.garments.splice(0)) garment.removeFromParent();
     const style = this.style;
     const dressing = this.assets.clothes.dress(this.appearance.body, style, this.bodySource);
@@ -214,6 +270,7 @@ export class Avatar {
     }
     if (style.hat !== this.hatKind || style.hatColor !== this.hatColor) this.wearHat();
     this.applyFirstPerson();
+    this.setPlain(plain);
   }
   /** Cast shadows only when near enough for them to show: a crowd's worth is costly. */
   setShadows(on: boolean) {
@@ -293,6 +350,8 @@ export class Avatar {
     this.hatKind = undefined;
     this.hair.length = 0;
     this.garments.length = 0;
+    this.full.clear();
+    this.plain = false;
     this.bodyMesh = null;
     this.bodySource = null;
     this.animator?.dispose();
@@ -397,6 +456,7 @@ export class Avatar {
     // Under a hood only a beard shows.
     if (name && !this.hooded) this.attachHair(name);
     if (this.appearance.beard) this.attachHair('Hair_Beard');
+    this.applyDetail();
     this.applyFirstPerson();
   }
   private attachHair(name: string) {

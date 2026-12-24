@@ -3,15 +3,16 @@ import type { VehicleKind } from '../entities/VehicleTypes.js';
 
 /** Cars nearer than this many meters are drawn as their full models; it grows with zoom. */
 export const FULL_DETAIL = 32;
+/** A bike shows all its parts, and a cruiser its lettering: these keep their models longer. */
+export const FULL_LONGER: ReadonlySet<VehicleKind> = new Set<VehicleKind>(['motorcycle', 'police']);
+export const FULL_LONGER_DETAIL = 60;
 /** Past this a car is a few hundred triangles. */
 const COARSE = 85;
 /** How many cars can be drawn this way at once. */
 const CAPACITY = 420;
-/** Kinds with lights, markings or riders that only their own model shows. */
+/** Kinds with lights or markings that only their own model shows. */
 const OWN_MODEL: ReadonlySet<VehicleKind> = new Set<VehicleKind>([
-  'police',
   'ambulance',
-  'motorcycle',
   'policebike',
   'interceptor',
   'swat',
@@ -45,6 +46,13 @@ type Pixels = { data: Uint8ClampedArray; width: number; height: number };
 function pixelsOf(texture: THREE.Texture | null): Pixels | null {
   const image = texture?.image as (CanvasImageSource & { width: number; height: number }) | null;
   if (!image?.width) return null;
+  // Textures worked out in code are already numbers.
+  const raw = image as unknown as { data?: ArrayLike<number> };
+  if (raw.data) {
+    const { width, height } = image;
+    if (raw.data.length !== width * height * 4) return null;
+    return { data: Uint8ClampedArray.from(raw.data), width, height };
+  }
   const canvas = document.createElement('canvas');
   canvas.width = Math.min(512, image.width);
   canvas.height = Math.min(512, image.height);
@@ -55,7 +63,7 @@ function pixelsOf(texture: THREE.Texture | null): Pixels | null {
 }
 
 /** Every triangle of a model that shows from outside, with the color it has there. */
-function trianglesOf(model: THREE.Object3D) {
+function trianglesOf(model: THREE.Object3D, paintable: boolean) {
   const triangles: Triangle[] = [];
   const photos = new Map<THREE.Texture, Pixels | null>();
   model.updateMatrixWorld(true);
@@ -81,7 +89,7 @@ function trianglesOf(model: THREE.Object3D) {
     const map = glass ? null : material.map;
     if (map && !photos.has(map)) photos.set(map, pixelsOf(map));
     const photo = map ? photos.get(map) : null;
-    const painted = material.name === 'paint';
+    const painted = paintable && material.name === 'paint';
     const base = material.userData.paintBase as number | undefined;
     for (let i = 0; i + 2 < count; i += 3) {
       const ids = [0, 1, 2].map((k) => (index ? index.getX(i + k) : i + k));
@@ -234,7 +242,7 @@ export class FarCars {
     let corners = 0;
     for (const [kind, model] of models) {
       if (OWN_MODEL.has(kind)) continue;
-      const triangles = trianglesOf(model);
+      const triangles = trianglesOf(model, kind !== 'police');
       if (!triangles.length) continue;
       const shape = reduce(triangles, 4200, 0.045);
       const near = geometryOf(shape),
