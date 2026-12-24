@@ -29,6 +29,8 @@ export interface Blip extends Position2D {
   edge?: boolean;
   /** Small dots (police, gangs) rather than full icons. */
   dot?: boolean;
+  /** An area this many meters across from its middle, shaded, instead of an icon. */
+  radius?: number;
   /** Drawn as an arrow facing this way (other players). */
   heading?: number;
   /** A drawn icon instead of the glyph. */
@@ -500,6 +502,7 @@ export class Minimap {
     const inset = 11;
     const pin = (blip: Blip, r: number) => {
       let { x, y } = toScreen(blip.x, blip.z);
+      if (blip.radius) return this.area(ctx, x, y, blip.radius * zoom, blip.color);
       const outside = x < inset || y < inset || x > width - inset || y > height - inset;
       if (outside) {
         if (!blip.edge) {
@@ -594,6 +597,7 @@ export class Minimap {
     const r = zoom < 0.2 ? 10 : 13;
     const draw = (blip: Blip, size: number) => {
       const p = toScreen(blip.x, blip.z);
+      if (blip.radius) return this.area(ctx, p.x, p.y, blip.radius * zoom, blip.color);
       if (p.x < -20 || p.y < -20 || p.x > width + 20 || p.y > height + 20) return;
       this.icon(ctx, p.x, p.y, blip, size, 0);
       if (blip.title)
@@ -690,6 +694,19 @@ export class Minimap {
     }
   }
   /** The way to the marker (or the mission), as a bright line over the roads. */
+  private area(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, color: string) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.globalAlpha = 0.2;
+    ctx.fillStyle = color;
+    ctx.fill();
+    ctx.globalAlpha = 0.8;
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = color;
+    ctx.stroke();
+    ctx.restore();
+  }
   private drawRoute(ctx: CanvasRenderingContext2D, zoom: number) {
     ctx.lineWidth = 3 / zoom;
     for (const { line, color } of this.course) {

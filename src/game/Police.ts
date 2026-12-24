@@ -23,26 +23,66 @@ import { ROADS } from '../core/config.js';
 import { angleDelta, clamp, damp, distance2D, forward } from '../core/math.js';
 import type { Position2D } from '../core/types.js';
 
+/** Seconds out of sight before the police no longer know where the player is. */
+const TRACE = 2;
+/** What those in pursuit know of the player: where they were last seen, not where they are. */
+export interface Trace {
+  /** Is where the player is still known? */
+  readonly aware: boolean;
+  /** Seconds since anyone last saw them. */
+  readonly unseen: number;
+  /** Where they were last seen, moved on the way they were going. */
+  readonly known: THREE.Vector3;
+}
+/** How wide the search has grown, m. */
+export const searchRadius = (unseen: number) => clamp(20 + (unseen - TRACE) * 4, 20, 85);
+/** Where the searcher numbered `id` looks: round and round the place, further out each time. */
+export function searchPoint(trace: Trace, id: number, out: Position2D, wide = 1) {
+  const angle = id * 2.4 + trace.unseen * 0.22 * (id % 2 ? 1 : -1),
+    radius = searchRadius(trace.unseen) * wide * (0.55 + 0.45 * ((id * 0.37) % 1));
+  out.x = trace.known.x + Math.sin(angle) * radius;
+  out.z = trace.known.z + Math.cos(angle) * radius;
+  return out;
+}
+
 /** Wanted level: 0–5 stars, cleared by staying out of police sight long enough. */
-export class Wanted {
+export class Wanted implements Trace {
   level = 0;
+  readonly known = new THREE.Vector3();
+  private readonly heading = new THREE.Vector3();
+  /** Has anyone noted where the player is yet? */
+  private placed = false;
+  /** Seconds the call that brought them still says where the player is. */
+  private call = 0;
+  /** Seconds until a witness next reports someone racing by. */
+  private witness = 0;
+  /** Seconds of a new glimpse of someone they had lost. */
+  private glimpse = 0;
+  get aware() {
+    return !this.placed || this.unseen <= TRACE;
+  }
   /** Seconds since any officer last saw the player. */
   unseen = 0;
   /** Seconds the player has been held still beside an officer. */
   arrest = 0;
   get searching() {
-    return this.level > 0 && this.unseen > 2.5;
+    return this.level > 0 && this.unseen > TRACE;
   }
   /** Time out of sight needed to lose the police at the current level. */
   get escapeTime() {
-    return 10 + this.level * 6;
+    return 8 + this.level * 4;
   }
   /** Raise to at least `stars`. Returns true if the level went up. */
   report(stars: number) {
     const next = Math.min(5, Math.max(this.level, stars));
     const raised = next > this.level;
     this.level = next;
-    if (raised) this.unseen = 0;
+    // Whatever they did, somebody called in where.
+    if (raised) {
+      this.unseen = 0;
+      this.placed = false;
+      this.call = 6 + this.level * 3;
+    }
     return raised;
   }
   bump(stars = 1) {
@@ -52,11 +92,34 @@ export class Wanted {
     this.level = 0;
     this.unseen = 0;
     this.arrest = 0;
+    this.glimpse = 0;
+    this.call = 0;
+    this.placed = false;
   }
-  /** Returns 'lost' the moment the police give up. */
-  update(dt: number, seen: boolean) {
+  /** Returns 'lost' the moment the police give up. `at` and `moving` are the player's. */
+  update(dt: number, seen: boolean, at?: THREE.Vector3, moving?: THREE.Vector2) {
     if (!this.level) return null;
-    this.unseen = seen ? 0 : this.unseen + dt;
+    this.call = Math.max(0, this.call - dt);
+    if (this.call > 0) seen = true;
+    // Once lost, a flash of the player across a gap is not enough to be found again.
+    this.glimpse = clamp(this.glimpse + (seen ? dt : -dt), 0, 1);
+    if (seen && (this.unseen <= TRACE || this.glimpse > 0.5)) this.unseen = 0;
+    else if (!seen) this.unseen += dt;
+    if (at && (!this.placed || this.unseen <= TRACE)) {
+      this.known.copy(at);
+      this.heading.set(moving?.x ?? 0, 0, moving?.y ?? 0);
+      this.placed = true;
+    } else if (this.placed && this.unseen < TRACE + 3) {
+      // They guess the player kept going, for a while.
+      this.known.addScaledVector(this.heading, dt * 0.7);
+    }
+    // At four stars and up the city is watching: racing about gets phoned in. It brings
+    // them closer, but only being seen starts the search over.
+    this.witness = this.aware ? 7 : this.witness - dt;
+    if (at && this.level >= 4 && this.witness <= 0) {
+      this.witness = 9;
+      if ((moving?.length() ?? 0) > 16) this.known.copy(at);
+    }
     if (this.unseen > this.escapeTime) {
       this.clear();
       return 'lost' as const;
@@ -98,8 +161,11 @@ const TANK_SIGHT = 150,
   TANK_STAND = 60,
   TANK_AIM = 2.4;
 const CITY_LIMIT = 600;
+/** Seconds they press a car chase, and then fall back for (less with every step of heat). */
+const PRESS = 32,
+  REGROUP = 11;
 /** The most vehicles after one player at once, before any reinforcements. */
-const MOST = 6;
+const MOST = 5;
 /** How far a patrol car notices a wanted player it can see, and one it need not see (m). */
 const NOTICE = 95,
   BESIDE = 32;
@@ -123,6 +189,8 @@ export class Police {
   private noticeTimer = 0;
   private nextId = 900;
   private pressure = 0;
+  /** Seconds into this wave of a car chase. */
+  private wave = 0;
   private graph: RoadGraph | null = null;
   private readonly aim = { x: 0, z: 0 };
   private readonly eye = new THREE.Vector3();
@@ -148,6 +216,13 @@ export class Police {
   get heat() {
     return Math.min(MOST_HEAT, Math.floor(this.pressure / HEAT_STEP));
   }
+  /**
+   * A chase comes in waves: they press for half a minute, then drop back to regroup, which
+   * is the moment to slip away. The longer someone holds out at five stars, the shorter it is.
+   */
+  get regrouping() {
+    return this.wave > PRESS;
+  }
   /** Every road there is, for them to come by (and for the map's route line). */
   get roads() {
     return (this.graph ??= new RoadGraph(this.city.countryRoads));
@@ -157,7 +232,7 @@ export class Police {
     this.eye.set(from.x, from.y + height, from.z);
     this.look.set(target.x - this.eye.x, target.y + 1.2 - this.eye.y, target.z - this.eye.z);
     const distance = this.look.length();
-    if (distance < 18) return true;
+    if (distance < 7) return true;
     if (distance > range) return false;
     this.look.divideScalar(distance);
     return this.city.rayDistance(this.eye, this.look, distance) >= distance - 0.5;
@@ -165,7 +240,7 @@ export class Police {
   /** Is any officer or cruiser able to see the player right now? */
   sees(target: THREE.Vector3) {
     // Someone up in the air stands out against the sky.
-    const range = (from: THREE.Vector3) => (target.y - from.y > 12 ? 170 : 85);
+    const range = (from: THREE.Vector3) => (target.y - from.y > 12 ? 150 : 75);
     for (const unit of this.units) {
       if (unit.leaving) continue;
       const { car } = unit;
@@ -185,7 +260,10 @@ export class Police {
         return true;
     return false;
   }
-  private spawnPoint(player: Position2D): { x: number; z: number; angle: number } {
+  private spawnPoint(
+    player: Position2D,
+    real: Position2D,
+  ): { x: number; z: number; angle: number } {
     const facing = (x: number, z: number) => Math.atan2(x - player.x, z - player.z);
     if (inCity(player)) {
       // A road intersection 150–260 m away.
@@ -193,7 +271,9 @@ export class Police {
       for (const x of ROADS)
         for (const z of ROADS) {
           const d = Math.hypot(x - player.x, z - player.z);
-          if (d > 150 && d < 260) candidates.push({ x, z });
+          // Never out of thin air beside someone in hiding.
+          if (d > 150 && d < 260 && Math.hypot(x - real.x, z - real.z) > 110)
+            candidates.push({ x, z });
         }
       if (candidates.length) {
         const p = candidates[Math.floor(Math.random() * candidates.length)];
@@ -204,7 +284,7 @@ export class Police {
     const points = this.city.countryRoads.flatMap((road) =>
       road.filter((p) => {
         const d = Math.hypot(p.x - player.x, p.z - player.z);
-        return d > 150 && d < 250;
+        return d > 150 && d < 250 && distance2D(p, real) > 110;
       }),
     );
     if (points.length) {
@@ -385,17 +465,25 @@ export class Police {
     return this.slot;
   }
   update(dt: number, character: Character, playerVehicle: Vehicle | null, elapsed: number) {
-    const target = playerVehicle?.position ?? character.position;
+    const real = playerVehicle?.position ?? character.position;
     const level = this.wanted.level;
+    // Out of sight, all they have to go by is where the player was last seen.
+    const aware = !level || this.wanted.aware;
+    const target = aware ? real : this.wanted.known;
     this.pressure =
       level >= 5 ? this.pressure + dt : level ? Math.max(0, this.pressure - dt * 0.5) : 0;
     const { heat } = this;
+    if (!level) this.wave = 0;
+    else if (playerVehicle && Math.abs(playerVehicle.speed) > 10) {
+      this.wave += dt;
+      if (this.wave > PRESS + REGROUP - heat * 1.5) this.wave = 0;
+    }
     const airborne = !!playerVehicle?.air && !playerVehicle.air.grounded;
     this.spawnTimer -= dt;
     this.tankRest = Math.max(0, this.tankRest - dt);
     if (level) {
-      this.recruit(dt, target);
-      if (!airborne) this.roadblock(dt, playerVehicle, level, heat);
+      this.recruit(dt, real);
+      if (!airborne && aware) this.roadblock(dt, playerVehicle, level, heat);
     }
     // The first arrives quickly; more stars bring faster and heavier units, and whoever is
     // lost is replaced for as long as it lasts.
@@ -408,17 +496,20 @@ export class Police {
             heat,
           )
         : null;
-    if (next && this.spawnTimer <= 0) {
-      this.spawn(next, this.spawnPoint(target));
-      this.spawnTimer = active.length ? Math.max(2.5, 8 - level - heat) : 1;
+    if (next && this.spawnTimer <= 0 && !this.regrouping && (aware || active.length < 3)) {
+      this.spawn(next, this.spawnPoint(target, real));
+      this.spawnTimer = active.length ? Math.max(3, 10 - level - heat) : 1;
     }
     this.strays = this.strays.filter((o) => this.agents.list.includes(o));
-    for (const officer of this.strays) this.order(officer, level, playerVehicle);
+    for (const officer of this.strays)
+      if (aware) this.order(officer, level, playerVehicle);
+      else this.comb(officer);
     if (!level) for (const officer of this.strays) this.walkOff(officer, target);
     const chasing = this.units.filter((u) => !u.deployed && !u.leaving && !u.car.armor);
     for (const unit of [...this.units]) {
       const car = unit.car;
-      const distance = distance2D(car.position, target);
+      const distance = distance2D(car.position, target),
+        away = distance2D(car.position, real);
       if (car.controlled) {
         // The player took the cruiser; it is theirs now. Whoever was inside a tank climbs
         // out after it, and its officers go on without it.
@@ -432,7 +523,7 @@ export class Police {
       if (!level && !unit.leaving) this.standDown(unit);
       else if (level && unit.leaving) this.resume(unit);
       if (unit.leaving) {
-        this.depart(unit, dt, target, distance);
+        this.depart(unit, dt, real, away);
         continue;
       }
       if (this.lost(unit)) {
@@ -440,27 +531,44 @@ export class Police {
         car.siren = false;
         this.stand(unit, dt);
         const litter = this.units.filter((u) => u.spent > 0).length > 4;
-        if (distance > (unit.spent > 60 || litter ? 45 : 120)) this.removeUnit(unit);
+        if (away > (unit.spent > 60 || litter ? 45 : 120)) this.removeUnit(unit);
         continue;
       }
       if (unit.deployed) {
         this.stand(unit, dt);
-        this.command(unit, dt, level, playerVehicle, distance);
+        this.command(unit, dt, level, playerVehicle, distance, aware);
         continue;
       }
-      if (car.armor && this.gunnery(unit, dt, target, playerVehicle)) continue;
-      this.pursue(unit, dt, target, playerVehicle, distance, chasing.indexOf(unit), heat);
+      if (car.armor && this.gunnery(unit, dt, real, playerVehicle)) continue;
+      if (aware)
+        this.pursue(unit, dt, target, playerVehicle, distance, chasing.indexOf(unit), heat);
+      else this.search(unit, dt);
       // Hopelessly stuck units out of view are recycled, as are any left far behind.
-      if ((unit.stuck > 5 && distance > 60) || distance > 700) {
+      if ((unit.stuck > 5 && away > 60) || (distance > 700 && away > 150)) {
         this.removeUnit(unit);
         continue;
       }
       // Pull up and deploy officers; a tank's crew stay inside.
-      const playerSlow = !playerVehicle || Math.abs(playerVehicle.speed) < 4;
+      const playerSlow = aware && (!playerVehicle || Math.abs(playerVehicle.speed) < 4);
       if (!car.armor && !airborne && playerSlow && distance < 22 && Math.abs(car.speed) < 9)
         this.deploy(unit, level, !!playerVehicle);
     }
     void elapsed;
+  }
+  /** Nobody can see the player: drive round where they were, slowly enough to look. */
+  private search(unit: Unit, dt: number) {
+    const { car } = unit;
+    searchPoint(this.wanted, car.id, this.aim);
+    const point = this.waypoint(unit, this.aim);
+    const far = distance2D(car.position, this.aim);
+    const pace = Math.min(PURSUIT[unit.kind].pace, clamp(far * 0.35, 6, 30));
+    this.drive(unit, dt, point, pace, PURSUIT[unit.kind].pull);
+  }
+  /** An officer without a car looks round there on foot. */
+  private comb(officer: Agent) {
+    if (officer.mode === 'dead') return;
+    searchPoint(this.wanted, officer.id, this.aim, 0.4);
+    this.agents.send(officer, this.aim.x, this.aim.z, 3.6);
   }
   /** After the player at the wheel. */
   private pursue(
@@ -474,16 +582,20 @@ export class Police {
   ) {
     const { car } = unit;
     const { pull } = PURSUIT[unit.kind];
-    const pace = PURSUIT[unit.kind].pace + (car.armor ? 0 : heat * 1.5);
     const going = Math.abs(driving?.speed ?? 0);
     const moving = !!driving && going > 6;
+    // Nobody is chased by cars far faster than their own: a little, more as it heats up.
+    const fair = driving ? driving.specs.speed * 0.88 + this.wanted.level * 0.6 + heat : Infinity;
+    const pace =
+      Math.min(PURSUIT[unit.kind].pace + (car.armor ? 0 : heat), Math.max(28, fair)) *
+      (moving && !car.armor && this.regrouping ? 0.5 : 1);
     this.aim.x = target.x;
     this.aim.z = target.z;
     if (moving && !car.armor && distance < 34) {
       // Close quarters: each has a place to be around the car.
       const slot = this.station(place, driving);
       const gap = distance2D(car.position, slot);
-      this.drive(unit, dt, slot, Math.min(pace, going + clamp(gap * 0.8, 1, 9)), pull * 1.5);
+      this.drive(unit, dt, slot, Math.min(pace, going + clamp(gap * 0.6, 1, 6)), pull * 1.5);
       return;
     }
     if (moving) {
@@ -495,7 +607,7 @@ export class Police {
     const point = this.waypoint(unit, this.aim);
     const bend = distance2D(car.position, point);
     let goal = Math.min(pace, 14 + distance * 0.3);
-    if (moving) goal = Math.max(goal, Math.min(pace, going + 9));
+    if (moving) goal = Math.max(goal, Math.min(pace, going + 6));
     // Slow for the corner the road takes next, and to stop beside someone standing still.
     if (unit.path.length > 1) goal = Math.min(goal, 13 + bend * 0.55);
     if (!moving && distance < 45) goal = Math.min(goal, Math.max(3, (distance - 8) * 0.65));
@@ -523,9 +635,11 @@ export class Police {
     level: number,
     driving: Vehicle | null,
     distance: number,
+    aware: boolean,
   ) {
-    const away = distance > 95 || (distance > 48 && !!driving && Math.abs(driving.speed) > 5);
-    if (!away && !(unit.recall > 0 && distance > 34)) {
+    const away =
+      !aware || distance > 95 || (distance > 48 && !!driving && Math.abs(driving.speed) > 5);
+    if (!away && !(unit.recall > 0 && distance > 34 && !!driving)) {
       unit.recall = 0;
       // Those already back inside get out again.
       if (unit.crew?.length) this.deploy(unit, level, !!driving);
@@ -848,6 +962,7 @@ export class Police {
     }
     this.units.length = 0;
     this.pressure = 0;
+    this.wave = 0;
     this.blockTimer = 12;
   }
 }
