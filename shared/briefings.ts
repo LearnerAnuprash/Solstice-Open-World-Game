@@ -253,6 +253,24 @@ export const BRIEFINGS: Readonly<Record<string, Briefing>> = {
       line('place', 'open', 'He will lead you to the right gate. Do not lose him.'),
     ],
   },
+  hunt: {
+    who: 'SABLE',
+    place: { x: 1930, z: 1656, far: 48, up: 12 },
+    lines: [
+      line('speaker', 'open', 'Quiet, now. Everything out there heard you coming an hour ago.'),
+      line(
+        'crew',
+        'count',
+        'A bow for each of you. One gunshot, and the deer are in the next county.',
+      ),
+      line(
+        'place',
+        'point',
+        'And there is a lion. Old Scar. He has taken nine goats and a farm dog.',
+      ),
+      line('close', 'warn', 'He will not run from you. So do not run from him.'),
+    ],
+  },
 };
 
 /** The recording of a line, if somebody has spoken it. */

@@ -1,5 +1,7 @@
 import { HIT_AT, type MovePose } from '../game/Melee.js';
 import { RigAnimator, type RigState } from './RigAnimator.js';
+import type { Weapon } from '../game/Weapons.js';
+import { quiverModel } from './Bow.js';
 import * as THREE from 'three';
 import { OUTFITS, UNIFORMS } from '../../shared/outfits.js';
 import { simpler } from '../rendering/Simpler.js';
@@ -17,7 +19,7 @@ interface Joint {
 const X = new THREE.Vector3(1, 0, 0),
   Z = new THREE.Vector3(0, 0, 1);
 
-export type SeatPose = 'driver' | 'passenger' | 'bike' | 'pillion';
+export type SeatPose = 'driver' | 'passenger' | 'bike' | 'pillion' | 'saddle' | 'behind';
 /** A joint turned about the avatar's own side-to-side axis: negative tips it forward. */
 type Turn = [joint: string, angle: number];
 const pair = (joint: string, angle: number): Turn[] => [
@@ -43,6 +45,15 @@ const SEATED: Record<SeatPose, { clip: string; turns: Turn[] }> = {
       ...pair('upperarm', 0.8),
       ...pair('lowerarm', -0.3),
     ],
+  },
+  // Tall in the saddle, legs long down its sides (Seats places hands and feet).
+  saddle: {
+    clip: 'Driving_Loop',
+    turns: [['spine_01', -0.12], ['Head', 0.05], ...pair('thigh', -0.35), ...pair('calf', 0.2)],
+  },
+  behind: {
+    clip: 'Sitting_Idle_Loop',
+    turns: [['spine_01', -0.1], ...pair('thigh', -0.4), ...pair('calf', 0.2)],
   },
   // Behind the rider, leaning in, hands back on the grab rail.
   pillion: {
@@ -90,19 +101,71 @@ const FLY_TUCK: Path = [
   [0.45, -0.1, 0.58, 0.12],
   [1, -0.12, 0.2, 0.1],
 ];
+// The hands stay up by the jaw, and every punch goes out at the height of a face.
+const JAB: Path = [
+  [0, -0.13, 1.54, -0.3],
+  [0.2, -0.17, 1.52, -0.2],
+  [0.45, -0.01, 1.63, -0.78],
+  [0.62, -0.06, 1.6, -0.52],
+  [1, -0.13, 1.54, -0.3],
+];
+const CROSS: Path = [
+  [0, 0.13, 1.52, -0.26],
+  [0.22, 0.24, 1.48, -0.06],
+  [0.45, 0.02, 1.64, -0.82],
+  [0.62, 0.05, 1.6, -0.55],
+  [1, 0.13, 1.52, -0.26],
+];
+const ELBOW: Path = [
+  [0, 0.14, 1.5, -0.26],
+  [0.22, 0.34, 1.5, -0.04],
+  [0.45, -0.1, 1.56, -0.26],
+  [0.62, -0.24, 1.52, -0.2],
+  [1, 0.13, 1.5, -0.26],
+];
+const KNEE: Path = [
+  [0, 0.12, 0.1, 0.22],
+  [0.2, 0.13, 0.2, 0.4],
+  [0.45, 0.08, 0.66, -0.06],
+  [0.6, 0.09, 0.5, 0.08],
+  [1, 0.13, 0.1, 0.15],
+];
+const SIDEKICK: Path = [
+  [0, 0.14, 0.1, 0.16],
+  [0.24, 0.2, 0.78, -0.1],
+  [0.45, 0.05, 1.2, -1.04],
+  [0.62, 0.12, 0.85, -0.35],
+  [1, 0.14, 0.1, 0.1],
+];
+/** The leg of a spinning kick, out from the hips as they turn (so in the turned frame). */
+const SPINKICK: Path = [
+  [0, 0.14, 0.1, 0.16],
+  [0.2, 0.2, 0.4, 0.2],
+  [0.38, 0.55, 1.1, -0.2],
+  [0.45, 0.2, 1.46, -0.98],
+  [0.58, -0.45, 1.2, -0.72],
+  [1, 0.14, 0.1, 0.1],
+];
+/** Both hands: the right one's path, the left its mirror. */
+const GRAB: Path = [
+  [0, 0.15, 1.45, -0.3],
+  [0.2, 0.26, 1.42, -0.25],
+  [0.45, 0.14, 1.46, -0.7],
+  [1, 0.15, 1.44, -0.6],
+];
 const HOOK: Path = [
-  [0, 0.16, 1.45, -0.26],
-  [0.2, 0.55, 1.34, 0.02],
-  [0.45, 0.05, 1.5, -0.62],
-  [0.62, -0.32, 1.46, -0.4],
-  [1, 0.12, 1.48, -0.26],
+  [0, 0.14, 1.53, -0.26],
+  [0.2, 0.56, 1.5, 0.02],
+  [0.45, 0.04, 1.64, -0.62],
+  [0.62, -0.32, 1.6, -0.4],
+  [1, 0.12, 1.53, -0.26],
 ];
 const UPPERCUT: Path = [
-  [0, 0.16, 1.45, -0.26],
-  [0.22, 0.3, 0.92, -0.05],
-  [0.45, 0.05, 1.62, -0.5],
-  [0.62, 0.02, 1.86, -0.34],
-  [1, 0.12, 1.48, -0.26],
+  [0, 0.14, 1.53, -0.26],
+  [0.22, 0.28, 1.05, -0.08],
+  [0.45, 0.05, 1.7, -0.5],
+  [0.62, 0.02, 1.95, -0.34],
+  [1, 0.12, 1.53, -0.26],
 ];
 const CHOP: Path = [
   [0, 0.2, 1.2, -0.35],
@@ -513,13 +576,96 @@ export class Avatar {
   }
   /** What the right hand holds, for turning a blade. */
   private weapon: THREE.Object3D | null = null;
-  mountWeapon(weapon: THREE.Group, sword = false) {
-    const hand = this.joints.get('hand_r')!.bone;
-    const rotation = this.animator?.socketRotation(sword);
+  mountWeapon(weapon: THREE.Group, kind: Weapon['kind'] = 'gun') {
+    // A bow is held in the left hand, and turned there every frame (see `holdBow`).
+    const bow = kind === 'bow';
+    const hand = this.joints.get(bow ? 'hand_l' : 'hand_r')!.bone;
+    const rotation = bow ? undefined : this.animator?.socketRotation(kind === 'sword');
     hand.add(weapon);
     weapon.position.set(0, 0.045, 0);
     weapon.quaternion.copy(rotation ?? new THREE.Quaternion());
     this.weapon = weapon;
+  }
+  /** Hang a sword (in its scabbard's place) or a bow across the back. */
+  sling(object: THREE.Group, kind: Weapon['kind']) {
+    const anchor = new THREE.Group();
+    anchor.applyMatrix4(this.bindChest);
+    const holder = new THREE.Group();
+    // In the bind pose the model faces +z, so its back is toward −z.
+    if (kind === 'sword') {
+      // Hilt over the right shoulder, point by the left hip.
+      holder.position.set(0.2, 1.6, -0.17);
+      holder.rotation.set(-0.1, 0, 0.6 - Math.PI);
+      holder.rotation.order = 'ZYX';
+    } else {
+      holder.position.set(0.03, 1.22, -0.2);
+      holder.rotation.set(0, Math.PI, 0.5);
+      const quiver = quiverModel();
+      quiver.position.set(0.02, 0.06, -0.02);
+      quiver.rotation.z = 0.12;
+      object.add(quiver);
+    }
+    holder.add(object);
+    anchor.add(holder);
+    object.position.set(0, 0, 0);
+    object.quaternion.identity();
+    this.joints.get('spine_02')!.bone.add(anchor);
+  }
+  private readonly bowPoint = new THREE.Vector3();
+  private readonly bowTurn = new THREE.Quaternion();
+  /**
+   * A bow in the left hand. At ease it hangs by the leg; raised, the archer turns side on,
+   * the bow arm straight at the target and the string hand drawn back to the jaw.
+   */
+  private holdBow(bow: NonNullable<RigState['bow']>, pitch: number) {
+    const { weapon } = this;
+    if (!weapon) return;
+    const { draw, raised, nocked } = bow;
+    const up = -pitch;
+    if (raised) {
+      this.turn('spine_01', -0.45, 'y');
+      this.turn('spine_02', -0.45, 'y');
+      this.turn('spine_02', up * 0.35);
+      this.turn('neck_01', 0.4, 'y');
+      this.turn('Head', 0.4, 'y');
+      this.root.updateWorldMatrix(true, true);
+      const c = Math.cos(up),
+        s = Math.sin(up);
+      this.root.localToWorld(this.guardPoint.set(-0.04, 1.5 + s * 0.68, -0.68 * c));
+      this.reach('l', this.guardPoint, this.own(-1, -0.5, 0, this.guardPole));
+      // From the bow back past the chin as it is drawn.
+      const back = 0.52 - draw * 0.5;
+      this.root.localToWorld(this.bowPoint.set(0.05, 1.53 + s * back, -back * c));
+      this.reach('r', this.bowPoint, this.own(1, 0.25, 0.5, this.guardPole), nocked ? 1 : 0.7);
+    }
+    const hand = this.joints.get('hand_l')?.bone;
+    if (!hand) return;
+    // The bow stands in the hand: a little canted, square to where it points.
+    const ahead = raised
+      ? this.own(0, Math.sin(up), -Math.cos(up), this.aim).normalize()
+      : this.own(0.25, -0.35, -0.9, this.aim).normalize();
+    const lean = raised ? this.own(0.16, 1, 0, this.blade) : this.own(-0.1, 0.75, -0.6, this.blade);
+    const z = this.guardPoint.copy(ahead).negate();
+    const y = this.blade.copy(lean).addScaledVector(z, -lean.dot(z)).normalize();
+    const x = this.guardPole.crossVectors(y, z);
+    this.basis.makeBasis(x, y, z);
+    this.bowTurn.setFromRotationMatrix(this.basis);
+    hand.updateWorldMatrix(true, false);
+    hand.getWorldQuaternion(this.handWorld);
+    weapon.quaternion.copy(this.handWorld.invert().multiply(this.bowTurn));
+    const model = weapon.children[0];
+    const bend = model?.userData.bend as
+      ((to: THREE.Vector3 | null, nocked: boolean) => void) | undefined;
+    if (!bend) return;
+    if (!raised || !draw) return bend(null, raised && nocked);
+    model!.updateWorldMatrix(true, false);
+    this.joints.get('hand_r')!.bone.updateWorldMatrix(true, false);
+    this.joints.get('hand_r')!.bone.getWorldPosition(this.bowPoint);
+    model!.worldToLocal(this.bowPoint);
+    this.bowPoint.x *= 0.2;
+    // The fingers are ahead of the wrist.
+    this.bowPoint.z = Math.max(0.15, this.bowPoint.z - 0.07);
+    bend(this.bowPoint, nocked);
   }
   /** Put something in a hand that is not a weapon (a cheerleader's pompoms). */
   hold(side: 'l' | 'r', object: THREE.Object3D) {
@@ -644,7 +790,125 @@ export class Avatar {
       body();
       if (foot) this.plant('l', this.footing, own(-0.2, 0.1, -1));
     };
+    /** Both hands go out, one the mirror of the other. */
+    const both = (path: Path, weight: number) => {
+      const p = this.along(path, t).clone();
+      this.reach('r', p, own(1, -0.6, 0), weight);
+      this.root.worldToLocal(p);
+      this.root.localToWorld(p.setX(-p.x));
+      this.reach('l', p, own(-1, -0.6, 0), weight);
+    };
+    /** The hand that is not punching stays home by the chin. */
+    const cover = (side: 'l' | 'r') => {
+      const k = side === 'r' ? 1 : -1;
+      this.root.localToWorld(this.limb.set(0.11 * k, 1.55, -0.24));
+      this.reach(side, this.limb, own(k, -1, 0), 0.9);
+    };
+    const swift =
+      THREE.MathUtils.smoothstep(t, 0, 0.1) * (1 - THREE.MathUtils.smoothstep(t, 0.9, 1));
     switch (move.act) {
+      case 'jab':
+        this.turn('spine_02', -0.42 * drive + 0.12 * wind, 'y');
+        this.turn('spine_01', -0.1 * drive);
+        this.reach('l', this.along(JAB, t), own(-0.8, -0.8, 0), 1);
+        cover('r');
+        return;
+      case 'cross':
+        this.turn('spine_01', 0.28 * drive - 0.15 * wind, 'y');
+        this.turn('spine_02', 0.5 * drive - 0.35 * wind, 'y');
+        this.turn('spine_01', -0.12 * drive);
+        this.reach('r', this.along(CROSS, t), own(0.8, -0.8, 0), 1);
+        cover('l');
+        return;
+      case 'elbow':
+        stand(() => {
+          this.turn('pelvis', 0.4 * drive - 0.25 * wind, 'y');
+          this.turn('spine_02', 0.7 * drive - 0.4 * wind, 'y');
+        });
+        this.reach('r', this.along(ELBOW, t), own(0.35, 0.25, -1), Math.max(swift, drive));
+        cover('l');
+        return;
+      case 'knee':
+        both(GRAB, 1);
+        stand(() => {
+          this.turn('pelvis', 0.3 * drive);
+          this.turn('spine_01', -0.35 * drive);
+        });
+        this.plant('r', this.along(KNEE, t), own(0.1, 0.55, -1), swift);
+        return;
+      case 'sidekick':
+        stand(() => {
+          this.turn('pelvis', 1.15 * drive - 0.2 * wind, 'y');
+          this.turn('pelvis', -0.5 * drive, 'z');
+          this.turn('spine_02', -0.55 * drive, 'y');
+        });
+        this.plant('r', this.along(SIDEKICK, t), own(0.8, 0.6, -0.5), swift);
+        cover('l');
+        return;
+      case 'spinkick': {
+        const round = THREE.MathUtils.smoothstep(t, 0.06, 0.62);
+        this.plant('r', this.along(SPINKICK, t), own(0.7, 0.6, -0.4), swift);
+        this.turn('spine_01', -0.3 * drive, 'z');
+        // The whole body goes round on the ball of the left foot.
+        this.turn('pelvis', -(1 - round) * Math.PI * 2, 'y');
+        return;
+      }
+      case 'grab':
+        this.turn('spine_01', -0.18 * drive);
+        both(GRAB, swift);
+        return;
+      case 'clinch': {
+        // They pull and are pulled about.
+        const sway = Math.sin(performance.now() * 0.006) * 0.05;
+        this.turn('spine_02', sway, 'y');
+        this.root.localToWorld(this.limb.set(0.15 + sway * 0.4, 1.44, -0.6));
+        this.reach('r', this.limb, own(1, -0.6, 0), 1);
+        this.root.localToWorld(this.limb.set(-0.15 + sway * 0.4, 1.44, -0.6));
+        this.reach('l', this.limb, own(-1, -0.6, 0), 1);
+        return;
+      }
+      case 'toss': {
+        // In under them, then round and down over the hip.
+        const load = THREE.MathUtils.smoothstep(t, 0.05, 0.28);
+        const turn = THREE.MathUtils.smoothstep(t, 0.26, 0.55);
+        const back = 1 - THREE.MathUtils.smoothstep(t, 0.72, 1);
+        stand(() => {
+          this.turn('pelvis', (-0.5 * load + 1.15 * turn) * back, 'y');
+          this.turn('spine_01', (-0.25 * load - 0.45 * turn) * back);
+          this.turn('spine_02', 0.55 * turn * back, 'y');
+        });
+        const x = 0.1 * load - 0.55 * turn;
+        this.root.localToWorld(
+          this.limb.set(
+            0.14 + x,
+            1.44 + 0.16 * load - 0.55 * turn,
+            -0.6 + 0.22 * load - 0.1 * turn,
+          ),
+        );
+        this.reach('r', this.limb, own(1, -0.4, 0), Math.max(back, 0));
+        this.root.localToWorld(
+          this.limb.set(-0.14 + x, 1.4 + 0.1 * load - 0.6 * turn, -0.56 + 0.2 * load),
+        );
+        this.reach('l', this.limb, own(-1, -0.4, 0), Math.max(back, 0));
+        return;
+      }
+      case 'suplex': {
+        const lift = THREE.MathUtils.smoothstep(t, 0.08, 0.45);
+        const back = 1 - THREE.MathUtils.smoothstep(t, 0.72, 1);
+        stand(() => {
+          this.turn('pelvis', -0.2 * (1 - lift) * swift + 0.3 * lift * back);
+          this.turn('spine_01', 0.45 * lift * back);
+          this.turn('spine_02', 0.4 * lift * back);
+        });
+        for (const [side, k] of [
+          ['r', 1],
+          ['l', -1],
+        ] as const) {
+          this.root.localToWorld(this.limb.set(0.16 * k, 1.1 + 0.85 * lift, -0.5 + 0.72 * lift));
+          this.reach(side, this.limb, own(k, 0.1, -0.6), Math.min(swift, 0.2 + back));
+        }
+        return;
+      }
       case 'frontkick':
         stand(() => {
           this.turn('pelvis', 0.32 * drive);
@@ -736,13 +1000,30 @@ export class Avatar {
       }
     }
   }
-  /** Fists up by the face to soak up a blow. */
-  private holdFists() {
+  /** The right hand up over the shoulder and back down, `t` from 0 to 1. */
+  private reachBack(t: number) {
+    const up = Math.sin(Math.PI * t);
+    this.turn('spine_02', -0.25 * up, 'y');
+    this.root.updateWorldMatrix(true, true);
+    this.root.localToWorld(this.guardPoint.set(0.24, 1.2 + 0.52 * up, -0.2 + 0.34 * up));
+    this.reach(
+      'r',
+      this.guardPoint,
+      this.own(1, 0.7 * up - 0.4, -0.5, this.guardPole),
+      Math.min(1, up * 1.6),
+    );
+  }
+  /** Fists up: by the jaw in a fighting stance, covering the face (`high`) against a blow. */
+  private holdFists(high = true) {
     this.root.updateWorldMatrix(true, false);
-    this.root.localToWorld(this.guardPoint.set(-0.12, 1.52, -0.26));
-    this.reach('l', this.guardPoint, this.own(-1, -1, 0, this.guardPole), 0.85);
-    this.root.localToWorld(this.guardPoint.set(0.12, 1.52, -0.26));
-    this.reach('r', this.guardPoint, this.own(1, -1, 0, this.guardPole), 0.85);
+    const y = high ? 1.62 : 1.5,
+      z = high ? -0.24 : -0.33;
+    this.root.localToWorld(
+      this.guardPoint.set(-0.12, y + (high ? 0 : 0.03), z - (high ? 0 : 0.07)),
+    );
+    this.reach('l', this.guardPoint, this.own(-1, -1, 0, this.guardPole), 0.9);
+    this.root.localToWorld(this.guardPoint.set(0.12, y, z));
+    this.reach('r', this.guardPoint, this.own(1, -1, 0, this.guardPole), 0.9);
   }
   pose(
     phase: number,
@@ -759,9 +1040,14 @@ export class Avatar {
       this.turned.clear();
       this.animator.update(dt, { speed, armed, attack, airborne, ...extra });
       if (armed && (extra.aiming || attack) && extra.pitch) this.turn('spine_02', -extra.pitch);
-      if (!extra.dead && extra.move?.act) this.act(extra.move, !!extra.sword);
+      if (!extra.dead && extra.sling !== undefined) this.reachBack(extra.sling);
+      if (!extra.dead && extra.bow && !extra.move && !extra.flinch)
+        this.holdBow(extra.bow, extra.pitch ?? 0);
+      else if (!extra.dead && extra.move?.act) this.act(extra.move, !!extra.sword);
       else if (!extra.dead && extra.sword && !armed) this.holdSword(extra);
       else if (!extra.dead && extra.block && !extra.move) this.holdFists();
+      else if (!extra.dead && extra.stance === 'fists' && !extra.move && !extra.flinch)
+        this.holdFists(false);
       return;
     }
     const stride = Math.min(0.75, speed * 0.09),

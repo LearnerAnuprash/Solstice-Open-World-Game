@@ -1153,7 +1153,7 @@ export function buildLab(city: City, cx: number, cz: number, name: string, id: s
 
 /**
  * The player's safehouse: a six-storey brick walk-up. Switchback stairs climb every
- * floor to the roof. The third floor is furnished; the bed heals. The roof
+ * floor to the roof. The third floor is furnished; the bed is for sleeping. The roof
  * parapet is low enough to jump over, which is a long way down.
  */
 export function buildApartment(city: City, cx: number, cz: number): Venue {

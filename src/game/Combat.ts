@@ -8,6 +8,7 @@ import { Effects } from '../rendering/Effects.js';
 import { terrainHeight } from '../world/Terrain.js';
 import type { Agent, Agents } from '../entities/Agents.js';
 import type { MeleeMove } from './Melee.js';
+import { arrowModel, ARROW_LENGTH } from '../entities/Bow.js';
 
 /** Target indices at or above this refer to agents, by id. */
 const AGENT_BASE = 1_000_000;
@@ -15,6 +16,43 @@ const AGENT_BASE = 1_000_000;
 const REMOTE_BASE = 2_000_000;
 /** Target indices at or above this refer to the police's aircraft. */
 const AIR_BASE = 3_000_000;
+/** Target indices at or above this refer to the countryside's animals. */
+const WILD_BASE = 4_000_000;
+/**
+ * Where on a body a shot lands: the head is worth far more than the chest, an arm or a leg
+ * far less. A pistol takes one round to the head, three to the body or five to the legs.
+ */
+export type Zone = 'head' | 'body' | 'legs';
+export const ZONE_DAMAGE: Record<Zone, number> = { head: 3.2, body: 1, legs: 0.55 };
+/**
+ * The part of someone standing at (x, z) that a ray meets: how high up them it passes, and
+ * for the head, close enough to the middle. `height`: how tall they are now (crouching, less).
+ */
+export function zoneAt(ray: THREE.Ray, x: number, z: number, feet: number, height = 1.8): Zone {
+  const { origin: o, direction: d } = ray;
+  const flat = d.x * d.x + d.z * d.z;
+  // Straight down: from a roof, onto the head.
+  if (flat < 1e-4) return d.y < 0 ? 'head' : 'legs';
+  const t = Math.max(0, ((x - o.x) * d.x + (z - o.z) * d.z) / flat);
+  const aside = Math.hypot(o.x + d.x * t - x, o.z + d.z * t - z);
+  const up = (o.y + d.y * t - feet) / height;
+  if (up > 0.855) return aside < 0.23 ? 'head' : 'body';
+  return up < 0.46 ? 'legs' : 'body';
+}
+/** The countryside's animals, when there are any. */
+export interface WildTargets {
+  raycast(
+    ray: THREE.Ray,
+    range: number,
+    melee: boolean,
+    point: THREE.Vector3,
+  ): { id: number; distance: number; zone: Zone } | null;
+  /** What it did: null if it was already down. */
+  hit(id: number, damage: number, x: number, z: number): { down: boolean; note: string } | null;
+}
+/** How fast an arrow leaves a bow drawn a little, and all the way (m/s). */
+const ARROW_SPEED = [24, 72] as const;
+const ARROW_DROP = 9.8;
 /** Things in the air that can be shot down. */
 export interface AirTargets {
   raycast(
@@ -32,7 +70,12 @@ export interface RemoteTargets {
     range: number,
     box: THREE.Box3,
     point: THREE.Vector3,
-  ): { id: string | null; distance: number };
+  ): {
+    id: string | null;
+    distance: number;
+    /** Where they stand, when on foot: for telling a head from a leg. */
+    stands?: { x: number; z: number; feet: number } | undefined;
+  };
   hit(id: string, damage: number): void;
 }
 /** How fast a tank's shell flies (m/s), and how far. */
@@ -92,6 +135,10 @@ export class Combat {
   agents: Agents | null = null;
   /** Other players, when connected to a multiplayer session. */
   remotes: RemoteTargets | null = null;
+  /** Deer, lions, elephants and the rest. */
+  wild: WildTargets | null = null;
+  /** The last hit was to the head. */
+  headshot = false;
   /** The police's helicopters and jets, when there are any. */
   air: AirTargets | null = null;
   private readonly remoteIds: string[] = [];
@@ -99,7 +146,20 @@ export class Combat {
   lastShot: { from: THREE.Vector3; to: THREE.Vector3 } | null = null;
   /** Told about every hit the player lands, so crimes can be noticed. */
   onHit: ((kind: HitKind, killed: boolean, agent?: Agent) => void) | null = null;
-  constructor(scene: THREE.Scene) {
+  /** Arrows in the air and stuck in things. `mine`: this player's, which hurt and can be got back. */
+  private readonly arrows: {
+    mesh: THREE.Group;
+    velocity: THREE.Vector3;
+    /** Seconds left to fly, or, stuck, to stay. */
+    left: number;
+    flying: boolean;
+    mine: boolean;
+    damage: number;
+    context: { crowd: Pedestrians; city: City; monsters?: Monsters | undefined } | null;
+  }[] = [];
+  /** An arrow of this player's struck something: flesh, or wood and stone. */
+  onArrow: ((at: THREE.Vector3, flesh: boolean) => void) | null = null;
+  constructor(private readonly scene: THREE.Scene) {
     this.effects = new Effects(scene);
     const rocketGeometry = new THREE.ConeGeometry(0.1, 0.45, 8).rotateX(-Math.PI / 2);
     const rocketMaterial = new THREE.MeshStandardMaterial({
@@ -186,10 +246,140 @@ export class Combat {
         });
       }
     }
+    for (const arrow of this.arrows) this.flyArrow(arrow, dt);
     for (const line of this.lines) {
       line.ttl -= dt;
       line.mesh.visible = line.ttl > 0;
     }
+  }
+  /** Loose an arrow, drawn `draw` of the way: another player's is only for show. */
+  loose(
+    from: THREE.Vector3,
+    way: THREE.Vector3,
+    draw: number,
+    damage: number,
+    mine: boolean,
+    context: { crowd: Pedestrians; city: City; monsters?: Monsters | undefined },
+  ) {
+    let arrow = this.arrows.find((a) => a.left <= 0);
+    if (!arrow && this.arrows.length < 24) {
+      const mesh = arrowModel();
+      this.scene.add(mesh);
+      arrow = {
+        mesh,
+        velocity: new THREE.Vector3(),
+        left: 0,
+        flying: false,
+        mine,
+        damage: 0,
+        context: null,
+      };
+      this.arrows.push(arrow);
+    }
+    arrow ??= this.arrows.reduce((a, b) => (a.left < b.left ? a : b));
+    const speed = ARROW_SPEED[0] + (ARROW_SPEED[1] - ARROW_SPEED[0]) * draw;
+    arrow.velocity.copy(way).normalize().multiplyScalar(speed);
+    arrow.mesh.position.copy(from);
+    arrow.mesh.visible = true;
+    Object.assign(arrow, { left: 5, flying: true, mine, damage, context });
+    this.aimArrow(arrow);
+  }
+  /**
+   * Which way to loose from `from` so the arrow comes down where the camera is looking.
+   * The archer allows for the drop out to about forty meters; past that, aim high.
+   */
+  bowLine(
+    from: THREE.Vector3,
+    camera: THREE.PerspectiveCamera,
+    draw: number,
+    context: { crowd: Pedestrians; city: City; monsters?: Monsters | undefined },
+  ) {
+    camera.updateMatrixWorld();
+    const view = camera.getWorldDirection(new THREE.Vector3());
+    const wall = this.wallDistance(camera.position, view, 180, context.city);
+    const aim = this.target(camera.position, view, wall, context.crowd, false, context.monsters);
+    const way = camera.position.clone().addScaledVector(view, aim.distance).sub(from);
+    const speed = ARROW_SPEED[0] + (ARROW_SPEED[1] - ARROW_SPEED[0]) * draw;
+    const time = Math.min(40, way.length()) / speed;
+    way.y += 0.5 * ARROW_DROP * time * time;
+    return way.normalize();
+  }
+  private readonly ahead = new THREE.Vector3(0, 0, -1);
+  private readonly heading = new THREE.Vector3();
+  private aimArrow(arrow: { mesh: THREE.Group; velocity: THREE.Vector3 }) {
+    arrow.mesh.quaternion.setFromUnitVectors(
+      this.ahead,
+      this.heading.copy(arrow.velocity).normalize(),
+    );
+  }
+  private flyArrow(arrow: (typeof this.arrows)[number], dt: number) {
+    if (arrow.left <= 0) return;
+    arrow.left -= dt;
+    if (arrow.left <= 0) {
+      arrow.mesh.visible = false;
+      arrow.context = null;
+      return;
+    }
+    const { context } = arrow;
+    if (!arrow.flying || !context) return;
+    arrow.velocity.y -= ARROW_DROP * dt;
+    const step = arrow.velocity.length() * dt;
+    this.aimArrow(arrow);
+    const way = this.heading.clone();
+    // Reckoned at the point, not the feathers.
+    const tip = arrow.mesh.position.clone().addScaledVector(way, ARROW_LENGTH);
+    const wall = this.wallDistance(tip, way, step, context.city, 0);
+    if (arrow.mine) {
+      this.remoteIds.length = 0;
+      const target = this.target(tip, way, wall, context.crowd, false, context.monsters);
+      if (target.index >= 0) {
+        const at = tip.addScaledVector(way, target.distance);
+        arrow.left = 0;
+        arrow.mesh.visible = false;
+        this.headshot = target.zone === 'head';
+        this.critical = false;
+        this.land(
+          new Map([
+            [
+              target.index,
+              {
+                damage: arrow.damage * ZONE_DAMAGE[target.zone],
+                x: way.x * 3,
+                z: way.z * 3,
+                head: target.zone === 'head',
+              },
+            ],
+          ]),
+          context.crowd,
+          context.monsters,
+        );
+        this.onArrow?.(at, true);
+        return;
+      }
+    }
+    if (wall < step) {
+      // Buried a hand deep, and there to be pulled out again.
+      arrow.mesh.position.addScaledVector(way, wall + 0.09);
+      arrow.flying = false;
+      arrow.left = 45;
+      arrow.context = null;
+      if (arrow.mine) this.onArrow?.(arrow.mesh.position, false);
+      return;
+    }
+    arrow.mesh.position.addScaledVector(way, step);
+  }
+  /** Pull this player's arrows out of the ground around (x, z); returns how many. */
+  gatherArrows(at: THREE.Vector3, room: number) {
+    let found = 0;
+    for (const arrow of this.arrows) {
+      if (found >= room) break;
+      if (!arrow.mine || arrow.flying || arrow.left <= 0 || arrow.left > 44) continue;
+      if (arrow.mesh.position.distanceTo(at) > 1.7) continue;
+      arrow.left = 0;
+      arrow.mesh.visible = false;
+      found++;
+    }
+    return found;
   }
   /**
    * How far a shot or a blow goes before a wall or the ground stops it. Gunfire pads
@@ -225,7 +415,8 @@ export class Combat {
   ) {
     this.ray.set(origin, direction);
     let distance = range,
-      index = -1;
+      index = -1,
+      zone: Zone = 'body';
     crowd.walkers.forEach((walker, i) => {
       if (walker.health <= 0 || walker.away) return;
       if (crowd.reference && !crowd.reference.isVisible(i)) return;
@@ -233,12 +424,13 @@ export class Combat {
       const fallen = walker.down > 0;
       const radius = melee ? 0.8 : fallen ? 0.7 : 0.38;
       this.box.min.set(walker.x - radius, y + 0.1, walker.z - radius);
-      this.box.max.set(walker.x + radius, y + (fallen ? 0.85 : 2.1), walker.z + radius);
+      this.box.max.set(walker.x + radius, y + (fallen ? 0.85 : 1.92), walker.z + radius);
       if (this.ray.intersectBox(this.box, this.point)) {
         const d = origin.distanceTo(this.point);
         if (d < distance) {
           distance = d;
           index = i;
+          zone = fallen ? 'body' : zoneAt(this.ray, walker.x, walker.z, y);
         }
       }
     });
@@ -253,6 +445,7 @@ export class Combat {
         if (d < distance) {
           distance = d;
           index = crowd.walkers.length + i;
+          zone = zoneAt(this.ray, x, z, y, creature.kind === 'Imp' ? 1.45 : 1.85);
         }
       }
     });
@@ -261,6 +454,16 @@ export class Combat {
       if (found.agent) {
         distance = found.distance;
         index = AGENT_BASE + found.agent.id;
+        const { agent } = found;
+        zone = agent.tumble
+          ? 'body'
+          : zoneAt(
+              this.ray,
+              agent.position.x,
+              agent.position.z,
+              agent.position.y,
+              agent.mode === 'cower' ? 1.2 : 1.8,
+            );
       }
     }
     if (this.remotes) {
@@ -270,14 +473,23 @@ export class Combat {
         let slot = this.remoteIds.indexOf(found.id);
         if (slot < 0) slot = this.remoteIds.push(found.id) - 1;
         index = REMOTE_BASE + slot;
+        const { stands } = found;
+        zone = stands ? zoneAt(this.ray, stands.x, stands.z, stands.feet) : 'body';
       }
     }
     const flying = this.air?.raycast(this.ray, distance, this.box, this.point);
     if (flying) {
       distance = flying.distance;
       index = AIR_BASE + flying.id;
+      zone = 'body';
     }
-    return { distance, index };
+    const animal = this.wild?.raycast(this.ray, distance, melee, this.point);
+    if (animal) {
+      distance = animal.distance;
+      index = WILD_BASE + animal.id;
+      zone = animal.zone;
+    }
+    return { distance, index, zone };
   }
   /** Send a tank's shell on its way. */
   shell(from: THREE.Vector3, way: THREE.Vector3, context: ShellContext) {
@@ -364,7 +576,7 @@ export class Combat {
     }
     this.lastShot = null;
     this.remoteIds.length = 0;
-    const impacts = new Map<number, { damage: number; x: number; z: number }>();
+    const impacts = new Map<number, { damage: number; x: number; z: number; head?: boolean }>();
     for (let pellet = 0; pellet < weapon.pellets; pellet++) {
       const shot = direction.clone();
       // First pellet/bullet is centered; subsequent shotgun pellets form a spread.
@@ -388,12 +600,14 @@ export class Combat {
       if (target.index >= 0) {
         const damage =
           weapon.damage *
-          (character.arsenal.slot === 3 ? Math.max(0.35, 1 - target.distance / 50) : 1);
+          (character.arsenal.slot === 3 ? Math.max(0.35, 1 - target.distance / 50) : 1) *
+          (melee ? 1 : ZONE_DAMAGE[target.zone]);
         const previous = impacts.get(target.index);
         impacts.set(target.index, {
           damage: (previous?.damage ?? 0) + damage,
           x: shot.x * (melee ? 4 : 1),
           z: shot.z * (melee ? 4 : 1),
+          head: !!previous?.head || (!melee && target.zone === 'head'),
         });
       }
       if (!melee && !this.lastShot)
@@ -466,12 +680,21 @@ export class Combat {
   }
   /** Deal a volley's damage to everyone it reached. */
   private land(
-    impacts: Map<number, { damage: number; x: number; z: number }>,
+    impacts: Map<number, { damage: number; x: number; z: number; head?: boolean }>,
     crowd: Pedestrians,
     monsters?: Monsters,
   ) {
     let hits = 0;
+    this.headshot = false;
     for (const [index, impact] of impacts) {
+      if (index >= WILD_BASE) {
+        const struck = this.wild?.hit(index - WILD_BASE, impact.damage, impact.x, impact.z);
+        if (!struck) continue;
+        this.lastHit = struck.note;
+        this.headshot ||= !!impact.head;
+        hits++;
+        continue;
+      }
       if (index >= AIR_BASE) {
         this.lastHit = this.air?.hit(index - AIR_BASE, impact.damage) ? 'DOWN' : 'HIT';
         hits++;
@@ -479,12 +702,14 @@ export class Combat {
         const id = this.remoteIds[index - REMOTE_BASE];
         if (id) {
           this.remotes?.hit(id, impact.damage);
+          this.headshot ||= !!impact.head;
           hits++;
           this.lastHit = 'HIT';
         }
       } else if (index >= AGENT_BASE) {
         const agent = this.agents?.list.find((a) => a.id === index - AGENT_BASE);
         if (agent && this.agents!.hit(agent, impact.damage, impact.x, impact.z)) {
+          this.headshot ||= !!impact.head;
           hits++;
           this.lastHit = agent.mode === 'dead' ? 'DOWN' : 'HIT';
           this.onHit?.('agent', agent.mode === 'dead', agent);
@@ -492,12 +717,14 @@ export class Combat {
       } else if (index >= crowd.walkers.length) {
         const creatureIndex = index - crowd.walkers.length;
         if (monsters?.hit(creatureIndex, impact.damage)) {
+          this.headshot ||= !!impact.head;
           hits++;
           const creature = monsters.creatures[creatureIndex];
           this.lastHit = creature.health <= 0 ? `+${creature.xp} XP` : 'HIT';
           this.onHit?.('creature', creature.health <= 0);
         }
       } else if (crowd.hit(index, impact.damage, impact.x, impact.z)) {
+        this.headshot ||= !!impact.head;
         hits++;
         this.lastHit = crowd.walkers[index].health <= 0 ? 'DOWN' : 'HIT';
         this.onHit?.('pedestrian', crowd.walkers[index].health <= 0);

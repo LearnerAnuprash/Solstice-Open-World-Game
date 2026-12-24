@@ -118,6 +118,10 @@ export interface RigState {
   stance?: 'sword' | 'fists' | undefined;
   /** A flinch from a blow taken, posed at a given time. */
   flinch?: { clip: string; time: number } | undefined;
+  /** A bow in the left hand: how far drawn, whether held up to shoot, an arrow on the string. */
+  bow?: { draw: number; raised: boolean; nocked: boolean } | undefined;
+  /** Reaching over the shoulder for what is on the back, 0 to 1. */
+  sling?: number | undefined;
   /** Seconds since leaving the ground (the leap) and since landing (soaking it up). */
   leap?: number | undefined;
   landing?: number | undefined;

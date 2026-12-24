@@ -48,6 +48,8 @@ export class DrivingEffects {
     scene.add(this.headlights);
   }
   update(dt: number, vehicle: Vehicle | null, braking: boolean, night: boolean) {
+    // A horse has no lamps and no exhaust.
+    if (vehicle?.horse) vehicle = null;
     this.exhaust.visible = !!vehicle?.boosting;
     this.headlights.visible = !!vehicle;
     if (!vehicle) return;

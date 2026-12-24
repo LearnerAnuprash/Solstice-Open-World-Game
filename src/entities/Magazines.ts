@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { WEAPONS } from '../game/Weapons.js';
+import { arrowModel } from './Bow.js';
 
 const steel = () =>
   new THREE.MeshStandardMaterial({ color: 0x2b2f33, roughness: 0.38, metalness: 0.75 });
@@ -44,6 +45,22 @@ export function magazineModel(slot: number) {
     root.add(mesh);
     return mesh;
   };
+  if (weapon.kind === 'bow') {
+    // A sheaf of ten, tied with a cord.
+    const cord = new THREE.MeshStandardMaterial({ color: 0x4a2f1d, roughness: 0.9 });
+    for (let i = 0; i < 10; i++) {
+      const arrow = arrowModel();
+      const a = i * 2.4,
+        r = 0.011 * Math.sqrt(i);
+      arrow.rotation.x = -Math.PI / 2;
+      arrow.position.set(Math.cos(a) * r * 1.4, 0.8, Math.sin(a) * r * 1.4);
+      root.add(arrow);
+    }
+    const tie = add(new THREE.CylinderGeometry(0.052, 0.052, 0.03, 16), cord, 0, 0.42);
+    tie.scale.set(1, 1, 1);
+    root.scale.setScalar(0.7);
+    return root;
+  }
   if (weapon.kind === 'rocket') {
     const olive = new THREE.MeshStandardMaterial({ color: 0x5d6a35, roughness: 0.55 });
     const band = new THREE.MeshStandardMaterial({ color: 0xe0a526, roughness: 0.5 });

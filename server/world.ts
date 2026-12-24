@@ -16,7 +16,9 @@ import {
 import { ROUND_BONUS, isContest, payShare, roundDone, startable } from '../shared/teams.ts';
 import { GunmenSim, type Gunman, type Mark, type Spot } from './gunmen.ts';
 import { CreatureSim, TrafficSim, type Siege, type Walker } from './npcs.ts';
+import { WILD, WildlifeSim, type WildKind, type WildWalker } from '../shared/wildlife.ts';
 import { HOME_PRICE, SUBURB, homeById } from '../shared/homes.ts';
+import { HORSES, HORSE_CARS_FROM, HORSE_PRICE, horseById, horseOfCar } from '../shared/horses.ts';
 import {
   BRAWL_FIELDS,
   GUNMAN_GUARD,
@@ -268,6 +270,8 @@ export class World {
   /** The traffic and creatures everyone here sees, moved by the server. */
   readonly traffic = new TrafficSim();
   readonly creatures = new CreatureSim();
+  /** The deer, lions and the rest of the countryside. */
+  readonly wildlife = new WildlifeSim();
   /** The bank's guards and the Purple Kings, moved and aimed by the server. */
   readonly gunmen = new GunmenSim();
   readonly bank: BankView = {
@@ -294,15 +298,26 @@ export class World {
   private readonly ice: IceProvider;
   /** A house was bought here: every world hears who owns what. */
   private readonly homesChanged: () => void;
-  constructor(name: string, store: Store, ice: IceProvider, homesChanged = () => {}) {
+  private readonly horsesChanged: () => void;
+  constructor(
+    name: string,
+    store: Store,
+    ice: IceProvider,
+    homesChanged = () => {},
+    horsesChanged = () => {},
+  ) {
     this.name = name;
     this.store = store;
     this.ice = ice;
     this.homesChanged = homesChanged;
+    this.horsesChanged = horsesChanged;
     this.gunmen.spawn(GUNMAN_GUARD, BANK_GROUP, PLACES.guards.slice(0, 1));
     this.bankSent = JSON.stringify(this.bank);
   }
   /** Tell everyone here who owns which house. */
+  sendHorses(horses = this.store.horses()) {
+    this.broadcast({ type: 'horses', horses });
+  }
   sendHomes(homes = this.store.homes()) {
     this.broadcast({ type: 'homes', homes });
   }
@@ -416,6 +431,7 @@ export class World {
       cars: [...this.cars.values()].map(publicCar),
       peds: [...this.peds].map(([i, ped]) => ({ i, health: ped.health })),
       homes: this.store.homes(),
+      horses: this.store.horses(),
       bank: this.bank,
       drops: [...this.drops.values()].map(({ at: _at, ...drop }) => drop),
       staff: [...this.staff.keys()],
@@ -500,6 +516,8 @@ export class World {
         return this.nearby(player.state, LIMITS.newsRange, { ...m, id: player.id }, player);
       case 'creature-hit':
         return this.hitCreature(player, m.i, m.damage, now);
+      case 'wild-hit':
+        return this.hitBeast(player, m.i, m.damage, now);
       case 'gunman-hit':
         return this.hitGunman(player, m.i, m.damage, now);
       case 'cop-hit': {
@@ -530,6 +548,8 @@ export class World {
         return;
       }
       case 'shot':
+        // A gunshot clears the woods; an arrow does not.
+        this.wildlife.scare(player.state, 75);
         for (const other of this.players.values())
           if (other !== player && distance(other.state, player.state) < 450)
             other.send({ type: 'shot', id: player.id, from: m.from, to: m.to });
@@ -547,7 +567,14 @@ export class World {
         if (player.passive || target.passive) return;
         if (inSafeZone(target.state) || inSafeZone(player.state)) return;
         if (distance(target.state, player.state) > 260) return;
-        target.send({ type: 'hit', id: player.id, damage: m.damage });
+        // Nobody is thrown from across the street.
+        if (m.throw && distance(target.state, player.state) > 6) return;
+        target.send({
+          type: 'hit',
+          id: player.id,
+          damage: m.damage,
+          ...(m.throw ? { throw: m.throw } : {}),
+        });
         return;
       }
       case 'parry': {
@@ -717,33 +744,31 @@ export class World {
       case 'buy-home': {
         const lot = homeById(m.lot);
         if (!lot) return;
-        const available = player.progress.cash + player.granted.cash - player.paid;
-        if (HOME_PRICE > available)
-          return player.send({
-            type: 'notice',
-            text: 'You need $50,000 saved to buy a house: it saves in a moment, so try again soon.',
-          });
-        // Paid at once and saved with the deed, so a lost connection cannot undo either.
-        const progress: Progress = { ...player.progress, cash: Math.floor(available - HOME_PRICE) };
-        const at = this.store.buyHome(player.userId, lot.id, progress, player.appearance);
-        if (at === null)
-          return player.send({
-            type: 'notice',
-            text: 'That house is sold, or you have one already.',
-          });
-        player.progress = progress;
-        player.savedAt = at;
-        player.granted.cash = 0;
-        player.paid = 0;
-        player.send({
-          type: 'reward',
-          cash: -HOME_PRICE,
-          xp: 0,
-          reason: `${lot.number} Solstice Heights is yours`,
-        });
-        this.homesChanged();
+        const bought = this.buyDeed(
+          player,
+          HOME_PRICE,
+          `${lot.number} Solstice Heights is yours`,
+          ['a house', 'That house is sold, or you have one already.'],
+          (progress) => this.store.buyHome(player.userId, lot.id, progress, player.appearance),
+        );
+        if (bought) this.homesChanged();
         return;
       }
+      case 'buy-horse': {
+        const horse = horseById(m.horse);
+        if (!horse) return;
+        const bought = this.buyDeed(
+          player,
+          HORSE_PRICE,
+          `${horse.name} is yours`,
+          ['a horse', 'That horse is sold, or you have one already.'],
+          (progress) => this.store.buyHorse(player.userId, horse.id, progress, player.appearance),
+        );
+        if (bought) this.horsesChanged();
+        return;
+      }
+      case 'call-horse':
+        return this.callHorse(player, m.pose, now);
       case 'passive':
         player.passive = m.on;
         this.broadcast({ type: 'player', player: player.info() });
@@ -756,6 +781,70 @@ export class World {
         return;
       }
     }
+  }
+  /** Pay for something that is one of a kind, at once and together with the deed. */
+  private buyDeed(
+    player: Player,
+    price: number,
+    reason: string,
+    [what, taken]: [string, string],
+    buy: (progress: Progress) => number | null,
+  ) {
+    const available = player.progress.cash + player.granted.cash - player.paid;
+    if (price > available) {
+      player.send({
+        type: 'notice',
+        text: `You need $${price.toLocaleString('en-US')} saved to buy ${what}: it saves in a moment, so try again soon.`,
+      });
+      return false;
+    }
+    // Saved with the deed, so a lost connection cannot undo either.
+    const progress: Progress = { ...player.progress, cash: Math.floor(available - price) };
+    const at = buy(progress);
+    if (at === null) {
+      player.send({ type: 'notice', text: taken });
+      return false;
+    }
+    player.progress = progress;
+    player.savedAt = at;
+    player.granted.cash = 0;
+    player.paid = 0;
+    player.send({ type: 'reward', cash: -price, xp: 0, reason });
+    return true;
+  }
+  /** Whether this player may take the reins or the wheel: an owned horse knows its owner. */
+  private mayDrive(player: Player, source: number | undefined) {
+    const horse = horseOfCar(source);
+    if (!horse) return true;
+    const owner = this.store.horses().find((entry) => entry.horse === horse.id)?.owner;
+    return !owner || owner === player.name;
+  }
+  /** A player whistled: their horse sets out from a spot near them, brought in by their game. */
+  private callHorse(player: Player, pose: CarPose, now: number) {
+    const mine = this.store.horses().find((entry) => entry.owner === player.name);
+    const horse = horseById(mine?.horse);
+    if (!horse || player.state.dead || !this.carNear(player, pose, 130)) return;
+    const source = HORSE_CARS_FROM + HORSES.indexOf(horse);
+    let car = [...this.cars.values()].find((c) => c.source === source);
+    if (car && (car.driver || car.passengers.length))
+      return player.send({ type: 'notice', text: `Someone is on ${horse.name}.` });
+    const { x, y, z, angle } = pose;
+    if (car) {
+      Object.assign(car, { x, y, z, angle, owner: player.id, roller: player.id, touched: now });
+      return this.broadcast({ type: 'car', car: publicCar(car) });
+    }
+    car = {
+      id: `${player.id}.h${now.toString(36)}`,
+      kind: 'horse',
+      color: horse.coat,
+      ...{ x, y, z, angle, source },
+      driver: null,
+      passengers: [],
+      owner: player.id,
+      roller: player.id,
+      touched: now,
+    };
+    this.putCar(car);
   }
   private chatMessage(player: Player, m: Extract<ClientMessage, { type: 'chat' }>, now: number) {
     const recent = player.chatTimes.filter((t) => now - t < LIMITS.chatWindow);
@@ -928,6 +1017,8 @@ export class World {
       sic: (group: string, foes: string[], alerted = false) =>
         this.gunmen.sic(group, foes, alerted),
       standing: (group: string) => this.gunmen.alive(group),
+      restock: (kind: WildKind, at: { x: number; z: number }, coat?: string) =>
+        this.wildlife.restock(kind, at, coat),
       dismiss: (group: string) => {
         // The bank keeps the one guard who works there.
         const [keep] =
@@ -1011,6 +1102,8 @@ export class World {
   ) {
     if (!info.id.startsWith(`${player.id}.`) || this.cars.has(info.id)) return;
     if (!this.carNear(player, info, LIMITS.carReach + 3)) return;
+    if (seat === 'driver' && !this.mayDrive(player, info.source))
+      return player.send({ type: 'car-gone', id: info.id });
     this.leaveSeat(player);
     const car: Car = {
       ...info,
@@ -1049,6 +1142,8 @@ export class World {
       player.send({ type: 'car', car: publicCar(car) });
     };
     if (!this.carNear(player, car, LIMITS.carReach)) return refuse('Get closer to the car.');
+    if (seat === 'driver' && !this.mayDrive(player, car.source))
+      return refuse('That horse belongs to someone else.');
     if (seat === 'driver' && car.driver) return refuse('Someone is already driving it.');
     if (seat === 'passenger' && car.passengers.length >= passengerSeats(car.kind))
       return refuse('No free seat in that car.');
@@ -1152,6 +1247,14 @@ export class World {
       this.players
         .get(bite.player)
         ?.send({ type: 'bitten', i: bite.creature, damage: bite.damage });
+    for (const mauling of this.wildlife.step(
+      dt,
+      people.map((p) => this.prey(p.id, p)),
+    )) {
+      this.players
+        .get(mauling.player)
+        ?.send({ type: 'mauled', i: mauling.i, damage: mauling.damage });
+    }
     const marks: Mark[] = [...this.players.values()].map((p) => ({
       id: p.id,
       x: p.state.x,
@@ -1180,6 +1283,7 @@ export class World {
         traffic: this.traffic.snapshot(player.state, NPC_RANGE.traffic),
         creatures: this.creatures.snapshot(player.state, NPC_RANGE.creatures),
         gunmen: this.gunmen.snapshot(player.state, NPC_RANGE.gunmen),
+        wild: this.wildlife.snapshot(player.state),
       });
     }
   }
@@ -1193,6 +1297,32 @@ export class World {
     if (!kill) return;
     this.nearby(creature, NPC_RANGE.creatures, { type: 'creature-down', i: index, by: player.id });
     if (player.crew?.mission?.creatureDown(player.member(), now)) this.sendCoop(player.crew, now);
+  }
+  /** A player as the animals see them: shut in a car, they are out of reach; on a horse, not. */
+  private prey(id: string, at: Walker): WildWalker {
+    const { vehicle, ride } = this.players.get(id)!.state;
+    const seat = vehicle?.id ?? ride;
+    const inCar = !!seat && this.cars.get(seat)?.kind !== 'horse';
+    return { id, x: at.x, z: at.z, dead: at.dead, safe: !!at.aloft || inCar };
+  }
+  /** A player hurt an animal; whoever brings it down is paid for it. */
+  private hitBeast(player: Player, i: number, damage: number, now: number) {
+    const beast = this.wildlife.beasts[i];
+    if (!beast || beast.health <= 0 || player.state.dead) return;
+    if (!within(player.hitTimes, LIMITS.creatureHits, 1000, now)) return;
+    if (Math.hypot(beast.x - player.state.x, beast.z - player.state.z) > 320) return;
+    const by = { id: player.id, x: player.state.x, z: player.state.z, dead: false };
+    if (!this.wildlife.hit(i, damage, by)) return;
+    const { cash, xp } = WILD[beast.kind];
+    player.granted.cash += cash;
+    player.granted.xp += xp;
+    player.send({
+      type: 'reward',
+      cash,
+      xp,
+      reason: `You brought down ${beast.kind === 'elephant' ? 'an' : 'a'} ${beast.kind}`,
+    });
+    if (player.crew?.mission?.felled(beast)) this.sendCoop(player.crew, now);
   }
   /** Send something to everyone within `range` of a point. */
   private nearby(
@@ -1628,10 +1758,19 @@ export class Hub {
     player.tour = this.store.tour(userId);
     let world = this.worlds.find((w) => !w.full);
     if (!world) {
-      world = new World(`Bay City ${this.worlds.length + 1}`, this.store, this.ice, () => {
-        const homes = this.store.homes();
-        for (const each of this.worlds) each.sendHomes(homes);
-      });
+      world = new World(
+        `Bay City ${this.worlds.length + 1}`,
+        this.store,
+        this.ice,
+        () => {
+          const homes = this.store.homes();
+          for (const each of this.worlds) each.sendHomes(homes);
+        },
+        () => {
+          const horses = this.store.horses();
+          for (const each of this.worlds) each.sendHorses(horses);
+        },
+      );
       this.worlds.push(world);
     }
     const home = world;

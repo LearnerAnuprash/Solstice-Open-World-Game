@@ -5,7 +5,7 @@ import { Avatar } from './Avatar.js';
 import type { ReferenceAssets } from '../assets/ReferenceAssets.js';
 import { normalizeAppearance, DEFAULT_APPEARANCE, type Appearance } from '../core/Appearance.js';
 import { Vitals } from '../game/Vitals.js';
-import { Arsenal } from '../game/Weapons.js';
+import { Arsenal, BOW, FISTS, WEAPONS, firearm, slings } from '../game/Weapons.js';
 import { MOVES, Melee, meleeWeapon, type MeleeMove, movePose } from '../game/Melee.js';
 import type { DamageKind, DamageSource } from '../game/Vitals.js';
 import { damp, angleDelta } from '../core/math.js';
@@ -23,11 +23,24 @@ const pants = new THREE.MeshStandardMaterial({ color: 0x273d4b, roughness: 0.85 
 const hair = new THREE.MeshStandardMaterial({ color: 0x24272a });
 const shoe = new THREE.MeshStandardMaterial({ color: 0xe0e5dc });
 
+/** Seconds it takes to put a sword on the back, or take it off. */
+const SLING = 0.62;
 /** A dead player lies this long, then takes this long to dissolve (s). */
 export const REST = 3.4,
   DISSOLVE = 2.4;
-/** On foot (m/s): a brisk walk, flat out, with a gun up, and behind a raised guard. */
-const PACE = { walk: 3.5, sprint: 11, aiming: 2.6, guard: 2.6 } as const;
+/** Flat out on foot (m/s). */
+const SPRINT = 12;
+/**
+ * On foot (m/s): the ordinary pace is a run at 65% of a sprint; slower with a gun up, behind
+ * a raised guard, or with somebody by the collar.
+ */
+export const PACE = {
+  walk: SPRINT * 0.65,
+  sprint: SPRINT,
+  aiming: 3.4,
+  guard: 3.2,
+  clinch: 1.5,
+} as const;
 
 /** Lightweight articulated character, shared design with the ambient crowd. */
 export class Character {
@@ -56,6 +69,18 @@ export class Character {
   readonly weaponMesh = new THREE.Group();
   private weaponSlot = -1;
   private assets: ReferenceAssets | null = null;
+  /** What is on their back, out of the hands: a sword's or the bow's slot. */
+  back: number | null = null;
+  private readonly backMesh = new THREE.Group();
+  private backShown = -1;
+  /** Reaching over the shoulder to put it there or take it: seconds in, and which. */
+  private slinging: { time: number; to: 'back' | 'hand' } | null = null;
+  /** How far the bow is drawn, 0 to 1, and whether an arrow is on the string. */
+  draw = 0;
+  /** Running flat out: Shift held, with breath left. */
+  sprinting = false;
+  /** Somebody held by the collar slows them down (see Grapple). */
+  grappling = false;
   aiming = false;
   recoil = 0;
   private readonly muzzle = new THREE.Vector3();
@@ -187,6 +212,11 @@ export class Character {
     this.fall(spillOut(heading, side));
     this.vitals.bruise(0.05 + 0.05 * Math.min(1, Math.abs(speed) / 60));
   }
+  /** Somebody's throw: over they go, this way (m/s). */
+  flung(x: number, z: number) {
+    if (this.tumble || this.climbing) return;
+    this.fall(thrownByCar(Math.min(9, Math.hypot(x, z)), x, z, this.vitals.dead));
+  }
   private fall(tumble: Tumble) {
     this.tumble = tumble;
     this.melee.reset();
@@ -303,7 +333,7 @@ export class Character {
   kick() {
     const { melee, vitals } = this;
     if (vitals.dead || this.tumble || this.dive || this.climbing) return;
-    const running = this.grounded && this.speed > 7;
+    const running = this.grounded && this.sprinting && this.speed > 9;
     if (!this.grounded && melee.busy) return;
     const cost = melee.kick(vitals.stamina, running || !this.grounded);
     if (cost && running) {
@@ -352,6 +382,8 @@ export class Character {
       guard?: boolean;
       ready?: boolean;
       scene?: ScenePose;
+      back?: number;
+      draw?: number;
     } = {
       x: this.position.x,
       y: this.position.y,
@@ -382,6 +414,8 @@ export class Character {
     if (move) state.move = { ...move, at: Math.round(move.at * 100) / 100 };
     if (this.melee.guarding) state.guard = true;
     if (this.stance) state.ready = true;
+    if (this.back !== null) state.back = this.back;
+    if (this.draw > 0) state.draw = Math.round(this.draw * 20) / 20;
     return state;
   }
   useReference(assets: ReferenceAssets, appearance: Appearance) {
@@ -394,12 +428,16 @@ export class Character {
     this.mesh.add(this.avatar.root);
     this.placeholder.visible = false;
     this.weaponSlot = -1;
+    this.backShown = -1;
     this.equip(this.arsenal.slot);
+    this.showBack();
   }
   setAppearance(appearance: Appearance) {
     this.appearance = normalizeAppearance(appearance);
     this.avatar?.setAppearance(this.appearance);
-    this.avatar?.mountWeapon(this.weaponMesh, this.arsenal.weapon.kind === 'sword');
+    this.avatar?.mountWeapon(this.weaponMesh, this.arsenal.weapon.kind);
+    this.backShown = -1;
+    this.showBack();
   }
   /** Seen from its own eyes: the body faces the view and the head parts are hidden. */
   firstPerson = false;
@@ -519,10 +557,12 @@ export class Character {
       amount = Math.min(1, Math.hypot(side, ahead));
     // A blow commits the body until it lands; walking off afterwards ends its recovery.
     if (amount > 0) melee.release();
-    const committed = melee.busy;
+    const committed = melee.busy && !melee.move?.held;
     const winding = melee.charge !== null;
     const sprinting =
       input.boost &&
+      !this.grappling &&
+      !this.draw &&
       !this.aiming &&
       !committed &&
       !winding &&
@@ -530,15 +570,18 @@ export class Character {
       amount > 0 &&
       !this.vitals.exhausted &&
       this.vitals.stamina > 0;
+    this.sprinting = sprinting;
     // Swinging and guarding leave little breath to recover with.
     this.vitals.update(dt, sprinting, committed || winding || melee.guarding ? 4 : undefined);
-    const pace = this.aiming
-      ? PACE.aiming
-      : melee.guarding || winding
-        ? PACE.guard
-        : sprinting
-          ? PACE.sprint
-          : PACE.walk;
+    const pace = this.grappling
+      ? PACE.clinch
+      : this.aiming || this.draw
+        ? PACE.aiming
+        : melee.guarding || winding
+          ? PACE.guard
+          : sprinting
+            ? PACE.sprint
+            : PACE.walk;
     this.speed = damp(this.speed, committed ? 0 : amount * pace, committed ? 14 : 10, dt);
     if (melee.rolling) {
       const { x, z } = melee.rollDirection;
@@ -592,11 +635,15 @@ export class Character {
       this.vitals.stamina = Math.max(0, this.vitals.stamina - cost);
     });
     // Guns and the view turn the body to the sight line; a blade turns as it swings.
-    const facing = fighting
-      ? (melee.guarding || winding) && !committed
-      : input.firing || input.has('KeyF') || this.attackPose > 0;
+    const facing =
+      this.grappling ||
+      (fighting
+        ? (melee.guarding || winding) && !committed
+        : input.firing || input.has('KeyF') || this.attackPose > 0 || this.draw > 0);
     if ((this.aiming || this.firstPerson || facing) && !melee.rolling) this.angle = cameraAngle;
     this.mesh.rotation.y = this.angle;
+    // A mission lends a weapon, or takes it back: the hand follows.
+    if (this.weaponSlot !== this.arsenal.slot) this.equip(this.arsenal.slot);
     this.weaponMesh.visible = !this.vitals.dead;
     this.phase += this.speed * dt * 2;
     this.limbs.forEach((limb, i) => {
@@ -608,20 +655,26 @@ export class Character {
     if (kind !== 'fists' || this.attackPose > 0) this.limbs[3].rotation.x = 1.2;
     if (kind === 'gun' || kind === 'rocket') this.limbs[1].rotation.x = 1.05;
     const move = melee.move;
+    const bow = this.arsenal.weapon.kind === 'bow';
+    const gun = firearm(this.arsenal.weapon);
     const wound = this.arsenal.weapon.kind === 'sword' ? MOVES.raise : MOVES.coil;
     this.avatar?.pose(
       this.phase,
       this.speed,
-      !!this.arsenal.weapon.magazine,
-      fighting ? 0 : this.attackPose,
+      gun,
+      fighting || bow ? 0 : this.attackPose,
       !this.grounded && !melee.rolling,
       // A landing blow holds still for a moment.
       melee.hitStop ? dt * 0.05 : dt,
       {
         sword: this.arsenal.weapon.kind === 'sword',
-        aiming: !fighting && (this.aiming || input.firing || input.has('KeyF')),
+        aiming: gun && (this.aiming || input.firing || input.has('KeyF')),
         pitch: input.pitch - this.recoil,
-        reload: this.arsenal.reloading > 0,
+        reload: gun && this.arsenal.reloading > 0,
+        bow: bow
+          ? { draw: this.draw, raised: this.aiming || this.draw > 0, nocked: this.nocked }
+          : undefined,
+        sling: this.slingPose(dt),
         dead: this.vitals.dead,
         clip: this.emote && this.speed < 0.15 ? EMOTES[this.emote] : undefined,
         move: move
@@ -657,7 +710,7 @@ export class Character {
     this.weaponMesh.visible = pose.perch && !this.vitals.dead;
     if (pose.perch)
       this.avatar?.perch(dt, {
-        armed: !!this.arsenal.weapon.magazine,
+        armed: firearm(this.arsenal.weapon),
         attack: this.attackPose,
         sword: this.arsenal.weapon.kind === 'sword',
         aiming: this.aiming || input.firing,
@@ -667,16 +720,94 @@ export class Character {
     else if (pose.ladder) this.avatar?.ladder(pose.phase, dt);
     else this.avatar?.climb(pose.phase, dt);
   }
+  /** An arrow on the string, ready to draw. */
+  get nocked() {
+    return this.arsenal.slot === BOW && this.arsenal.ammo[BOW] > 0 && !this.arsenal.reloading;
+  }
+  /**
+   * Hold the button to draw, let go to loose. Returns how hard it was drawn (0 to 1) on the
+   * frame the arrow leaves; let go too early, the string is just eased back.
+   */
+  drawBow(dt: number, down: boolean) {
+    const { arsenal } = this;
+    arsenal.update(dt, down && !arsenal.ammo[BOW] && !arsenal.reloading);
+    if (this.vitals.dead || this.tumble || !this.nocked) {
+      this.draw = 0;
+      return null;
+    }
+    if (down) {
+      this.emote = null;
+      // Heavy to hold: a tired arm cannot bring it all the way back.
+      const most = this.vitals.stamina > 5 ? 1 : 0.7;
+      this.draw = Math.min(most, this.draw + dt / 0.85);
+      this.vitals.stamina = Math.max(0, this.vitals.stamina - 20 * dt);
+      return null;
+    }
+    const drawn = this.draw;
+    this.draw = 0;
+    if (drawn < 0.25) return null;
+    arsenal.ammo[BOW]--;
+    // The next one onto the string.
+    arsenal.reload();
+    return drawn;
+  }
+  /** B: the sword or bow in hand goes onto the back; again, back into the hand. */
+  sling() {
+    if (this.vitals.dead || this.tumble || this.dive || this.climbing || this.melee.busy)
+      return null;
+    if (this.slinging) return null;
+    if (slings(this.arsenal.weapon)) {
+      this.slinging = { time: 0, to: 'back' };
+      return 'back';
+    }
+    if (this.back === null || !this.arsenal.unlocked(this.back)) return null;
+    this.slinging = { time: 0, to: 'hand' };
+    return 'hand';
+  }
+  /** Move the hand over the shoulder; what it holds changes places at the top. */
+  private slingPose(dt: number) {
+    const { slinging } = this;
+    if (!slinging) return undefined;
+    const before = slinging.time;
+    slinging.time += dt;
+    const top = SLING * 0.5;
+    if (before < top && slinging.time >= top) {
+      if (slinging.to === 'back') {
+        const slot = this.arsenal.slot;
+        this.equip(FISTS);
+        this.back = slings(WEAPONS[slot]) ? slot : null;
+      } else if (this.back !== null) this.equip(this.back);
+      this.showBack();
+    }
+    if (slinging.time >= SLING) this.slinging = null;
+    return Math.min(1, slinging.time / SLING);
+  }
+  /** Whatever is slung, on the back where everyone can see it. */
+  private showBack() {
+    if (this.back !== null && !this.arsenal.unlocked(this.back)) this.back = null;
+    const slot = this.back ?? -1;
+    if (slot === this.backShown || !this.avatar) return;
+    this.backShown = slot;
+    releaseWeapon(this.backMesh);
+    this.backMesh.removeFromParent();
+    if (slot < 0) return;
+    this.backMesh.add(weaponModel(WEAPONS[slot], this.assets));
+    this.avatar.sling(this.backMesh, WEAPONS[slot].kind);
+  }
   equip(slot: number) {
     this.arsenal.equip(slot);
+    // In the hand it is no longer on the back.
+    if (this.back === this.arsenal.slot) this.back = null;
+    this.showBack();
     if (this.weaponSlot === this.arsenal.slot) return;
     this.weaponSlot = this.arsenal.slot;
+    this.draw = 0;
     this.melee.reset();
     releaseWeapon(this.weaponMesh);
     const model = weaponModel(this.arsenal.weapon, this.assets);
     this.weaponMesh.add(model);
     this.muzzle.fromArray(model.userData.muzzle ?? [0, 0.1, -0.3]);
-    this.avatar?.mountWeapon(this.weaponMesh, this.arsenal.weapon.kind === 'sword');
+    this.avatar?.mountWeapon(this.weaponMesh, this.arsenal.weapon.kind);
   }
   cycleWeapon(direction: number) {
     this.arsenal.cycle(direction);

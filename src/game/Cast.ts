@@ -34,6 +34,7 @@ export const CAST: Readonly<Record<string, Role>> = {
   MOSS: { looks: looks('male', 'light', 'long', 'brown', 'tunic', true) },
   BRANDT: { looks: looks('male', 'light', 'buzz', 'silver', 'olive') },
   JUNO: { looks: looks('female', 'dark', 'buns', 'black', 'wanderer') },
+  SABLE: { looks: looks('female', 'dark', 'buzz', 'black', 'woodland') },
   VEGA: { looks: looks('female', 'light', 'parted', 'black', 'nightstalker') },
 };
 /** How a name on the radio sounds. */

@@ -13,6 +13,7 @@ import {
   type TruckState,
 } from '../shared/protocol.ts';
 import type { GunmanKind, Wall } from '../shared/npcs.ts';
+import type { WildKind } from '../shared/wildlife.ts';
 import type { Spot } from './gunmen.ts';
 import type { Member, MissionWorld } from './coop.ts';
 
@@ -171,8 +172,20 @@ interface Lose extends Common {
   /** Or meet here meanwhile. */
   place?: Place;
 }
+/** Bring down so many of a kind of animal, whoever of the crew does it. */
+interface Hunt extends Common {
+  do: 'hunt';
+  prey: WildKind;
+  count: number;
+  /** Only the one in this coat will do. */
+  coat?: string;
+  /** Where they are to be found. */
+  place: Place;
+  /** What to call them in the progress line. */
+  noun: string;
+}
 export type Stage =
-  Gather | Use | Clear | Defend | Board | Fly | Park | Carry | Tail | Shoot | Lose;
+  Hunt | Gather | Use | Clear | Defend | Board | Fly | Park | Carry | Tail | Shoot | Lose;
 export interface Script {
   /** Walls its gunmen keep out of and cannot see through. */
   walls?: readonly Wall[];
@@ -470,6 +483,10 @@ export class ScriptRun {
         if (this.meter < 1) return 'changed';
         return this.fail(this.held ? 'You lost them.' : 'They saw you following.');
       }
+      case 'hunt':
+        if (this.passed >= stage.count) return go();
+        this.world.restock(stage.prey, stage.place, stage.coat);
+        return null;
       case 'shoot':
         return null;
       case 'lose': {
@@ -563,6 +580,14 @@ export class ScriptRun {
       from.z + dz * k - gate.z,
     );
     if (miss > gate.radius) return false;
+    this.passed++;
+    return true;
+  }
+  /** One of the crew brought down an animal. */
+  felled(beast: { kind: WildKind; coat: string }) {
+    const stage = this.stage;
+    if (stage?.do !== 'hunt' || beast.kind !== stage.prey) return false;
+    if (stage.coat && beast.coat !== stage.coat) return false;
     this.passed++;
     return true;
   }
@@ -672,6 +697,11 @@ export class ScriptRun {
         state.bar = down / Math.max(1, this.posted);
         return;
       }
+      case 'hunt':
+        head(stage.place);
+        state.progress = `${Math.min(this.passed, stage.count)} / ${stage.count} ${stage.noun}`;
+        state.bar = Math.min(1, this.passed / stage.count);
+        return;
       case 'defend':
         head(stage.place);
         state.marks = [mark(stage.place)];

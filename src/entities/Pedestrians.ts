@@ -69,6 +69,8 @@ export interface Walker {
   aside: number;
   /** Knocked off their feet, or null. */
   tumble: Tumble | null;
+  /** Held by the collar: stood here by whoever has them (see Grapple). */
+  grasp?: { x: number; z: number; angle: number } | null;
   mood: Mood;
   /** Seconds of fight (or flight) left in them. */
   anger: number;
@@ -896,6 +898,18 @@ export class Pedestrians {
         walker.drag = null;
         walker.tumble = new Tumble({ vx: (vx / length) * 2.6, vz: (vz / length) * 2.6, lie: 0.4 });
       }
+      return;
+    }
+    if (walker.grasp && !walker.tumble && walker.health > 0) {
+      walker.lag -= stroll * dt;
+      walker.x = walker.grasp.x;
+      walker.z = walker.grasp.z;
+      this.face(walker, walker.grasp.angle, dt * 14);
+      walker.mood = 'angry';
+      walker.anger = ANGER;
+      walker.swing = null;
+      // Pulling at the hands that have them.
+      walker.flinch ??= { clip: 'Hit_Chest', time: 0.12 };
       return;
     }
     // Off the lap, the clock runs on without them.

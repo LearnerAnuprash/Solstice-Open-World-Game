@@ -74,6 +74,8 @@ export interface Agent {
   deadTime: number;
   /** Knocked off their feet, or null. */
   tumble: Tumble | null;
+  /** Held by the collar: stood here by whoever has them (see Grapple). */
+  grasp?: { x: number; z: number; angle: number } | null;
   flinch: { clip: string; time: number } | null;
   /** The punch being thrown. */
   swing: { move: MeleeMove; time: number } | null;
@@ -410,6 +412,13 @@ export class Agents {
         if (!tumble.active) agent.tumble = null;
       } else if (agent.mode === 'dead') {
         // Stays where they fell.
+      } else if (agent.grasp) {
+        agent.position.x = agent.grasp.x;
+        agent.position.z = agent.grasp.z;
+        agent.angle += angleDelta(agent.angle, agent.grasp.angle) * Math.min(1, dt * 14);
+        agent.swing = null;
+        agent.fireTimer = Math.max(agent.fireTimer, 0.8);
+        agent.flinch ??= { clip: 'Hit_Chest', time: 0.12 };
       } else if (agent.link) {
         this.follow(agent, agent.link, dt);
         this.place(agent, dt, distance);

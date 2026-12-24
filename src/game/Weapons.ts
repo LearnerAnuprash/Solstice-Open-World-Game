@@ -3,13 +3,15 @@ import { MAX_ROUNDS, WEAPON_PRICES, parseLoadout } from '../../shared/protocol.j
 export interface Weapon {
   name: string;
   /** `fists` is the bare-handed default every player has. */
-  kind: 'fists' | 'melee' | 'gun' | 'rocket' | 'sword';
+  kind: 'fists' | 'melee' | 'gun' | 'rocket' | 'sword' | 'bow';
   model?: string;
   range: number;
   damage: number;
   interval: number;
   magazine: number;
   reload: number;
+  /** Rounds sold at a time, when that is not a magazine: arrows come by the bundle. */
+  pack?: number;
   pellets: number;
   spread: number;
   automatic: boolean;
@@ -41,7 +43,7 @@ const weapon = (
 });
 /**
  * Every weapon, by slot. The slots are what the network sends, so new weapons go at the
- * end: the fists, added last, are slot 9.
+ * end: the fists are slot 9, the bow slot 10.
  */
 const ARMORY: Weapon[] = [
   weapon({
@@ -131,6 +133,18 @@ const ARMORY: Weapon[] = [
   weapon({ name: 'WARDEN SWORD', kind: 'sword', range: 3.2, damage: 70, interval: 0.55, level: 2 }),
   weapon({ name: 'DAWNBREAKER', kind: 'sword', range: 4, damage: 125, interval: 0.48, level: 4 }),
   weapon({ name: 'FISTS', kind: 'fists', range: 2.2, damage: 14, interval: 0.45 }),
+  weapon({
+    name: 'HUNTING BOW',
+    kind: 'bow',
+    range: 160,
+    damage: 95,
+    interval: 0.2,
+    magazine: 1,
+    reload: 0.55,
+    pack: 10,
+    aimFov: 40,
+    magazinePrice: 40,
+  }),
 ];
 export const WEAPONS: readonly Weapon[] = ARMORY.map((w, slot) => ({
   ...w,
@@ -138,10 +152,16 @@ export const WEAPONS: readonly Weapon[] = ARMORY.map((w, slot) => ({
   maxReserve: Math.max(0, MAX_ROUNDS[slot] - w.magazine),
 }));
 export const FISTS = 9;
+export const BOW = 10;
+/** Whether a weapon is a firearm: held, heard and reported to the police as one. */
+export const firearm = (weapon: Weapon | undefined) => !!weapon?.magazine && weapon.kind !== 'bow';
+/** What can be slung on the back, out of the hands. */
+export const slings = (weapon: Weapon | undefined) =>
+  weapon?.kind === 'sword' || weapon?.kind === 'bow';
 /** The sniper rifle's slot: it has a scope. */
 export const SNIPER = 5;
 /** Hotbar order: hands first, then sidearm to heavy, then the earned swords. */
-export const HOTBAR: readonly number[] = [FISTS, 0, 1, 4, 3, 2, 5, 6, 7, 8];
+export const HOTBAR: readonly number[] = [FISTS, 0, 1, 4, 3, 2, 5, 6, BOW, 7, 8];
 /** What the gun shops sell, in the order they show it. */
 export const SHOP_STOCK: readonly number[] = HOTBAR.filter((slot) => WEAPONS[slot].price > 0);
 
@@ -155,7 +175,8 @@ export const AMMO_PACKS = [1, 2] as const;
 export type AmmoPack = (typeof AMMO_PACKS)[number];
 const roundTo = (amount: number, step: number) => Math.round(amount / step) * step;
 /** Rounds in a pack of `magazines` magazines for the weapon in `slot`. */
-export const packRounds = (slot: number, magazines: AmmoPack) => WEAPONS[slot].magazine * magazines;
+export const packRounds = (slot: number, magazines: AmmoPack) =>
+  (WEAPONS[slot].pack ?? WEAPONS[slot].magazine) * magazines;
 /** What a pack of `magazines` magazines costs for the weapon in `slot`. */
 export function packPrice(slot: number, magazines: AmmoPack) {
   const single = WEAPONS[slot].magazinePrice;
@@ -306,6 +327,22 @@ export class Arsenal {
     this.held = false;
     this.dry = false;
   }
+  /**
+   * Killed: everything carried is gone, guns and rounds alike. The swords were earned, not
+   * bought, and stay; what a mission lent is still the mission's.
+   */
+  loseAll() {
+    const lent = this.lent;
+    const lost = [...this.owned].some((slot) => slot !== lent?.slot || lent.owned);
+    if (lent) Object.assign(lent, { owned: false, ammo: 0, reserve: 0 });
+    for (const slot of [...this.owned]) {
+      if (slot === lent?.slot) continue;
+      this.owned.delete(slot);
+      this.ammo[slot] = this.reserve[slot] = 0;
+    }
+    if (!this.unlocked(this.slot)) this.holster();
+    return lost;
+  }
   /** A gun a mission lends: what this player had of it before, to go back to. */
   private lent: { slot: number; owned: boolean; ammo: number; reserve: number } | null = null;
   get borrowed() {
@@ -322,7 +359,9 @@ export class Arsenal {
       reserve: this.reserve[slot],
     };
     this.owned.add(slot);
-    this.ammo[slot] = this.reserve[slot] = WEAPONS[slot].magazine;
+    this.ammo[slot] = WEAPONS[slot].magazine;
+    this.reserve[slot] =
+      (WEAPONS[slot].pack ?? WEAPONS[slot].magazine) * (WEAPONS[slot].pack ? 2 : 1);
     return true;
   }
   giveBack() {

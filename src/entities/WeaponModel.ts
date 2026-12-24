@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { ReferenceAssets } from '../assets/ReferenceAssets.js';
 import type { Weapon } from '../game/Weapons.js';
+import { bowModel, restBow } from './Bow.js';
 
 export function weaponModel(weapon: Weapon, assets: ReferenceAssets | null) {
   if (weapon.model && assets?.weapons.has(weapon.model)) {
@@ -8,6 +9,11 @@ export function weaponModel(weapon: Weapon, assets: ReferenceAssets | null) {
     const model = source.clone(true);
     model.userData = { ...source.userData, owned: false };
     return model;
+  }
+  if (weapon.kind === 'bow') {
+    const bow = bowModel();
+    restBow(bow);
+    return bow;
   }
   const root = new THREE.Group();
   root.userData.owned = true;
