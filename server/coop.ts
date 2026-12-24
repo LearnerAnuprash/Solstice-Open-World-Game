@@ -1,6 +1,7 @@
 // Crew missions. The server runs them from what players report (positions, seats, deaths,
 // kills), so a mission only advances when the crew is really where it needs to be. Each
 // mission is a short story in phases; every phase has its own objective and map target.
+import { BRIEFINGS, timeline } from '../shared/briefings.ts';
 import {
   VAULT_STACKS,
   armored,
@@ -299,7 +300,7 @@ export class CoopMission {
   private bar = 0;
   private alarm: number | undefined;
   private result: Outcome | null = null;
-  private readonly deadline: number;
+  private deadline: number;
   private readonly world: MissionWorld;
   // Getaway
   private car: string | null = null;
@@ -332,6 +333,23 @@ export class CoopMission {
   }
   get done() {
     return this.result;
+  }
+  /** Being given out, until then: nothing else happens. */
+  private briefing: { from: number; until: number; skipped: Set<string> } | null = null;
+  /** Give the mission out first, with everyone at the marker. */
+  brief(now = Date.now()) {
+    const briefing = BRIEFINGS[this.job.id];
+    if (!briefing) return;
+    const length = timeline(briefing).seconds * 1000;
+    this.briefing = { from: now, until: now + length, skipped: new Set() };
+    this.deadline += length;
+  }
+  /** One of the crew has seen enough; true if that is news. */
+  skip(id: string) {
+    const { briefing } = this;
+    if (!briefing || briefing.skipped.has(id)) return false;
+    briefing.skipped.add(id);
+    return true;
   }
   private get crew() {
     return this.world.members();
@@ -423,6 +441,14 @@ export class CoopMission {
     if (this.result) return false;
     const crew = this.crew;
     if (!crew.length) return this.finish(false, 'The crew split up.');
+    if (this.briefing) {
+      const { until, skipped } = this.briefing;
+      if (now < until && !crew.every((m) => skipped.has(m.id))) return false;
+      this.briefing = null;
+      // The first round is counted down from here.
+      if (this.duel) this.duel = new Duel(crew, this.world.clock(now));
+      return true;
+    }
     if (this.job.kind === 'race') return this.race(crew, now);
     if (this.duel) return this.bout(this.duel, crew, now);
     if (now > this.deadline) return this.finish(false, 'Out of time.');
@@ -790,6 +816,15 @@ export class CoopMission {
       remaining,
       ...(this.alarm ? { alarm: this.alarm } : {}),
     };
+    if (this.briefing) {
+      const { from, until, skipped } = this.briefing;
+      state.brief = {
+        at: this.world.clock(from),
+        seconds: (until - from) / 1000,
+        skipped: [...skipped],
+      };
+      if (this.duel) return state;
+    }
     if (this.phase === 0) {
       const start = this.job.kind === 'siege' ? PLACES.village : this.job.start;
       const radius = this.job.kind === 'siege' ? 70 : ASSEMBLE;

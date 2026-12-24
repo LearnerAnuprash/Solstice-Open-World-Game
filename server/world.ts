@@ -1,5 +1,6 @@
 // The shared world: who is online, where they are, the time of day, chat, voice neighbors,
 // crews and co-op jobs. Players are split into worlds of up to 16.
+import { inCircle } from '../shared/briefings.ts';
 import { randomBytes } from 'node:crypto';
 import type { Socket } from './websocket.ts';
 import type { Store, ProfileRow } from './db.ts';
@@ -215,6 +216,8 @@ class Crew {
   /** What each member is paid of the mission under way, as a share of its worth. */
   readonly shares = new Map<string, number>();
   lastBroadcast = 0;
+  /** When those missing from a marker were last called to it. */
+  called = 0;
   leader: Player;
   constructor(leader: Player) {
     this.leader = leader;
@@ -635,11 +638,35 @@ export class World {
           });
         if (crew.mission)
           return player.send({ type: 'notice', text: 'Your crew is already on a mission.' });
-        if (Math.hypot(player.state.x - job.start.x, player.state.z - job.start.z) > 15)
+        // Nobody starts it for the others: the whole crew stands in the circle.
+        // A metre to spare: positions arrive a moment late.
+        const there = ({ state }: Player) => !state.dead && inCircle(job, state, 1);
+        if (!there(player))
           return player.send({
             type: 'notice',
             text: `Go to the ${job.title} marker to start it.`,
           });
+        const away = crew.members.filter((m) => !there(m));
+        const seated = crew.members.filter((m) => !job.race && (m.state.vehicle || m.state.ride));
+        if (away.length || seated.length) {
+          const names = (list: Player[]) => list.map((m) => m.name).join(', ');
+          player.send({
+            type: 'notice',
+            text: away.length
+              ? `Everyone has to be in the circle to start ${job.title}. Still missing: ${names(away)}.`
+              : `Everyone has to be on foot to start ${job.title}. Still in a vehicle: ${names(seated)}.`,
+          });
+          if (now - crew.called > 8000) {
+            crew.called = now;
+            for (const m of away)
+              if (m !== player)
+                m.send({
+                  type: 'notice',
+                  text: `${player.name} is ready to start ${job.title}: get into the circle in ${job.place}.`,
+                });
+          }
+          return;
+        }
         // One vault, one lot and one grid: two crews cannot have them at once.
         if (['getaway', 'turf', 'race', 'duel', 'script'].includes(job.kind))
           for (const other of this.players.values())
@@ -656,6 +683,7 @@ export class World {
         crew.shares.clear();
         for (const m of crew.members) crew.shares.set(m.id, payShare(job, m.tour, crew.team.chain));
         crew.mission = new CoopMission(job.id, this.missionWorld(crew), now);
+        crew.mission.brief(now);
         for (const member of crew.members)
           member.send({
             type: 'notice',
@@ -664,6 +692,9 @@ export class World {
         this.sendCoop(crew, now);
         return;
       }
+      case 'brief-skip':
+        if (player.crew?.mission?.skip(player.id)) this.sendCoop(player.crew, now);
+        return;
       case 'coop-quit':
         if (player.crew?.mission && player.crew.leader === player)
           player.crew.mission.quit(`${player.name} called off the mission.`);

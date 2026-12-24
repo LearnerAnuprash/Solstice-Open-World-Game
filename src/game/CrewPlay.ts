@@ -19,6 +19,7 @@ import { missionPay } from '../core/format.js';
 import type { Prompt } from './Heists.js';
 import type { Offer } from '../ui/MissionCard.js';
 import { chainBonus, payShare, startable } from '../../shared/teams.js';
+import { circleOf, inCircle } from '../../shared/briefings.js';
 import type { Wanted } from './Police.js';
 import { WEAPONS, type Arsenal } from './Weapons.js';
 
@@ -44,7 +45,6 @@ export interface CrewWorld {
 }
 
 export const CREW_COLOR = '#ff9f43';
-const START_REACH = 12;
 
 /** The picture on each mission's marker and card. */
 const ICONS: Record<string, PictogramName> = {
@@ -67,11 +67,14 @@ const ICONS: Record<string, PictogramName> = {
 };
 export const missionIcon = (id: string): PictogramName => ICONS[id] ?? 'crew';
 
-/** The mission whose marker is nearest, of those in reach: some have theirs side by side. */
-export function startAt<M extends { start: Position2D }>(missions: readonly M[], p: Position2D) {
+/** The mission whose circle this is in; the nearest, where some lie side by side. */
+export function startAt<M extends { start: Position2D; race?: boolean | undefined }>(
+  missions: readonly M[],
+  p: Position2D,
+) {
   const away = (m: M) => Math.hypot(m.start.x - p.x, m.start.z - p.z);
   return missions
-    .filter((m) => away(m) < START_REACH)
+    .filter((m) => inCircle(m, p))
     .reduce<M | null>((best, m) => (best && away(best) <= away(m) ? best : m), null);
 }
 
@@ -174,6 +177,23 @@ export class CrewPlay {
       need = 'Done this round: it opens again after the others';
       [key, action] = ['J', 'See what is left'];
     }
+    const present = (members.length ? members : self ? [self] : []).map(({ id, name }) => {
+      const own = id === self?.id;
+      const at = own ? this.world.focus : this.net.positionOf(id);
+      const here = !!at && inCircle(mission, at);
+      return { name, here, seated: here && !mission.race && !own && !this.net.walking(id) };
+    });
+    if (!need) {
+      // Nobody starts it for the others.
+      const names = (list: typeof present) => list.map((m) => m.name).join(', ');
+      const away = present.filter((m) => !m.here),
+        seated = present.filter((m) => m.seated);
+      if (away.length) {
+        need = `Everyone has to be in the circle · missing: ${names(away)}`;
+        action = 'Call them here';
+      } else if (seated.length)
+        need = `Everyone has to be on foot · still seated: ${names(seated)}`;
+    }
     const chain = team && !mission.race && !mission.duel ? chainBonus(team.chain) : 0;
     return {
       id: mission.id,
@@ -191,13 +211,7 @@ export class CrewPlay {
       xp: Math.round(mission.xp * Math.min(1, share)),
       minutes: mission.minutes,
       crew: mission.crew,
-      members: (members.length ? members : self ? [self] : []).map((m) => {
-        const at = m.id === self?.id ? this.world.focus : this.net.positionOf(m.id);
-        return {
-          name: m.name,
-          here: !!at && Math.hypot(at.x - mission.start.x, at.z - mission.start.z) < 60,
-        };
-      }),
+      members: present.map(({ name, here }) => ({ name, here })),
       need,
       key,
       action,
@@ -231,7 +245,7 @@ export class CrewPlay {
             color: CREW_COLOR,
             title: mission.title,
             detail: `${mission.crew}+ players · ${missionPay(mission)}`,
-            radius: 3.5,
+            radius: circleOf(mission),
           },
         );
       marker.update(dt, this.world.camera);

@@ -40,10 +40,6 @@ export const WHEELS: ScriptedMission = {
         title: 'Clear the guards off the plane',
         objective: 'Take out the men guarding the plane by the cargo yard',
         place: { x: -1160, z: -240, radius: 40, label: 'The plane' },
-        radio: marlow(
-          'See the Courier by the cargo yard? In an hour it belongs to a friend of mine.',
-          'The men beside it have not been told. Break it to them.',
-        ),
         vehicles: [
           {
             key: 'plane',
@@ -181,10 +177,6 @@ export const RADAR: ScriptedMission = {
         ],
         seconds: 180,
         late: 'The radar crew came back on shift.',
-        radio: wren(
-          'The green Courier, middle of the apron. Papers are in order. Nearly.',
-          'One flies. The others look at the height and shout.',
-        ),
       },
       {
         do: 'fly',
@@ -316,10 +308,6 @@ export const BLACK_BOX: ScriptedMission = {
         ],
         seconds: 180,
         late: 'The weather closed the mountain.',
-        radio: ada(
-          'Mountain rescue has stood down. Somebody paid them to.',
-          'So it is you. Orange helicopter, edge of the village.',
-        ),
       },
       {
         do: 'fly',
@@ -481,10 +469,6 @@ export const SKYFALL: ScriptedMission = {
         ],
         seconds: 180,
         late: 'The night shift went up to the roof.',
-        radio: juno(
-          'Fifty floors of guards. So we will not be using the floors.',
-          'Dark blue plane, on the apron. Parachutes are under the seats.',
-        ),
       },
       {
         do: 'fly',

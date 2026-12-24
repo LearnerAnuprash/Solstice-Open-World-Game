@@ -793,14 +793,28 @@ export class Avatar {
     this.delta.setFromAxisAngle(this.aimAxis, angle);
     this.rotateWorld(bone, this.delta);
   }
+  /** Straighten the fingers the animation holds curled: the whole hand, or one to point with. */
+  straighten(side: 'l' | 'r', weight: number, which: 'hand' | 'index' = 'hand') {
+    const fingers = which === 'hand' ? ['thumb', 'index', 'middle', 'ring', 'pinky'] : ['index'];
+    for (const finger of fingers)
+      for (const part of ['01', '02', '03']) {
+        const joint = this.joints.get(`${finger}_${part}_${side}`);
+        if (!joint) continue;
+        this.keep(joint.bone);
+        joint.bone.quaternion.slerp(joint.rest, weight);
+      }
+  }
+  /** Remember what the animation had set, to be put back before the next pose. */
+  private keep(bone: THREE.Bone) {
+    if (this.turned.has(bone)) return;
+    let saved = this.untouched.get(bone);
+    if (!saved) this.untouched.set(bone, (saved = new THREE.Quaternion()));
+    saved.copy(bone.quaternion);
+    this.turned.add(bone);
+  }
   /** Rotate a joint by a world-space rotation, remembering what the animation had set. */
   private rotateWorld(bone: THREE.Bone, delta: THREE.Quaternion) {
-    if (!this.turned.has(bone)) {
-      let saved = this.untouched.get(bone);
-      if (!saved) this.untouched.set(bone, (saved = new THREE.Quaternion()));
-      saved.copy(bone.quaternion);
-      this.turned.add(bone);
-    }
+    this.keep(bone);
     bone.parent!.getWorldQuaternion(this.aimParent);
     this.rotation.copy(this.aimParent).invert().multiply(delta).multiply(this.aimParent);
     bone.quaternion.premultiply(this.rotation);
@@ -1043,6 +1057,32 @@ export class Avatar {
       }
     });
     return box as THREE.Box3 | null;
+  }
+  get body() {
+    return this.appearance.body;
+  }
+  /** What moves with the mouth, and how each part lies over the body as it was modelled. */
+  faceMeshes() {
+    const parts: { mesh: THREE.Mesh; place: THREE.Matrix4 }[] = [];
+    if (this.bodyMesh) parts.push({ mesh: this.bodyMesh, place: new THREE.Matrix4() });
+    if (!this.appearance.beard) return parts;
+    const beard = this.hair.at(-1)!;
+    beard.traverse((mesh) => {
+      if (!(mesh instanceof THREE.Mesh)) return;
+      const place = new THREE.Matrix4();
+      for (let o: THREE.Object3D = mesh; o !== beard; o = o.parent!) {
+        o.updateMatrix();
+        place.premultiply(o.matrix);
+      }
+      parts.push({ mesh, place });
+    });
+    return parts;
+  }
+  /** Between the lips, where `wearOnHead` puts things. */
+  mouthPoint() {
+    const eyes = this.eyeBox();
+    const at = eyes?.getCenter(new THREE.Vector3()) ?? new THREE.Vector3(0, 1.66, 0.1);
+    return at.set(at.x, at.y - 0.085, (eyes?.max.z ?? 0.12) - 0.01);
   }
   private plastic = false;
   /** A shop mannequin: smooth pale plastic for skin, and no face or hair. */

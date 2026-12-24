@@ -1253,6 +1253,10 @@ export class Multiplayer {
     if (!remote?.samples.length || remote.driving || remote.samples.at(-1)!.ride) return null;
     return { x: remote.position.x, z: remote.position.z, angle: remote.angle };
   }
+  /** Another player's body, while they are seen on foot. */
+  avatarOf(id: string) {
+    return this.remotes.get(id)?.avatar ?? null;
+  }
   positionOf(id: string) {
     const remote = this.remotes.get(id);
     return remote?.samples.length ? remote.position : null;
