@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { buildDuelRing } from './DuelRing.js';
 import type { City } from './City.js';
 import {
   WORLD,
@@ -303,6 +304,7 @@ export function createRegion(city: City) {
   buildRaceTracks(city, rocks);
   // Last of all, so that nothing already on the map moves for it.
   for (const road of buildAirport(city)) addRoad(city, roadSamples(road));
+  buildDuelRing(city);
 }
 
 /**
@@ -581,7 +583,7 @@ function countryside(
     roof.dispose();
     city.box(bx, y + 2.6, bz + 10.05, 5, 5.2, 0.15, m.planks);
     city.box(bx, y + 8.2, bz + 10.05, 2, 1.6, 0.15, m.planks);
-    city.colliders.push({ minX: bx - 7.2, maxX: bx + 7.2, minZ: bz - 10.2, maxZ: bz + 10.2 });
+    city.colliders.push({ minX: bx - 7, maxX: bx + 7, minZ: bz - 10, maxZ: bz + 10.12 });
     city.buildings.push({ x: bx, z: bz, width: 14, depth: 20, height: 11, kind: 'house' });
     // Grain silos.
     for (const [sx, r, h] of [
@@ -747,8 +749,16 @@ function countryside(
   for (const [x, z, text, color] of ads) {
     if (nearRoad(x, z, 10)) continue;
     const y = terrainHeight(x, z);
-    for (const dx of [-4, 4]) city.box(x + dx, y + 4, z, 0.3, 8, 0.3, m.metal);
+    // Two posts with the board high over them: a car fits between.
+    for (const dx of [-4, 4]) {
+      city.box(x + dx, y + 4, z, 0.3, 8, 0.3, m.metal);
+      city.colliders.push({
+        minX: x + dx - 0.15,
+        maxX: x + dx + 0.15,
+        minZ: z - 0.15,
+        maxZ: z + 0.15,
+      });
+    }
     city.box(x, y + 9.5, z, 14, 4, 0.3, city.sign(text, color));
-    city.colliders.push({ minX: x - 4.3, maxX: x + 4.3, minZ: z - 0.4, maxZ: z + 0.4 });
   }
 }

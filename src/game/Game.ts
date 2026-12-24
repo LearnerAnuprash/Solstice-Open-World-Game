@@ -1,4 +1,8 @@
 import { isPolice, OFFICER_KITS, POLICE_KINDS } from '../../shared/police.js';
+import { AirPursuit } from './AirPursuit.js';
+import { Taxi, TAXI_COLOR } from './Taxi.js';
+import { Waymark } from '../world/Waymark.js';
+import { DISSOLVE, REST } from '../entities/Character.js';
 import { SEA_LEVEL, ashore } from '../../shared/airport.js';
 import { terrainHeight } from '../world/Terrain.js';
 import { pushCircle, separation } from '../core/Footprint.js';
@@ -40,7 +44,13 @@ import { SaveStore, ownedOutfits } from '../core/SaveStore.js';
 import { HUD } from '../ui/HUD.js';
 import { element, setText } from '../ui/dom.js';
 import { dollars } from '../core/format.js';
-import { Settings } from '../ui/Settings.js';
+import type { Settings } from '../ui/Settings.js';
+import { Armoury } from './Armoury.js';
+import { Showroom } from '../rendering/Showroom.js';
+import { DuelDay } from './DuelDay.js';
+import { MissionCard } from '../ui/MissionCard.js';
+import { nextUp } from '../ui/TeamBoard.js';
+import { painted, type LoadingStep } from '../ui/Loader.js';
 import { GunShop } from '../ui/GunShop.js';
 import { ClothesRack } from '../ui/ClothesRack.js';
 import { Lab } from './Lab.js';
@@ -49,9 +59,10 @@ import { Boutique } from './Boutique.js';
 import { canWear, outfitById, outfitPrice } from '../../shared/outfits.js';
 import { Minimap, LEGEND, type Blip } from '../ui/Minimap.js';
 import { AudioEngine, type RotorSound } from './AudioEngine.js';
+import type { PropNoise } from '../world/StreetProps.js';
 import { Combat, type HitKind } from './Combat.js';
 import { impactDamage } from './Vitals.js';
-import { meleeWeapon, STRIKE, WHOOSH } from './Melee.js';
+import { CHARGE, STYLES, meleeWeapon, STRIKE, WHOOSH } from './Melee.js';
 import { Wanted, Police } from './Police.js';
 import { Boarding } from './Boarding.js';
 import { Coasting } from './Coasting.js';
@@ -85,7 +96,7 @@ import {
   type Progress,
 } from '../../shared/protocol.js';
 import { RoadGraph } from '../world/RoadGraph.js';
-import { CrewPlay, CREW_COLOR } from './CrewPlay.js';
+import { CrewPlay, CREW_COLOR, missionIcon } from './CrewPlay.js';
 import { RaceDay } from './RaceDay.js';
 import { RIVALS } from './PracticeRace.js';
 import { WORLD } from '../world/Terrain.js';
@@ -168,7 +179,35 @@ export class Game {
   readonly audio = new AudioEngine();
   readonly agents = new Agents(this.graphics.scene, this.city);
   readonly wanted = new Wanted();
+  readonly taxi: Taxi = new Taxi({
+    scene: this.graphics.scene,
+    city: this.city,
+    agents: this.agents,
+    assets: () => (this.assetsReady ? this.referenceAssets : null),
+    wanted: () => this.wanted.level,
+    roadLength: (from, to) => {
+      const way = this.police.roads.route(from, to);
+      return way.reduce((sum, p, i) => (i ? sum + distance2D(p, way[i - 1]!) : 0), 0);
+    },
+    say: (name, look, text) =>
+      this.dialogue.say(
+        {
+          name,
+          voice: { body: crowdAppearance(look).body, seed: (look * 0.38196) % 1, urgent: false },
+        },
+        text,
+        1,
+      ),
+    toast: (text) => this.hud.toast(text),
+    earn: (amount, reason) => this.earn(amount, reason),
+    door: (car) => {
+      this.doors.swing(car, 1, true, 0.9);
+      this.audio.door(true);
+    },
+    chime: (kind) => this.audio.meter(kind),
+  });
   readonly police = new Police(this.graphics.scene, this.city, this.agents, this.wanted);
+  readonly airPolice = new AirPursuit(this.graphics.scene, this.city);
   /** Shopkeepers, tellers and those with work to offer: the dead are replaced in time. */
   readonly shifts = new Shifts(this.agents);
   readonly heists: Heists;
@@ -226,33 +265,16 @@ export class Game {
   readonly crewPlay: CrewPlay;
   /** The crew's street race, from the grid to the results. */
   readonly race: RaceDay;
+  readonly missionCard = new MissionCard();
+  /** Sword fights in the Tidewater Ring. */
+  readonly duel: DuelDay;
   private roads: RoadGraph | null = null;
   private routeTimer = 0;
   private miniTimer = 0;
   /** Street cars hidden because another player shared their copy of the same car. */
   private readonly hiddenCopies = new Map<string, Vehicle>();
-  private readonly waypointBeacon = new THREE.Mesh(
-    new THREE.CylinderGeometry(1.2, 1.2, 90, 20, 1, true),
-    new THREE.MeshBasicMaterial({
-      color: 0xe07dff,
-      transparent: true,
-      opacity: 0.3,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-      blending: THREE.AdditiveBlending,
-    }),
-  );
-  private readonly coopBeacon = new THREE.Mesh(
-    new THREE.CylinderGeometry(1, 1, 80, 20, 1, true),
-    new THREE.MeshBasicMaterial({
-      color: 0xff9f43,
-      transparent: true,
-      opacity: 0.28,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-      blending: THREE.AdditiveBlending,
-    }),
-  );
+  private readonly coopMark = new Waymark(this.graphics.scene);
+  private readonly ownMark = new Waymark(this.graphics.scene);
   readonly input = new Input(
     (action) => this.action(action),
     () =>
@@ -281,12 +303,17 @@ export class Game {
   /** A crew reward the server keeps back for the same reason. */
   private crewHeld = 0;
   readonly settings: Settings;
+  /** The world picked in the menu (its id), for when the look has been chosen. */
+  world = 'bay-city';
   readonly shop: GunShop;
   /** The clothes shop's rails. */
   readonly rack: ClothesRack;
   /** Krosto Labs and Dr. Krosto, and the clothes shops' mannequins. */
   readonly lab: Lab | null;
   readonly boutique: Boutique;
+  readonly armoury: Armoury;
+  /** Where the shops show what they sell, in place of the street. */
+  private showroom: Showroom | null = null;
   /** The houses for sale in Solstice Heights. */
   readonly homes: HomeSales;
   private lastDryFire = -Infinity;
@@ -314,8 +341,9 @@ export class Game {
   private readonly autosave = { sent: '', at: -Infinity, urgent: false, check: 0, distance: 0 };
   private distance = 0;
   private running = true;
-  constructor(session: Session | null = null) {
+  constructor(session: Session | null, settings: Settings) {
     this.session = session;
+    this.settings = settings;
     this.crowd.addDrivers(TRAFFIC_CARS, PATROL_CARS);
     this.heists = new Heists(
       this.graphics.scene,
@@ -349,9 +377,10 @@ export class Game {
         if (page === 'settings') this.settings.mount('pause-settings-mount');
       },
     });
-    this.settings = new Settings(this.save.data, {
+    this.settings.hooks = {
       quality: (quality) => {
         this.graphics.setQuality(quality);
+        this.combat.effects.density = quality === 'low' ? 0.5 : 1;
         this.crowd.reference?.setLimit(CROWD_LIMIT[quality]);
         this.roadDrivers.limit = DRIVER_LIMIT[quality];
         this.save.write({ quality });
@@ -372,7 +401,10 @@ export class Game {
         this.input.aimSensitivity = aim;
         this.save.write({ sensitivity: look, aimSensitivity: aim });
       },
-      voiceChat: (mode) => void this.setVoiceChat(mode as VoiceChatMode),
+      voiceChat: (mode) => {
+        this.save.write({ voiceChat: mode });
+        if (this.started) void this.setVoiceChat(mode);
+      },
       passive: (on) => {
         this.net.send({ type: 'passive', on });
         this.hud.toast(
@@ -381,28 +413,23 @@ export class Game {
       },
       signOut: () => void signOut(),
       notice: (text) => this.hud.toast(text),
-    });
-    this.settings.account(
-      session?.account.username ?? null,
-      session ? session.account.email : null,
-    );
+    };
     this.shop = new GunShop({
       cash: () => this.cash,
       buy: (slot, kit) => this.buyWeapon(slot, kit),
       ammo: (slot, magazines) => this.buyAmmo(slot, magazines),
+      stage: () => this.showroom,
+      sound: (what) => (what === 'pick' ? this.audio.gunPicked() : this.audio.tick(false)),
       closed: () => this.input.clear(),
     });
     this.rack = new ClothesRack({
       cash: () => this.cash,
       owned: () => this.save.data.outfits,
-      wearing: () => this.character.appearance.outfit,
+      look: () => this.character.appearance,
+      stage: () => this.showroom,
+      sound: () => this.audio.cloth(),
       buy: (id) => this.buyOutfit(id),
       wear: (id) => this.wearOutfit(id),
-      preview: (id) =>
-        this.character.avatar?.setAppearance({
-          ...this.character.appearance,
-          outfit: id ?? this.character.appearance.outfit,
-        }),
       closed: () => {
         this.input.clear();
         this.input.orbit = 0;
@@ -410,6 +437,7 @@ export class Game {
     });
     const labVenue = this.city.venues.find((venue) => venue.kind === 'lab');
     this.lab = labVenue ? new Lab(this.graphics.scene, labVenue) : null;
+    this.armoury = new Armoury(this.graphics.scene, this.city.venues);
     this.boutique = new Boutique(
       this.graphics.scene,
       this.city.venues.filter((venue) => venue.kind === 'clothes'),
@@ -419,6 +447,7 @@ export class Game {
     );
     this.wireHomes();
     this.graphics.setQuality(this.save.data.quality);
+    this.combat.effects.density = this.save.data.quality === 'low' ? 0.5 : 1;
     this.showTime(this.hour);
     this.audio.enabled = this.save.data.sound;
     this.distance = this.save.data.distance;
@@ -452,20 +481,25 @@ export class Game {
         this.input.clear();
         this.character.aiming = false;
       },
+      stage: (coop, begun) => {
+        this.audio.brief(begun);
+        if (begun)
+          this.missionCard.begin(
+            coop.title,
+            missionIcon(coop.id),
+            coop.objective,
+            this.net.crew?.team?.name.toUpperCase() ?? 'CREW MISSION',
+          );
+      },
       mark: (point, label) => {
         this.minimap.setWaypoint(point);
         this.hud.toast(`${label} is marked · follow the purple line`);
       },
     });
-    this.coopBeacon.visible = false;
-    this.coopBeacon.renderOrder = 5;
-    this.graphics.scene.add(this.coopBeacon);
-    this.waypointBeacon.visible = false;
-    this.waypointBeacon.renderOrder = 5;
-    this.graphics.scene.add(this.waypointBeacon);
     // eslint-disable-next-line @typescript-eslint/no-this-alias
     const game = this;
     this.crewPlay = new CrewPlay({
+      camera: this.graphics.camera,
       net: this.net,
       scene: this.graphics.scene,
       city: this.city,
@@ -502,6 +536,7 @@ export class Game {
       toast: (text) => this.hud.toast(text),
     });
     this.race = new RaceDay({
+      camera: this.graphics.camera,
       net: this.net,
       scene: this.graphics.scene,
       city: this.city,
@@ -533,6 +568,35 @@ export class Game {
       },
       toast: (text) => this.hud.toast(text),
     });
+    this.duel = new DuelDay({
+      net: this.net,
+      scene: this.graphics.scene,
+      camera: this.graphics.camera,
+      city: this.city,
+      audio: this.audio,
+      character: this.character,
+      get solo() {
+        return !game.session;
+      },
+      get onFoot() {
+        return (
+          !game.vehicle &&
+          !game.riding &&
+          !game.boarding.active &&
+          !game.climb.active &&
+          !game.wanted.level &&
+          !game.character.vitals.dead
+        );
+      },
+      place: ({ x, z, angle }) => {
+        this.debugTeleport(x, z, undefined, angle);
+        this.input.clear();
+      },
+      toast: (text) => this.hud.toast(text),
+      flourish: (word) => this.hud.flourish(word),
+      clash: (x, y, z, strong) =>
+        this.combat.effects.sparks(this.spot.set(x, y, z), 0, 0, strong ? 22 : 9, 5),
+    });
     this.wireMap();
     this.wireOnline();
     this.prepareWelcome();
@@ -561,6 +625,7 @@ export class Game {
   /** What other players see of this one: position, seat, and the police on their tail. */
   private netSnapshot(): PlayerState {
     const state: PlayerState = { ...this.character.snapshot(), wanted: this.wanted.level };
+    if (this.duel.active) state.health = this.duel.health;
     const car = this.vehicle ?? this.riding;
     if (car) {
       state.x = car.position.x;
@@ -594,7 +659,10 @@ export class Game {
   }
   /** The cruisers and officers chasing this player, for others to see. */
   private copSnapshot(): CopSnapshot | null {
-    const units = this.police.units.slice(0, LIMITS.copCars);
+    const units = [
+      ...this.airPolice.crafts,
+      ...this.police.units.filter((unit) => !unit.car.controlled),
+    ].slice(0, LIMITS.copCars);
     const officers = this.police.officers.slice(0, LIMITS.copOfficers);
     if (!units.length && !officers.length) return null;
     const r = (v: number) => Math.round(v * 10) / 10;
@@ -656,11 +724,81 @@ export class Game {
       this.hud.toast(point ? 'Marker set · follow the purple line' : 'Marker removed');
     };
   }
+  /** The police's helicopters and jets: what they fire, what brings them down, the warnings. */
+  private wireAirPolice() {
+    const air = this.airPolice,
+      { effects } = this.combat;
+    this.combat.air = {
+      raycast: (ray, range, box, point) => {
+        const { craft, distance } = air.raycast(ray, range, box, point);
+        return craft && { id: air.crafts.indexOf(craft), distance };
+      },
+      hit: (id, damage) => {
+        const craft = air.crafts[id];
+        if (!craft) return false;
+        effects.sparks(craft.car.position, 0, 0, 6, 6);
+        return this.hurtCraft(() => air.hurt(craft, damage));
+      },
+    };
+    air.onShot = (_craft, from, to, hit) => {
+      this.combat.tracer(from, to);
+      this.bang(from);
+      if (!hit) {
+        if (Math.random() < 0.3) effects.dust(to, 2, 1.4);
+        return;
+      }
+      effects.sparks(to, 0, 0, 5, 5);
+      this.audio.impact('steel');
+      this.camera.shake(0.08);
+    };
+    air.onSmoke = (at, shade, size, life, fire) => effects.puff(at, shade, size, life, fire);
+    air.onThreat = (threat) => this.hud.threat(threat);
+    air.onMissile = (from) => {
+      this.audio.missile(from.distanceTo(this.focus));
+      this.hud.toast('Missile! · Break hard, or press F for flares');
+    };
+    air.onBurst = (at, hit) => {
+      this.combat.flash(at, hit ? 0.8 : 0.6);
+      this.audio.explosion(at.distanceTo(this.graphics.camera.position));
+      if (hit) this.camera.shake(0.85);
+    };
+    air.onCrash = (at) => {
+      this.combat.flash(at, 1.1);
+      const far = at.distanceTo(this.graphics.camera.position);
+      this.audio.explosion(far);
+      this.camera.shake(Math.max(0, 0.6 - far / 120));
+    };
+  }
+  /** Shooting at them raises the stakes; bringing one down more so. */
+  private hurtCraft(hurt: () => boolean) {
+    const down = hurt();
+    this.wanted.report(down ? Math.min(5, Math.max(4, this.wanted.level + 1)) : 3);
+    if (down) this.hud.toast('Police aircraft down');
+    return down;
+  }
+  /** F, or left click, at the controls of an aircraft: flares against missiles. */
+  private flares(car: Vehicle) {
+    if (!car.air || !(this.input.firing || this.input.has('KeyF'))) return;
+    if (!this.wanted.level || !this.airPolice.flares(car)) return;
+    this.audio.flares();
+    const { effects } = this.combat;
+    for (let i = 0; i < 14; i++) {
+      this.spot.copy(car.position);
+      this.spot.x += (Math.random() - 0.5) * 9;
+      this.spot.y -= Math.random() * 5;
+      this.spot.z += (Math.random() - 0.5) * 9;
+      effects.puff(this.spot, 0.9, 0.5, 1.3, true);
+      effects.puff(this.spot, 0.9, 0.9, 2.6, false);
+    }
+    effects.sparks(car.position, 0, 0, 40, 14);
+  }
   /** Connect crime, combat and network callbacks between systems. */
   private wireSystems() {
     this.combat.agents = this.agents;
     this.character.arsenal.onReload = (weapon) => this.audio.reload(weapon);
     this.combat.remotes = this.net;
+    this.city.props.onNoise = (noise) => this.propNoise(noise);
+    this.combat.effects.ground = (x, z, y) => this.city.drawnGround(x, z, y);
     this.combat.onHit = (kind, killed, agent) => this.crime(kind, killed, agent);
     this.character.onBlock = (sword, broken) => {
       this.audio.block(sword, broken);
@@ -678,6 +816,20 @@ export class Game {
       this.launch(from, way, false, true, SHELL_POWER);
       if (this.net.online) this.net.shell(from, way, true);
     };
+    this.police.patrols = () => this.traffic.patrols;
+    this.police.onPatrol = (patrol, joined) => {
+      // Its place in the traffic stands empty while it is on the chase.
+      if (joined) patrol.mesh.removeFromParent();
+      else if (!patrol.mesh.parent) {
+        this.graphics.scene.add(patrol.mesh);
+        this.traffic.restore(patrol);
+      }
+    };
+    this.police.onRam = (force) => {
+      if (!this.vehicle || this.vehicle.collisionCooldown > 0) return;
+      this.crashed(this.vehicle, force * 0.8);
+    };
+    this.wireAirPolice();
     this.net.onShell = (from, way, live) => this.launch(from, way, false, live, SHELL_POWER);
     this.combat.sheltered = () => !!this.vehicle?.armor;
     this.combat.onBlast = (at, _power, mine, live) => this.blasted(at, mine, live);
@@ -765,9 +917,10 @@ export class Game {
     this.coasting.onWreck = (car) => this.wreck(car);
     this.net.onCarGone = (id, vehicle) => {
       // Still driving it: share it again so the others keep seeing it.
-      if (vehicle === this.vehicle && this.net.online)
-        this.net.claim(vehicle, 'driver', this.sourceOf(vehicle));
-      else if (vehicle === this.riding) this.leaveRide(false);
+      if (vehicle === this.vehicle) {
+        // (Offline it stays theirs, and is shared again once they are back.)
+        if (this.net.online) this.net.claim(vehicle, 'driver', this.sourceOf(vehicle));
+      } else if (vehicle === this.riding) this.leaveRide(false);
       // One of this game's own cars that nobody shares any more (forgotten as an old car):
       // it leaves this screen too, as it did everyone else's.
       else if (vehicle.mesh.parent) this.returnCar(vehicle);
@@ -804,10 +957,14 @@ export class Game {
       this.combat.tracer(from, to);
       this.audio.gunshot(1 - Math.min(1, from.distanceTo(this.focus) / 140));
     };
-    this.net.onHit = (damage, from, blow) => {
+    this.net.onHit = (damage, from, melee) => {
       if (this.character.vitals.dead || this.vehicle?.armor) return;
-      if (this.character.vitals.damage(damage, blow ? 'melee' : 'attack', blow ?? undefined))
-        this.hud.toast(`${from} hit you`);
+      this.character.vitals.damage(damage, melee ? 'melee' : 'attack', from ?? undefined);
+    };
+    this.net.onParried = () => {
+      this.character.melee.rebuffed();
+      this.audio.block(true, true);
+      this.camera.shake(0.5);
     };
   }
   /** How loud a shot from here is to the player. */
@@ -818,8 +975,34 @@ export class Game {
   private wireFights() {
     const { crowd, agents, character, wounds } = this;
     const height = (at: Position2D) => this.city.groundAt(at.x, at.z, 0.6);
+    character.onParry = (from, sword) => {
+      this.audio.parry(sword);
+      this.camera.shake(0.3);
+      this.camera.punch(5);
+      character.melee.hitStop = 0.12;
+      const at = character.position;
+      this.spot.set((at.x + from.x) / 2, at.y + 1, (at.z + from.z) / 2);
+      this.combat.effects.sparks(this.spot, 0, 0, sword ? 22 : 5, 5);
+      if (
+        !agents.stagger(from.x, from.z) &&
+        !crowd.stagger(from.x, from.z) &&
+        !this.monsters?.stagger(from.x, from.z)
+      )
+        this.net.parry(from.x, from.z);
+      this.hud.flourish('PARRIED');
+    };
     character.onBlow = (amount) => {
-      this.camera.shake(Math.min(0.6, amount / 50));
+      this.camera.shake(Math.min(0.6, amount / 32));
+      // Where it came from, round the middle of the screen, in the view's own terms.
+      const { lastBlow } = character;
+      const view = this.camera.angle + this.input.orbit;
+      this.hud.hurt(
+        !lastBlow || character.vitals.lastDamage === 'fall'
+          ? null
+          : angleDelta(view, Math.atan2(lastBlow.x, lastBlow.z)),
+        Math.min(1, amount / 22),
+      );
+      this.audio.hurt(Math.min(1, amount / 25));
       const vitals = character.vitals,
         at = character.position;
       // In a car there is nobody to see bleed.
@@ -914,7 +1097,8 @@ export class Game {
       const distance = aim.length();
       if (this.city.rayDistance(from, aim.divideScalar(distance), distance) < distance - 0.6)
         return;
-      if (!this.vehicle?.armor) character.vitals.damage(damage * (seated ? 0.6 : 1), 'attack');
+      if (!this.vehicle?.armor)
+        character.vitals.damage(damage * (seated ? 0.6 : 1), 'attack', from);
     };
     this.net.onGunmanDown = (i, mine) => {
       const agent = this.gunmen.down(i);
@@ -928,6 +1112,14 @@ export class Game {
       );
       if (tank && damage >= 200) {
         if (this.police.hurtTank(tank.car, damage >= 250 ? 34 : 14)) this.tankDown(tank.car);
+        return;
+      }
+      // A gunner riding with this player hit a helicopter or a jet.
+      const craft = this.airPolice.crafts.find(
+        ({ car, falling }) => !falling && Math.hypot(car.position.x - x, car.position.z - z) < 16,
+      );
+      if (craft && craft.car.position.y > this.city.groundHeight(x, z) + 6) {
+        this.hurtCraft(() => this.airPolice.hurt(craft, damage));
         return;
       }
       const officer = this.police.officers
@@ -1073,7 +1265,7 @@ export class Game {
         joined = resolve;
         setTimeout(() => resolve(false), 12000);
       });
-    net.onWelcome = (first, progress) => {
+    net.onWelcome = (first, progress, _savedAt, resumed) => {
       this.character.canopy = seedOf(net.self?.id ?? '');
       this.pickups.clear();
       if (first) {
@@ -1081,12 +1273,27 @@ export class Game {
         joined?.(true);
         joined = null;
       } else {
-        this.hud.toast(`Reconnected to ${net.world}.`);
         this.social.show();
-        if (this.riding) this.leaveRide(false);
-        if (this.vehicle) net.claim(this.vehicle, 'driver', this.sourceOf(this.vehicle));
+        this.autosave.sent = '';
+        this.autosave.check = 0;
+        const { vehicle, riding } = this;
+        if (!resumed) this.hud.toast(`Reconnected to ${net.world}.`);
+        // Back in the seat they are in on this screen, or out of the one they left.
+        const mine = net.carOf(vehicle),
+          self = net.self?.id;
+        if (vehicle && !mine) net.claim(vehicle, 'driver', this.sourceOf(vehicle));
+        else if (mine && mine.info.driver !== self) {
+          if (mine.info.driver) this.leaveDriverSeat(false);
+          else net.enter(mine.info.id, 'driver');
+        }
+        if (riding && !net.carOf(riding)) this.leaveRide(false);
+        else if (riding?.netId) net.enter(riding.netId, 'passenger');
+        for (const car of net.cars.values())
+          if (car.info.driver === self && car.vehicle !== vehicle)
+            net.exit(car.info.id, this.pose(car.vehicle));
       }
     };
+    net.signedIn = async () => !!(await api.me());
     net.onStatus = (status, detail) => {
       const pill = element('net-status');
       pill.className = `net-status ${status}`;
@@ -1129,12 +1336,18 @@ export class Game {
       element('save-status').textContent = `Online · progress saved to your account at ${time}.`;
     };
     net.onCoopResult = (title, passed, detail) => {
-      this.hud.banner(
-        passed ? 'MISSION PASSED' : 'MISSION FAILED',
-        `${title} · ${detail}`,
-        passed ? 'good' : 'bad',
-      );
-      if (passed) this.audio.checkpoint();
+      const team = net.crew?.team;
+      const next = nextUp(net);
+      this.missionCard.outcome({
+        title,
+        icon: missionIcon(net.missions.find((m) => m.title === title)?.id ?? ''),
+        passed,
+        detail,
+        team: team && passed && team.chain > 1 ? `${team.name}: ${team.chain} in a row` : '',
+        next: next ? `Next up: ${next.title}, ${next.place}` : '',
+      });
+      if (passed) this.audio.fanfare();
+      else this.audio.defeat();
     };
   }
   private awaitWelcome: () => Promise<boolean> = () => Promise.resolve(false);
@@ -1234,8 +1447,6 @@ export class Game {
     this.input.clear();
     this.character.aiming = false;
     this.rack.show(name, venue);
-    // Turn the camera round to see what you are wearing.
-    this.input.orbit = Math.PI;
   }
   /** A change of clothes: saved straight away. */
   private keepLook(what: string) {
@@ -1282,22 +1493,17 @@ export class Game {
     this.camera.snap();
   }
   /** Load models and textures; `report` hears how far along it is (0..1) and what is next. */
-  async initialize(report: (fraction: number, text: string) => void = () => undefined) {
-    let models = 0,
-      surfaces = 0;
-    const tell = (text: string) => report(0.1 + models * 0.45 + surfaces * 0.3, text);
+  async initialize(report: (step: LoadingStep, fraction: number) => void = () => undefined) {
+    report('models', 0);
+    report('surfaces', 0);
     await Promise.all([
-      this.referenceAssets.load((message, fraction) => {
-        if (fraction !== undefined) models = fraction;
-        tell(message);
-      }),
-      this.worldAssets.load((done, total) => {
-        surfaces = total ? done / total : 1;
-        tell(`Surfaces and furniture ${done} / ${total}`);
-      }),
+      this.referenceAssets.load((_message, fraction) => report('models', fraction ?? 0)),
+      this.worldAssets.load((done, total) => report('surfaces', total ? done / total : 1)),
     ]);
-    report(0.88, 'Painting façades and planting trees…');
-    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    report('models', 1);
+    report('surfaces', 1);
+    report('dressing', 0);
+    await painted();
     this.city.dress(this.worldAssets);
     this.character.useReference(this.referenceAssets, this.save.data.appearance);
     this.crowd.useReference(this.referenceAssets, CROWD_LIMIT[this.graphics.quality]);
@@ -1307,7 +1513,13 @@ export class Game {
     this.net.useReference(this.referenceAssets);
     this.lab?.useReference(this.referenceAssets);
     this.boutique.useReference(this.referenceAssets);
+    this.armoury.useReference(this.referenceAssets);
+    this.showroom = new Showroom(this.referenceAssets, this.graphics.scene.environment);
+    this.showroom.handle(element('shop-stage'));
+    this.showroom.handle(element('rack-stage'));
     this.race.useReference(this.referenceAssets);
+    report('dressing', 0.35);
+    await painted();
     buildMedievalVillages(this.city, this.referenceAssets);
     this.homes.useDoors(dressScenery(this.city, this.referenceAssets.scenery));
     this.city.wilds = new WildPlants(
@@ -1316,6 +1528,8 @@ export class Game {
       this.referenceAssets.scenery,
     );
     this.city.wilds.show(this.character.position);
+    report('dressing', 0.75);
+    await painted();
     this.monsters.populate(this.referenceAssets);
     for (const car of this.vehicles) this.referenceAssets.dressVehicle(car);
     if (this.choosesLook)
@@ -1329,17 +1543,21 @@ export class Game {
     element<HTMLButtonElement>('play-button').disabled = false;
     this.camera.update(0, this.vehicle, this.character, this.input, this.city, true, this.starter);
     this.city.updateVisibility(this.position);
-    report(0.95, 'Polishing the paintwork…');
+    report('dressing', 1);
+    report('light', 0);
+    await painted();
     // Shaders and textures are prepared now, while loading, rather than mid-game the
     // first time each thing comes into view (which shows as a hitch).
     this.referenceAssets.clothes.warm(this.graphics.renderer);
     const hide = this.crowd.reference?.revealForWarmup();
     const dry = this.blood.revealForWarmup();
     await this.graphics.renderer.compileAsync(this.graphics.scene, this.graphics.camera);
+    report('light', 0.7);
+    await painted();
     hide?.();
     dry();
     this.graphics.render(0, this.position);
-    report(1, 'Bay City is ready');
+    report('light', 1);
     requestAnimationFrame((time) => this.frame(time));
   }
   /**
@@ -1373,12 +1591,12 @@ export class Game {
    * Into the shared world. A new player's chosen look is kept first (from then on it is
    * fixed). Resolves with what went wrong, or null once in the world.
    */
-  async join(): Promise<string | null> {
+  async join(world = this.world): Promise<string | null> {
+    this.world = world;
     const session = this.session;
     if (!session || this.started || !this.assetsReady) return 'Bay City is not ready yet.';
-    // Hear the crew and players nearby from the start; audio has to begin inside this click.
-    this.net.voice.listen();
-    element<HTMLSelectElement>('voice-chat-mode').value = 'listen';
+    // Hear the crew and players nearby from the start, unless voice chat was turned off.
+    if (this.save.data.voiceChat !== 'off') this.net.voice.listen();
     if (!session.account.profile)
       try {
         session.account = await api.profile(this.character.appearance);
@@ -1386,7 +1604,7 @@ export class Game {
         return reason instanceof ApiError ? reason.message : 'Could not save your look.';
       }
     const welcome = this.awaitWelcome();
-    this.net.connect();
+    this.net.connect(world);
     if (!(await welcome)) {
       this.net.disconnect();
       return 'Could not join the world. Check your connection and try again.';
@@ -1394,6 +1612,11 @@ export class Game {
     this.spawnAtStart();
     this.begin();
     this.social.show();
+    if (element<HTMLInputElement>('passive-mode').checked)
+      this.net.send({ type: 'passive', on: true });
+    // The microphone is open unless they chose otherwise. The browser asks first, and
+    // whoever says no still hears everyone.
+    void this.setVoiceChat(this.save.data.voiceChat);
     this.hud.toast(
       `Welcome to Bay City, ${session.account.username ?? ''}. Your car is parked beside you · Gun shops are on the map.`,
     );
@@ -1476,6 +1699,12 @@ export class Game {
         );
       return;
     }
+    // In the ring there is the sword and nothing else, and before the start not even that.
+    if (this.duel.active) {
+      const moves = ['jump', 'dodge', 'kick', 'style'];
+      if (action === 'interact') this.duel.leave();
+      if (this.duel.still ? action !== 'style' : !moves.includes(action)) return;
+    }
     // A passenger only gets in and out and looks around; on a bike's pillion or aboard an
     // aircraft they can also pick a weapon and reload it.
     const pillion = !!this.riding?.open && (action.startsWith('weapon') || action === 'reload');
@@ -1510,6 +1739,19 @@ export class Game {
         }
         this.character.equip(slot);
       }
+    } else if (action === 'kick' && !this.vehicle && !this.riding) {
+      if (!this.climb.active && !this.boarding.active) this.character.kick();
+    } else if (action === 'style' && this.vehicle) {
+      if (this.vehicle.kind !== 'taxi') return;
+      if (this.net.coop) return this.hud.toast('Finish the job with your crew first');
+      this.taxi.toggle(this.vehicle);
+    } else if (action === 'style' && !this.vehicle && !this.riding) {
+      const { melee, arsenal } = this.character;
+      if (arsenal.weapon.kind !== 'sword') return;
+      melee.style = (melee.style + 1) % STYLES.length;
+      const style = STYLES[melee.style]!;
+      this.audio.swing();
+      this.hud.toast(`${style.name} style · ${style.about}`);
     } else if (action === 'reload' && this.race.recover()) return;
     else if (action === 'reload' && !this.vehicle) this.character.arsenal.reload();
     else if (action === 'jump' && !this.vehicle) this.jump();
@@ -1523,6 +1765,17 @@ export class Game {
       if (this.character.dodge(this.input, this.camera.angle + this.input.orbit)) this.audio.roll();
     }
   }
+  private wound = 0;
+  /** The bar for a held blow, and the sound of winding it up. */
+  private windUp() {
+    const { charge, perfect } = this.character.melee;
+    this.hud.charge(charge, perfect);
+    const stage = charge === null ? 0 : perfect ? 2 : charge > CHARGE.perfect[1] ? 3 : 1;
+    if (stage === this.wound) return;
+    if (stage === 1) this.audio.windUp(CHARGE.perfect[0]);
+    if (stage === 2) this.audio.ready();
+    this.wound = stage;
+  }
   /** The player's blow swinging through and landing, at its moment in the animation. */
   private melee() {
     const character = this.character,
@@ -1531,11 +1784,13 @@ export class Game {
     if (!move || !events) return;
     const weapon = character.arsenal.weapon;
     if (events & WHOOSH) {
-      if (move.heavy) this.audio.swing(true);
+      if (move.bare) this.audio.swing(!!move.heavy);
+      else if (move.heavy) this.audio.swing(true);
       else this.audio.attack(weapon);
     }
     if (!(events & STRIKE)) return;
-    const sword = weapon.kind === 'sword';
+    const sword = weapon.kind === 'sword' && !move.bare;
+    const { critical } = character.melee;
     this.wounds.cause = sword ? 'blade' : 'fist';
     const hits = this.combat.strike(
       character,
@@ -1547,11 +1802,32 @@ export class Game {
     );
     this.wounds.cause = 'bullet';
     if (!hits) return;
-    this.audio.impact('body');
+    this.audio.blow(sword, critical ? 1.5 : move.heavy ? 1 : 0.6);
+    this.combat.critical = critical;
     // The blow bites: a beat of stillness and a jolt, more for a heavy one.
-    character.melee.hitStop = move.heavy ? 0.11 : sword ? 0.075 : 0.05;
-    this.camera.shake(move.heavy ? 0.55 : sword ? 0.32 : 0.2);
+    character.melee.hitStop = critical ? 0.19 : move.heavy ? 0.11 : sword ? 0.075 : 0.05;
+    this.camera.shake(critical ? 0.75 : move.heavy ? 0.5 : sword ? 0.3 : 0.2);
+    this.camera.punch(critical ? 11 : move.heavy ? 5 : 2);
+    if (!critical) return;
+    this.audio.critical();
+    this.hud.flourish('CRITICAL');
+    const at = character.position;
+    this.spot.set(
+      at.x - Math.sin(character.angle) * 1.3,
+      at.y + 1,
+      at.z - Math.cos(character.angle) * 1.3,
+    );
+    this.combat.effects.sparks(this.spot, 0, 0, 16, 6);
   }
+  /** The controls with nobody at them, for when the player has to stand still. */
+  private readonly idle: Input = Object.create(this.input, {
+    throttle: { value: 0 },
+    steer: { value: 0 },
+    boost: { value: false },
+    aiming: { value: false },
+    firing: { value: false },
+    has: { value: () => false },
+  }) as Input;
   /** Space: jump, leap at a trunk in front to catch hold of it, or push off a tree. */
   private jump() {
     // Half out of the car already: they jump clear.
@@ -1952,6 +2228,7 @@ export class Game {
     }
     arsenal.buy(slot);
     const rounds = kit ? arsenal.addAmmo(slot, packRounds(slot, 2)) : 0;
+    if (kit) this.audio.loaded();
     this.character.equip(slot);
     this.audio.cash();
     this.hud.toast(
@@ -2042,7 +2319,7 @@ export class Game {
   /** Is a police car or an officer within `range` of the player, with a clear view? */
   private policeSee(range: number) {
     const target = this.focus;
-    if (this.police.sees(target)) return true;
+    if (this.police.sees(target) || this.airPolice.sees(target)) return true;
     const eye = this.witnessEye,
       look = this.witnessLook;
     const sees = (x: number, y: number, z: number) => {
@@ -2090,6 +2367,7 @@ export class Game {
       return;
     }
     if (!this.vehicle && this.crewPlay.interact()) return;
+    if (this.duel.interact()) return;
     if (
       !this.vehicle &&
       this.homes.interact(this.character.position, this.elapsed, this.cash, (text) =>
@@ -2348,7 +2626,7 @@ export class Game {
     power: number,
   ) {
     this.audio.cannon(from.distanceTo(this.graphics.camera.position));
-    this.combat.flash(from);
+    this.combat.effects.muzzle(from, way);
     this.combat.shell(from, way, {
       character: this.character,
       crowd: this.crowd,
@@ -2372,7 +2650,11 @@ export class Game {
       if (this.shellGap.lengthSq() - t * t < reach * reach)
         nearest = Math.max(0, Math.min(nearest, t - reach * 0.6));
     };
-    for (const car of [...this.vehicles, ...this.net.copCars])
+    for (const car of [
+      ...this.vehicles,
+      ...this.net.copCars,
+      ...this.airPolice.crafts.map((c) => c.car),
+    ])
       if (car.mesh.parent && !(mine && car === this.vehicle))
         meet(car.position, 1, car.armor ? 2 : car.air ? 1.9 : 1.3);
     if (!mine && !this.vehicle && !this.riding) meet(this.character.position, 0.8, 0.6);
@@ -2426,6 +2708,10 @@ export class Game {
       for (const car of this.net.copCars)
         if (car.armor && gap(car) < 3.5)
           this.net.hitArmor(car.position.x, car.position.z, gap(car) < 1);
+    if (mine) {
+      const down = this.airPolice.blast(at, 230);
+      if (down.length) this.hurtCraft(() => true);
+    }
     const flying = this.vehicle?.air;
     if (flying && live && !mine && gap(this.vehicle!) < 5)
       flying.damage(gap(this.vehicle!) < 1.5 ? 65 : 30);
@@ -2477,14 +2763,11 @@ export class Game {
     else this.leaveDriverSeat();
   }
   /**
-   * Out of a moving car: over and over along the road, hurt more the faster it went. The
-   * car rolls on by itself; a passenger's car is still being driven.
+   * Out of a moving car: they roll over sideways, clear of it, and get up where they let
+   * go. The car rolls on by itself; a passenger's car is still being driven.
    */
   private jumpOut(car: Vehicle, side: 1 | -1) {
     const speed = Math.abs(car.speed);
-    const heading = Math.sign(car.speed) || 1;
-    const vx = -Math.sin(car.angle) * speed * heading,
-      vz = -Math.cos(car.angle) * speed * heading;
     if (car.netId && this.net.online) this.net.exit(car.netId, this.pose(car));
     if (side < 0) {
       this.vehicle = null;
@@ -2508,10 +2791,10 @@ export class Game {
       character.position.z,
       car.position.y + 0.4,
     );
-    character.angle = car.angle;
     character.mesh.visible = true;
     if (car.air && car.position.y > ground + 2.5) {
       // Out into the air: it is a long way down.
+      character.angle = car.angle;
       character.position.y = car.position.y + 0.3;
       character.grounded = false;
       character.verticalSpeed = car.verticalSpeed;
@@ -2522,9 +2805,9 @@ export class Game {
       return;
     }
     character.position.y = ground + 0.3;
-    character.bail(vx + side * cos * 1.8, vz - side * sin * 1.8);
-    // Walking pace is a stumble; at highway speed it can kill.
-    character.vitals.damage(Math.max(0, speed - 8) * 2.1, 'fall');
+    // Away from the car and up again right here; only the car goes on down the road.
+    character.bail(car.angle, side, speed);
+    this.audio.impact('body');
     this.camera.glide();
     this.input.clear();
     this.nearby = null;
@@ -2675,6 +2958,9 @@ export class Game {
   }
   /** What E or Q does at the car nearby. */
   private carPrompt(): { key: string; text: string } | null {
+    const cab = this.vehicle;
+    if (cab?.kind === 'taxi' && !this.taxi.on && !this.net.coop && Math.abs(cab.speed) < 3)
+      return { key: 'T', text: 'Go on duty · carry fares for money' };
     const car = this.nearby;
     if (!car || this.vehicle || this.riding || this.boarding.active) return null;
     const driven = !car.parked && !car.netId && this.traffic.drivers.some((d) => d.vehicle === car);
@@ -2773,6 +3059,7 @@ export class Game {
     this.progressed();
     this.wanted.clear();
     this.police.reset();
+    this.airPolice.reset();
     this.dialogue.clear();
     return fee;
   }
@@ -2821,7 +3108,7 @@ export class Game {
         .sort(
           (a, b) => distance2D(a.entrance, this.position) - distance2D(b.entrance, this.position),
         )[0];
-      this.respawnTimer = 3;
+      this.respawnTimer = REST + DISSOLVE + 0.6;
       this.cancelBoarding();
       this.input.clear();
       if (this.vehicle?.air && !this.vehicle.air.grounded) {
@@ -2843,8 +3130,11 @@ export class Game {
     // On foot the body falls the way it was hit, and lies there.
     if (!this.vehicle) this.character.tumbleFrame(dt, this.city);
     this.respawnTimer = Math.max(0, this.respawnTimer - dt);
+    // They lie where they fell for a while, then fade away.
+    this.character.avatar?.fade((DISSOLVE + 0.6 - this.respawnTimer) / DISSOLVE);
     if (!this.respawnTimer) {
       const entrance = this.deathHospital.entrance;
+      this.character.avatar?.fade(0);
       if (this.vehicle?.netId) this.net.exit(this.vehicle.netId, this.pose(this.vehicle));
       this.vehicle = null;
       this.character.position.set(
@@ -3013,6 +3303,8 @@ export class Game {
     ]) {
       const rival = this.race.rival(other);
       if (other === car || other === this.riding) continue;
+      // The chase does its own ramming (Police.collide).
+      if (this.police.units.some((unit) => unit.car === other)) continue;
       if (!rival && this.traffic.vehicles.includes(other)) continue;
       if (distance2D(car.position, other.position) > car.length + other.length) continue;
       if (Math.abs(car.position.y - other.position.y) > 2) continue;
@@ -3045,7 +3337,7 @@ export class Game {
     if (this.climb.active && (this.character.vitals.dead || this.vehicle || this.riding))
       this.climb.release(this.character, 0, 0, 0);
     this.combat.update(dt);
-    this.city.props.update(dt);
+    this.city.props.update(dt, this.focus);
     this.city.update(dt);
     const recovering = this.started && this.handleDeath(dt);
     this.prompt = null;
@@ -3063,6 +3355,7 @@ export class Game {
             : this.race.controls(this.input),
           this.city,
         );
+        this.speedBefore = this.vehicle.speed;
         // Before the bump pushes the cars apart and takes the speed off.
         this.ramPolice(this.vehicle);
         const hitCar =
@@ -3070,10 +3363,13 @@ export class Game {
           this.resolveExtraVehicles();
         this.police.collide(this.vehicle);
         // Crashes are cosmetic for the driver: only the sound plays, health is untouched.
-        if ((hitBuilding || hitCar) && this.vehicle.collisionCooldown <= 0) {
-          this.audio.collision();
-          this.vehicle.collisionCooldown = 0.5;
-        }
+        if ((hitBuilding || hitCar) && this.vehicle.collisionCooldown <= 0)
+          this.crashed(
+            this.vehicle,
+            hitBuilding ? this.vehicle.impact : Math.abs(this.speedBefore),
+          );
+        else if (this.vehicle.scraping && this.vehicle.collisionCooldown <= 0)
+          this.scraped(this.vehicle);
         if (this.vehicle.air?.wrecked) {
           this.wreck(this.vehicle);
           return;
@@ -3090,6 +3386,7 @@ export class Game {
         const car = this.vehicle;
         this.character.position.set(car.position.x, car.position.y + 0.3, car.position.z);
         this.tankGun(car);
+        this.flares(car);
         // Last: this may put them out on the street.
         if (this.stopping) this.pullUp(dt, car);
       } else if (this.riding) {
@@ -3130,16 +3427,20 @@ export class Game {
         const look = this.camera.angle + this.input.orbit;
         if (this.climb.active)
           this.climbed(this.climb.update(dt, this.input, this.character, this.city, look));
-        else this.character.update(dt, this.input, this.city, look);
+        else this.character.update(dt, this.duel.still ? this.idle : this.input, this.city, look);
         // Both hands are on the tree while climbing; sitting on a branch frees them.
         const free = !this.climb.active || this.climb.perched;
         const trigger =
-          free && !this.character.vitals.dead && (this.input.firing || this.input.has('KeyF'));
+          free &&
+          !this.duel.still &&
+          !this.character.vitals.dead &&
+          (this.input.firing || this.input.has('KeyF'));
         // On the ground, blades and fists fight in timed blows; up a tree, a plain jab.
         const fighting = meleeWeapon(this.character.arsenal.weapon) && !this.climb.active;
         if (fighting) {
           this.character.arsenal.update(dt, false);
-          if (trigger) this.character.attack();
+          this.character.attack(trigger, dt);
+          this.windUp();
           this.melee();
         } else if (this.character.arsenal.update(dt, trigger)) this.shoot();
         if (this.character.arsenal.dry) {
@@ -3164,11 +3465,12 @@ export class Game {
       if (this.lab) this.lab.away = !!this.net.coop?.guest;
       this.lab?.update(dt, this.labContext());
       this.boutique.update(this.position);
+      this.armoury.update(this.position);
       const crew = this.riding
         ? null
         : this.session
-          ? this.crewPlay.prompt(!!this.vehicle)
-          : this.race.practice.prompt();
+          ? this.crewPlay.prompt()
+          : (this.race.practice.prompt() ?? this.duel.prompt());
       const labPrompt =
         this.vehicle || this.riding ? null : (this.lab?.prompt(this.character.position) ?? null);
       this.prompt =
@@ -3214,7 +3516,18 @@ export class Game {
     if (this.started && !recovering) {
       this.monsters.update(dt, this.character, this.position, this.vehicle);
       this.police.update(dt, this.character, this.vehicle, this.elapsed);
-      const lost = this.wanted.update(dt, this.police.sees(this.focus));
+      this.airPolice.update(
+        dt,
+        this.wanted.level,
+        this.police.heat,
+        this.character,
+        this.vehicle,
+        this.graphics.night,
+      );
+      const lost = this.wanted.update(
+        dt,
+        this.police.sees(this.focus) || this.airPolice.sees(this.focus),
+      );
       if (lost) {
         this.hud.banner(
           'LOST THEM',
@@ -3229,7 +3542,10 @@ export class Game {
       this.arrests(dt);
       this.crewPlay.update(dt);
       this.race.update(dt);
+      this.duel.update(dt);
       this.updateWaypoint(dt);
+      if (this.net.coop) this.taxi.stop('Off duty for the job');
+      this.taxi.update(dt, this.vehicle, this.graphics.camera);
       this.ambient(dt);
       this.shouts();
     }
@@ -3245,6 +3561,7 @@ export class Game {
     );
     this.shareBrawl(dt);
     this.dialogue.update(dt);
+    this.combat.effects.update(dt, this.graphics.camera.position, 1 - this.graphics.night * 0.85);
     this.effects.update(dt, this.vehicle, this.input.brake, this.graphics.atmosphere === 'night');
   }
   /** Lamps and benches in the way of other players' cars go down here as they did there. */
@@ -3252,6 +3569,73 @@ export class Game {
     for (const car of this.vehicles)
       if (car.netId && !car.controlled && !car.coasting && Math.abs(car.speed) > 5)
         this.city.props.resolveFootprint(car.footprint(), car.speed, car.angle);
+  }
+  private speedBefore = 0;
+  private readonly spot = new THREE.Vector3();
+  /** The player's car hit something squarely, `force` m/s into it. */
+  private crashed(car: Vehicle, force: number) {
+    this.taxi.bumped(force);
+    car.collisionCooldown = 0.45;
+    this.audio.crash(force);
+    this.camera.shake(Math.min(0.75, 0.08 + force * 0.022));
+    if (force < 5) return;
+    const way = Math.sign(this.speedBefore) || 1,
+      sin = -Math.sin(car.angle) * way,
+      cos = -Math.cos(car.angle) * way;
+    this.spot.set(
+      car.position.x + (sin * car.length) / 2,
+      car.position.y + 0.7,
+      car.position.z + (cos * car.length) / 2,
+    );
+    this.combat.effects.sparks(this.spot, -sin, -cos, 6 + force * 0.7, 5 + force * 0.2);
+    this.combat.effects.dust(this.spot, 3 + force * 0.2, 1.6);
+  }
+  /** Rubbing along a wall: paint and sparks, no bounce. */
+  private scraped(car: Vehicle) {
+    car.collisionCooldown = 0.14;
+    this.audio.scrape(Math.abs(car.speed));
+    if (Math.abs(car.speed) < 6) return;
+    for (const side of [-1, 1]) {
+      this.spot.set(
+        car.position.x + Math.cos(car.angle) * car.halfWidth * side,
+        car.position.y + 0.6,
+        car.position.z - Math.sin(car.angle) * car.halfWidth * side,
+      );
+      // Only on the side that has the wall.
+      const probe = { x: this.spot.x, z: this.spot.z };
+      if (this.city.collision.resolve(probe, 0.3, car.position.y))
+        this.combat.effects.sparks(this.spot, 0, 0, 5, 4);
+    }
+  }
+  /** A lamp post or a bin run down: heard and seen where it is. */
+  private propNoise(noise: PropNoise) {
+    const eye = this.graphics.camera.position;
+    const volume = 1 / (1 + Math.hypot(noise.x - eye.x, noise.z - eye.z) / 22);
+    const pole = noise.kind === 'lamp' || noise.kind === 'signal';
+    if (volume < 0.08) return;
+    this.spot.set(noise.x, noise.y, noise.z);
+    const dx = -Math.sin(noise.heading),
+      dz = -Math.cos(noise.heading);
+    const wood = noise.kind === 'bench';
+    if (noise.what === 'hit') {
+      this.audio.struck(pole, wood, noise.force, volume);
+      if (!wood) this.combat.effects.sparks(this.spot, dx, dz, 8 + noise.force * 0.6, 8);
+      if (
+        this.vehicle &&
+        Math.hypot(noise.x - this.vehicle.position.x, noise.z - this.vehicle.position.z) < 6
+      )
+        this.camera.shake(Math.min(0.6, (pole ? 0.18 : 0.08) + noise.force * 0.012));
+    } else if (noise.what === 'land') {
+      this.audio.clatter(pole, wood, noise.force, volume);
+      const reach = pole ? 6 : 0;
+      this.spot.x += dx * reach;
+      this.spot.z += dz * reach;
+      this.combat.effects.dust(this.spot, pole ? 7 : 3, 1.6);
+      if (pole) this.combat.effects.sparks(this.spot, dx, dz, 8, 4);
+    } else {
+      this.audio.scrape(noise.force, volume);
+      if (!wood) this.combat.effects.sparks(this.spot, dx, dz, 3, 5);
+    }
   }
   /** Brake to a stop, then get out. */
   private pullUp(dt: number, car: Vehicle) {
@@ -3380,6 +3764,21 @@ export class Game {
         title: unit.car.name,
         detail: 'After you. Break line of sight to lose them.',
       });
+    for (const { car, kind, falling } of this.airPolice.crafts)
+      if (!falling)
+        blips.push({
+          x: car.position.x,
+          z: car.position.z,
+          color: flash,
+          dot: true,
+          edge: true,
+          title: car.name,
+          detail:
+            kind === 'policejet'
+              ? 'A jet after you. Turn hard, and save your flares for its missiles.'
+              : 'A helicopter after you. It cannot see through a roof.',
+        });
+    blips.push(...this.taxi.blips());
     for (const officer of this.police.officers)
       if (officer.mode !== 'dead')
         blips.push({
@@ -3436,13 +3835,17 @@ export class Game {
     this.routeTimer = 0.5;
     const marker = this.minimap.waypoint;
     const crew = this.crewPlay.target;
-    const goal = marker ?? crew ?? null;
+    const fare = this.taxi.target;
+    const goal = marker ?? crew ?? fare ?? null;
     if (!goal || distance2D(this.position, goal) < 12) {
       this.minimap.setRoute(null);
       return;
     }
-    this.roads ??= new RoadGraph(this.city.countryRoads);
-    this.minimap.setRoute(this.roads.route(this.position, goal), marker ? '#e07dff' : CREW_COLOR);
+    this.roads ??= this.police.roads;
+    this.minimap.setRoute(
+      this.roads.route(this.position, goal),
+      marker ? '#e07dff' : crew ? CREW_COLOR : TAXI_COLOR,
+    );
   }
   private frame(time: number) {
     if (!this.running) return;
@@ -3492,6 +3895,7 @@ export class Game {
     }
     this.revealClimber();
     if (this.session) this.updateOnline(dt);
+    this.updateOwnMark(dt);
     // A pillion gunner has the crosshair and ammunition, as on foot; other passengers do not.
     this.hud.updateVitals(
       this.character,
@@ -3501,6 +3905,7 @@ export class Game {
     );
     const car = this.vehicle ?? this.riding;
     this.audio.rotor(frozen ? null : this.nearestRotor());
+    this.audio.jet(frozen ? { near: 0, closing: 0 } : this.nearestJet());
     this.audio.update(
       car?.speed ?? (this.character.dive ? this.character.verticalSpeed * 1.6 : 0),
       !!this.vehicle && this.input.throttle > 0,
@@ -3517,7 +3922,13 @@ export class Game {
     this.cullVehicles();
     this.roadDrivers.update(this.drivenCars(), this.graphics.camera.position, frozen ? 0 : dt);
     this.city.updateVisibility(this.position);
-    if (!frozen || this.graphics.needsRender) this.graphics.render(frozen ? 0 : dt, this.position);
+    if (this.showroom?.open)
+      this.showroom.render(dt, this.graphics.renderer, {
+        right: 400,
+        bottom: this.rack.open ? 160 : 120,
+      });
+    else if (!frozen || this.graphics.needsRender)
+      this.graphics.render(frozen ? 0 : dt, this.position);
     this.uiTimer += dt;
     this.saveTimer += dt;
     if (this.uiTimer > 0.1) {
@@ -3528,8 +3939,14 @@ export class Game {
         this.city.district(this.position),
         this.character.vitals.dead ? null : this.carPrompt(),
       );
-      this.hud.prompt(this.character.vitals.dead ? null : this.prompt);
+      const offered =
+        this.session && !this.character.vitals.dead && !this.riding && !this.social.panel
+          ? this.crewPlay.offer(!!this.vehicle)
+          : null;
+      this.missionCard.offer(offered);
+      this.hud.prompt(this.character.vitals.dead || offered ? null : this.prompt);
       this.hud.money(this.cash);
+      this.hud.taxi(this.taxi.meter);
       this.hud.held(this.loot + this.crewHeld);
       this.hud.wanted(this.wanted.level, this.wanted.searching);
       if (
@@ -3580,12 +3997,33 @@ export class Game {
         this.net.copCars.filter((car) => Math.abs(car.speed) > 0.6),
       );
   }
+  /** The nearest of the police's jets: how loud, and how fast it is coming. */
+  private nearestJet() {
+    const eye = this.graphics.camera.position;
+    let near = 0,
+      closing = 0;
+    for (const car of [...this.airPolice.crafts.map((c) => c.car), ...this.net.copCars]) {
+      if (car.kind !== 'policejet') continue;
+      const distance = car.position.distanceTo(eye);
+      const loud = 1 / (1 + (distance / 85) ** 1.5);
+      if (loud <= near) continue;
+      near = loud;
+      closing =
+        (car.previousPosition.distanceTo(eye) - distance) /
+        Math.max(1, car.previousPosition.distanceTo(car.position));
+    }
+    return { near, closing };
+  }
   /** The loudest aircraft around: how near, how fast it turns and how hard it works. */
   private nearestRotor(): RotorSound | null {
     let best: RotorSound | null = null;
     const eye = this.graphics.camera.position;
-    for (const car of this.vehicles) {
-      if (!car.air || car.air.power < 0.02) continue;
+    for (const car of [
+      ...this.vehicles,
+      ...this.airPolice.crafts.map((c) => c.car),
+      ...this.net.copCars,
+    ]) {
+      if (!car.air || car.kind === 'policejet' || car.air.power < 0.02) continue;
       const own = car === this.vehicle || car === this.riding;
       const near = own ? 1 : 1 / (1 + (car.position.distanceTo(eye) / 28) ** 1.4);
       if (near < 0.02 || (best && best.near > near)) continue;
@@ -3634,33 +4072,49 @@ export class Game {
       (id) => this.net.positionOf(id),
       (id) => this.net.isCrewmate(id),
     );
-    const marker = this.minimap.waypoint;
-    this.waypointBeacon.visible = !!marker && distance2D(marker, this.position) > 25;
-    if (marker)
-      this.waypointBeacon.position.set(
-        marker.x,
-        this.city.groundAt(marker.x, marker.z, 50) + 44,
-        marker.z,
-      );
-    const target = this.net.coop?.target;
+    const coop = this.net.coop,
+      target = coop?.target;
     // A race lines up where its marker stands: its light would be in everyone's eyes.
-    const lined =
-      this.net.coop?.id === 'race' && !!target && distance2D(target, this.position) < 45;
-    // A gate shows itself, and nobody can pick out a coat through a pillar of light.
-    const plain = this.net.coop?.marks?.some((m) => m.gate || m.prop === 'podium');
-    this.coopBeacon.visible = !!target && !lined && !plain;
-    if (target) {
-      this.coopBeacon.position.set(
-        target.x,
-        this.city.groundAt(target.x, target.z, 50) + 40,
-        target.z,
+    const lined = coop?.id === 'race' && !!target && distance2D(target, this.position) < 45;
+    // A gate shows itself, and nobody can pick out a coat through a marker.
+    const plain = coop?.marks?.some((m) => m.gate || m.prop === 'podium');
+    if (!target || lined || plain) this.coopMark.hide();
+    else
+      this.coopMark.show(
+        { x: target.x, y: this.city.groundAt(target.x, target.z, 50), z: target.z },
+        {
+          icon: missionIcon(coop!.id),
+          color: CREW_COLOR,
+          title: coop!.title,
+          detail: 'Your crew is headed here',
+          radius: target.radius * 0.4,
+        },
       );
-      this.coopBeacon.scale.set(
-        Math.min(6, target.radius * 0.2),
-        1,
-        Math.min(6, target.radius * 0.2),
+    this.coopMark.update(dt, camera);
+    this.net.plates(
+      dt,
+      camera,
+      this.vehicle ?? this.riding,
+      !!(this.vehicle ?? this.riding)?.inSeatView,
+      (point) => {
+        const way = this.witnessLook.copy(point).sub(camera.position);
+        const distance = way.length();
+        if (distance < 2) return false;
+        way.divideScalar(distance);
+        return this.city.rayDistance(camera.position, way, distance) < distance - 1;
+      },
+    );
+  }
+  /** The marker the player put on the map, solo or online. */
+  private updateOwnMark(dt: number) {
+    const marker = this.minimap.waypoint;
+    if (!marker || distance2D(marker, this.position) < 20) this.ownMark.hide();
+    else
+      this.ownMark.show(
+        { x: marker.x, y: this.city.groundAt(marker.x, marker.z, 50), z: marker.z },
+        { icon: 'marker', color: '#e07dff', title: 'Your marker', radius: 3 },
       );
-    }
+    this.ownMark.update(dt, this.graphics.camera);
   }
   private readonly listenerForward = new THREE.Vector3();
   /**
@@ -3669,6 +4123,8 @@ export class Game {
    */
   private shoot(from?: THREE.Vector3) {
     const weapon = this.character.arsenal.weapon;
+    this.combat.critical = false;
+    const hits = this.combat.landed;
     this.combat.fire(
       this.character,
       this.graphics.camera,
@@ -3678,6 +4134,11 @@ export class Game {
       from,
     );
     this.audio.attack(weapon);
+    // A hit is heard and felt: a dull tick back from the target, and the view leaning in.
+    if (this.combat.landed > hits) {
+      this.audio.tick(this.combat.lastHit !== 'HIT');
+      this.camera.punch(this.combat.lastHit === 'HIT' ? 0.8 : 2.5);
+    }
     if (!weapon.magazine) return;
     const at = this.character.position;
     this.lastShot = this.elapsed;

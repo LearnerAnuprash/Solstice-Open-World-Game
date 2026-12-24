@@ -212,7 +212,7 @@ export class Arsenal {
     const weapon = WEAPONS[slot];
     if (!Number.isInteger(slot) || !weapon) return false;
     if (weapon.kind === 'fists') return true;
-    if (weapon.kind === 'sword') return weapon.level <= this.level;
+    if (weapon.kind === 'sword') return weapon.level <= this.level || this.lent?.slot === slot;
     return this.owned.has(slot);
   }
   /** Everything to hand, in hotbar order. */

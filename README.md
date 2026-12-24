@@ -15,7 +15,7 @@
 
 Solstice is an open-world game that runs in your browser. Drive along the waterfront, walk into shops, banks and apartments, rob a vault and lose the police, climb to the rooftops, explore mountains and forests, or hunt creatures in medieval villages to unlock swords. Play solo, or sign in and share the city with other players.
 
-Fly helicopters and planes from the airport, or gather a crew for fifteen missions where everyone has a part: one reads the order while another mixes the chemicals, one spots while another shoots, and one flies while the rest watch the radar. Missions need a crew of two or more (the bank job takes three). Press P to invite someone and J to see them all.
+Fly helicopters and planes from the airport, or gather a crew for sixteen missions where everyone has a part: one reads the order while another mixes the chemicals, one spots while another shoots, and one flies while the rest watch the radar. Missions need a crew of two or more (the bank job takes three), registered as a team with a name of its own. Press P to invite someone and J to see them all.
 
 ### Play
 
@@ -41,8 +41,11 @@ npm run dev
 | Q                  | Ride along as a passenger (online). Behind the rider on a bike, pick a gun and shoot in any direction                                                                                    |
 | Y                  | Join a crew that invites you. In your car at a race's start line, start the race                                                                                                         |
 | Mouse              | Look around                                                                                                                                                                              |
-| Right mouse (hold) | Aim, look through the sniper scope, or guard with a sword or fists                                                                                                                       |
-| Left mouse / F     | Shoot or strike (hold for a combo)                                                                                                                                                       |
+| Right mouse (hold) | Aim, look through the sniper scope, or guard with a sword or fists. Raise your guard just before a blow lands to parry it                                                                |
+| Left mouse         | Shoot or strike. Hold to charge a blow and let go in the gold for a critical hit; click in rhythm for combos                                                                             |
+| Z                  | Kick                                                                                                                                                                                     |
+| T                  | Change sword style. In a taxi, go on or off duty: one paid fare after another                                                                                                            |
+| F                  | Strike. In a helicopter or plane, drop flares against missiles                                                                                                                           |
 | X                  | Dodge roll                                                                                                                                                                               |
 | Mouse wheel        | Switch between the weapons you carry                                                                                                                                                     |
 | 1 to 9             | Pick a weapon you carry (1 is always your fists)                                                                                                                                         |
@@ -73,7 +76,7 @@ How the game works, and how to build and deploy it: [AGENTS.md](AGENTS.md). Cred
 
 Solstice 是一款在浏览器中运行的开放世界游戏。你可以沿着海滨驾车，走进商店、银行和公寓，抢劫金库并甩掉警察，爬上屋顶，探索高山和森林，或者在中世纪村庄里猎杀怪物来解锁宝剑。可以单人游玩，也可以登录后与其他玩家共享同一座城市。
 
-你还可以从机场驾驶直升机和飞机，或者组队完成十五个任务，每个人都有自己的分工：一人念顺序，另一人调配药剂；一人观察，另一人射击；一人驾驶，其他人留意雷达。任务需要两人或以上的队伍（银行劫案需要三人）。按 P 邀请玩家，按 J 查看所有任务。
+你还可以从机场驾驶直升机和飞机，或者组队完成十六个任务，每个人都有自己的分工：一人念顺序，另一人调配药剂；一人观察，另一人射击；一人驾驶，其他人留意雷达。任务需要两人或以上的队伍（银行劫案需要三人），出发前先给队伍取名登记。按 P 邀请玩家，按 J 查看所有任务。
 
 ### 开始游玩
 
@@ -99,8 +102,11 @@ npm run dev
 | Q                | 作为乘客搭车（在线）。坐在摩托车后座时，可以拿出枪朝任意方向射击                                                              |
 | Y                | 接受队伍邀请；开车停在赛车起点时，开始比赛                                                                                    |
 | 移动鼠标         | 环顾四周                                                                                                                      |
-| 按住鼠标右键     | 瞄准、使用狙击镜，或用剑或拳头格挡                                                                                            |
-| 鼠标左键 / F     | 射击或攻击（按住可连击）                                                                                                      |
+| 按住鼠标右键     | 瞄准、使用狙击镜，或用剑或拳头格挡。在对方击中前一刻举起格挡即可招架                                                          |
+| 鼠标左键         | 射击或攻击。按住蓄力，在金色区间松开即可打出暴击；有节奏地点击可连击                                                          |
+| Z                | 踢击                                                                                                                          |
+| T                | 切换剑术流派；在出租车里开始或停止接单，一单接一单赚车费                                                                      |
+| F                | 攻击；在直升机或飞机上投放干扰弹躲避导弹                                                                                      |
 | X                | 翻滚闪避                                                                                                                      |
 | 鼠标滚轮         | 切换携带的武器                                                                                                                |
 | 1 到 9           | 选择携带的武器（1 始终是拳头）                                                                                                |
@@ -131,7 +137,7 @@ npm run dev
 
 Solstice ब्राउजरमै चल्ने खुला संसारको खेल हो। समुद्र किनारको सडकमा गाडी चलाउनुहोस्, पसल, बैंक र अपार्टमेन्टभित्र जानुहोस्, बैंकको भल्ट लुटेर प्रहरीलाई छल्नुहोस्, घरका छतमा चढ्नुहोस्, पहाड र जङ्गल घुम्नुहोस्, वा मध्ययुगीन गाउँहरूमा राक्षसहरूको सिकार गरेर तरबार अनलक गर्नुहोस्। एक्लै खेल्न सकिन्छ, वा साइन इन गरेर अरू खेलाडीसँग एउटै सहरमा खेल्न सकिन्छ।
 
-विमानस्थलबाट हेलिकप्टर र विमान उडाउनुहोस्, वा टोली बनाएर पन्ध्रवटा मिसन खेल्नुहोस्, जहाँ सबैको आफ्नै काम हुन्छ: एउटाले क्रम पढ्छ र अर्कोले रसायन मिसाउँछ, एउटाले हेर्छ र अर्कोले गोली चलाउँछ, एउटाले उडाउँछ र अरूले रडार हेर्छन्। मिसनका लागि दुई वा बढी जनाको टोली चाहिन्छ (बैंक लुट्न तीन जना)। निम्तो दिन P र सबै मिसन हेर्न J थिच्नुहोस्।
+विमानस्थलबाट हेलिकप्टर र विमान उडाउनुहोस्, वा टोली बनाएर सोह्रवटा मिसन खेल्नुहोस्, जहाँ सबैको आफ्नै काम हुन्छ: एउटाले क्रम पढ्छ र अर्कोले रसायन मिसाउँछ, एउटाले हेर्छ र अर्कोले गोली चलाउँछ, एउटाले उडाउँछ र अरूले रडार हेर्छन्। मिसनका लागि दुई वा बढी जनाको टोली चाहिन्छ (बैंक लुट्न तीन जना), र सुरु गर्नुअघि टोलीको नाम दर्ता गर्नुपर्छ। निम्तो दिन P र सबै मिसन हेर्न J थिच्नुहोस्।
 
 ### कसरी खेल्ने
 
@@ -157,8 +163,11 @@ npm run dev
 | Q                          | यात्रु भएर गाडीमा बस्ने (अनलाइन)। मोटरसाइकलको पछाडिको सिटमा बसेर बन्दुक निकालेर जुनसुकै दिशामा गोली चलाउन सकिन्छ                                                              |
 | Y                          | टोलीको निमन्त्रणा स्वीकार गर्ने। दौडको सुरु रेखामा गाडीभित्र हुँदा दौड सुरु गर्ने                                                                                                |
 | माउस चलाउने                 | वरिपरि हेर्ने                                                                                                                                                        |
-| माउसको दायाँ बटन (थिचिराख्ने) | निसाना लगाउने, स्नाइपर स्कोप हेर्ने, वा तरबार वा मुक्काले बचाउ गर्ने                                                                                                         |
-| माउसको बायाँ बटन / F        | गोली हान्ने वा प्रहार गर्ने (लगातार प्रहारका लागि थिचिराख्नुहोस्)                                                                                                          |
+| माउसको दायाँ बटन (थिचिराख्ने) | निसाना लगाउने, स्नाइपर स्कोप हेर्ने, वा तरबार वा मुक्काले बचाउ गर्ने। प्रहार लाग्नु ठीक अघि बचाउ उठाउँदा प्रहार पन्छाइन्छ                                                           |
+| माउसको बायाँ बटन            | गोली हान्ने वा प्रहार गर्ने। थिचिराखेर शक्ति जम्मा गर्ने र सुनौलो भागमा छोड्दा क्रिटिकल प्रहार हुन्छ; तालमा क्लिक गर्दा लगातार प्रहार हुन्छ                                            |
+| Z                          | लात हान्ने                                                                                                                                                          |
+| T                          | तरबारको शैली बदल्ने। ट्याक्सीमा काम सुरु वा बन्द गर्ने: एकपछि अर्को यात्रु, हरेकको भाडा पाइन्छ                                                                                   |
+| F                          | प्रहार गर्ने। हेलिकप्टर वा विमानमा मिसाइलबाट बच्न फ्लेयर छोड्ने                                                                                                             |
 | X                          | गुल्टिएर छल्ने                                                                                                                                                        |
 | माउसको ह्वील                | आफूसँग भएका हतियार बदल्ने                                                                                                                                             |
 | 1 देखि 9                    | आफूसँग भएको हतियार छान्ने (1 सधैँ मुक्का हो)                                                                                                                              |
@@ -189,7 +198,7 @@ Solstice मन पर्‍यो भने [Patreon](https://www.patreon.com/c
 
 Solstice es un juego de mundo abierto que funciona en el navegador. Conduce por el paseo marítimo, entra en tiendas, bancos y apartamentos, roba una cámara acorazada y despista a la policía, sube a las azoteas, explora montañas y bosques, o caza criaturas en aldeas medievales para desbloquear espadas. Juega en solitario o inicia sesión y comparte la ciudad con otros jugadores.
 
-Pilota helicópteros y aviones desde el aeropuerto, o reúne un equipo para quince misiones en las que todos tienen su papel: uno lee el orden mientras otro mezcla los productos, uno observa mientras otro dispara, y uno pilota mientras los demás vigilan el radar. Las misiones necesitan un equipo de dos o más (el golpe al banco, de tres). Pulsa P para invitar a alguien y J para verlas todas.
+Pilota helicópteros y aviones desde el aeropuerto, o reúne un equipo para dieciséis misiones en las que todos tienen su papel: uno lee el orden mientras otro mezcla los productos, uno observa mientras otro dispara, y uno pilota mientras los demás vigilan el radar. Las misiones necesitan un equipo de dos o más (tres para el golpe al banco), registrado con un nombre propio. Pulsa P para invitar a alguien y J para verlas todas.
 
 ### Jugar
 
@@ -215,8 +224,11 @@ npm run dev
 | Q                                  | Ir de pasajero (en línea). Detrás del piloto en la moto, saca un arma y dispara en cualquier dirección                                                                                                           |
 | Y                                  | Aceptar la invitación a un equipo. En tu coche, en la salida de una carrera, empezarla                                                                                                                           |
 | Mover el ratón                     | Mirar alrededor                                                                                                                                                                                                  |
-| Botón derecho del ratón (mantener) | Apuntar, usar la mira del rifle de francotirador o cubrirse con la espada o los puños                                                                                                                            |
-| Botón izquierdo del ratón / F      | Disparar o golpear (mantener para un combo)                                                                                                                                                                      |
+| Botón derecho del ratón (mantener) | Apuntar, usar la mira del rifle de francotirador o cubrirse con la espada o los puños. Levanta la guardia justo antes del golpe para desviarlo                                                                   |
+| Botón izquierdo del ratón          | Disparar o golpear. Mantén para cargar el golpe y suelta en la zona dorada para un crítico; haz clic con ritmo para encadenar combos                                                                             |
+| Z                                  | Patada                                                                                                                                                                                                           |
+| T                                  | Cambiar el estilo de espada. En un taxi, empezar o terminar el servicio: una carrera pagada tras otra                                                                                                            |
+| F                                  | Golpear. En un helicóptero o avión, lanzar bengalas contra los misiles                                                                                                                                           |
 | X                                  | Esquivar rodando                                                                                                                                                                                                 |
 | Rueda del ratón                    | Cambiar entre las armas que llevas                                                                                                                                                                               |
 | 1 a 9                              | Elegir un arma de las que llevas (1 siempre son los puños)                                                                                                                                                       |
@@ -247,7 +259,7 @@ Cómo funciona el juego y cómo compilarlo y desplegarlo: [AGENTS.md](AGENTS.md)
 
 Solstice est un jeu en monde ouvert qui fonctionne dans le navigateur. Roulez le long du front de mer, entrez dans les magasins, les banques et les appartements, braquez une chambre forte et semez la police, grimpez sur les toits, explorez montagnes et forêts, ou chassez des créatures dans des villages médiévaux pour débloquer des épées. Jouez en solo, ou connectez-vous et partagez la ville avec d'autres joueurs.
 
-Pilotez hélicoptères et avions depuis l'aéroport, ou réunissez une équipe pour quinze missions où chacun a son rôle : l'un lit l'ordre pendant que l'autre mélange les produits, l'un observe pendant que l'autre tire, l'un pilote pendant que les autres surveillent le radar. Les missions demandent une équipe de deux ou plus (trois pour le casse de la banque). Appuyez sur P pour inviter quelqu'un et sur J pour toutes les voir.
+Pilotez hélicoptères et avions depuis l'aéroport, ou réunissez une équipe pour seize missions où chacun a son rôle : l'un lit l'ordre pendant que l'autre mélange les produits, l'un observe pendant que l'autre tire, l'un pilote pendant que les autres surveillent le radar. Les missions demandent une équipe de deux ou plus (trois pour le casse de la banque), inscrite sous son propre nom. Appuyez sur P pour inviter quelqu'un et sur J pour toutes les voir.
 
 ### Jouer
 
@@ -275,8 +287,11 @@ Les touches correspondent à leur position sur un clavier QWERTY : sur un clavie
 | Q                      | Monter comme passager (en ligne). Derrière le pilote sur la moto, sortez une arme et tirez dans toutes les directions                                                                                                         |
 | Y                      | Accepter l'invitation d'une équipe. Dans votre voiture, sur la ligne de départ d'une course, la lancer                                                                                                                        |
 | Déplacer la souris     | Regarder autour de soi                                                                                                                                                                                                        |
-| Clic droit (maintenir) | Viser, utiliser la lunette du fusil de précision, ou parer avec une épée ou les poings                                                                                                                                        |
-| Clic gauche / F        | Tirer ou frapper (maintenir pour un enchaînement)                                                                                                                                                                             |
+| Clic droit (maintenir) | Viser, utiliser la lunette du fusil de précision, ou parer avec une épée ou les poings. Levez la garde juste avant l'impact pour parer                                                                                        |
+| Clic gauche            | Tirer ou frapper. Maintenez pour charger le coup et relâchez dans la zone dorée pour un coup critique ; cliquez en rythme pour enchaîner                                                                                      |
+| Z                      | Coup de pied                                                                                                                                                                                                                  |
+| T                      | Changer de style d'épée. Dans un taxi, prendre ou quitter le service : une course payée après l'autre                                                                                                                         |
+| F                      | Frapper. En hélicoptère ou en avion, larguer des leurres contre les missiles                                                                                                                                                  |
 | X                      | Esquiver en roulade                                                                                                                                                                                                           |
 | Molette                | Changer d'arme parmi celles que vous portez                                                                                                                                                                                   |
 | 1 à 9                  | Choisir une arme que vous portez (1 correspond toujours aux poings)                                                                                                                                                           |

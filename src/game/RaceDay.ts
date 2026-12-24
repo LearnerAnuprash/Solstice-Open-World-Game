@@ -20,6 +20,7 @@ import { RaceGuide } from './RaceGuide.js';
 export interface RaceWorld {
   readonly net: Multiplayer;
   readonly scene: THREE.Scene;
+  readonly camera?: THREE.PerspectiveCamera;
   readonly city: City;
   readonly audio: AudioEngine;
   readonly minimap: Minimap;

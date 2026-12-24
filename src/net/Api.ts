@@ -76,6 +76,14 @@ async function request<T>(path: string, body?: unknown, timeout = 8000): Promise
   }
 }
 
+/** A world on the join screen. */
+export interface WorldChoice {
+  id: string;
+  name: string;
+  kind: 'public';
+  players: number;
+}
+
 /** The account API served by server/index.ts. */
 export const api = {
   /** Null when no game server answers (plain `npm run dev`, or a static host). */
@@ -125,6 +133,7 @@ export const api = {
   profile: (appearance: Appearance) => request<Account>('/api/profile', { appearance }),
   /** A username for an account made with Google, chosen once. */
   chooseUsername: (username: string) => request<Account>('/api/account/username', { username }),
+  worlds: () => request<{ worlds: WorldChoice[] }>('/api/worlds', undefined, 5000),
   leaderboard: () =>
     request<{ players: { name: string; xp: number; cash: number; coop: number }[] }>(
       '/api/leaderboard',

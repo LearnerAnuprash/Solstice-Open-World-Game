@@ -1,9 +1,11 @@
 // End-to-end checks of the server: run with `npm run test:server`.
 import { after, before, describe, test } from 'node:test';
+import { RING } from '../../shared/duel.ts';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHmac } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { connect } from 'node:net';
 import { createServer as createTcpServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -95,6 +97,12 @@ async function post(
   };
 }
 
+/** Sign in again, code and all. */
+async function signedIn(email: string) {
+  const started = await post('/api/auth/login', { login: email, password: 'bay-city-9' });
+  return post('/api/auth/verify', { ticket: started.body.ticket, code: mail.code(email) });
+}
+
 /** Sign up and enter the emailed code; returns the session cookie. */
 async function register(email: string, username: string, extra: Record<string, unknown> = {}) {
   const started = await post('/api/auth/register', {
@@ -141,9 +149,9 @@ class Client {
   welcome!: Extract<ServerMessage, { type: 'welcome' }>;
   /** The close code, once the socket closes. */
   closed!: Promise<number>;
-  static async open(cookie: string) {
+  static async open(cookie: string, resume = '') {
     const client = new Client();
-    const url = base.replace('http', 'ws') + '/ws';
+    const url = base.replace('http', 'ws') + '/ws' + (resume ? `?resume=${resume}` : '');
     // Node's WebSocket (undici) accepts extra handshake headers.
     client.socket = new WebSocket(url, { headers: { Cookie: cookie, Origin: origin } } as never);
     client.closed = new Promise((done) =>
@@ -814,6 +822,12 @@ describe('shared world', () => {
     // Missions start at their marker, not from across town.
     maya.move(500, 500);
     await new Promise((r) => setTimeout(r, 50));
+    // No team, no missions.
+    maya.send({ type: 'crew-start', mission: 'siege' });
+    await maya.next('notice', (m) => /Register your team/.test(m.text));
+    maya.send({ type: 'team-register', name: '  Night   Tide ' });
+    const named = await leo.next('crew', (m) => !!m.crew?.team);
+    assert.deepEqual(named.crew!.team, { name: 'Night Tide', done: 0, chain: 0 });
     maya.send({ type: 'crew-start', mission: 'siege' });
     await maya.next('notice', (m) => /marker/.test(m.text));
     // Two is not enough for a bank.
@@ -923,9 +937,7 @@ describe('shared world', () => {
     maya.move(-572, -545, { wanted: 2 });
     await sleep(50);
     (world as unknown as { pots: unknown[] }).pots.push({
-      members,
-      cash: 1000,
-      xp: 400,
+      due: new Map(members.map((m) => [m, [1000, 400]])),
       reason: 'The Getaway',
       told: false,
     });
@@ -1082,6 +1094,34 @@ describe('shared world', () => {
     const result = await maya.next('coop-result', (m) => !m.passed);
     assert.match(result.detail, /Leo went down\. Mission failed\./);
     leo.move(1052, -880);
+  });
+
+  test('a sword fight: only the fighters can hurt each other, passive or not', async () => {
+    const world = instance.hub.worlds[0];
+    const idOf = (name: string) => [...world.players.values()].find((p) => p.name === name)!.id;
+    for (const c of [maya, leo]) c.messages.length = 0;
+    leo.send({ type: 'passive', on: true });
+    maya.move(RING.x + 15, RING.z);
+    leo.move(RING.x + 12, RING.z);
+    await sleep(50);
+    maya.send({ type: 'crew-start', mission: 'duel' });
+    const fight = await leo.next('coop', (m) => !!m.mission?.duel);
+    assert.equal(fight.mission!.duel!.fighters.length, 2);
+    // Before the start a blow does nothing.
+    maya.send({ type: 'hit', target: idOf('Leo'), damage: 20 });
+    await sleep(120);
+    assert.ok(!leo.messages.some((m) => m.type === 'hit'));
+    const duel = world.players.get(idOf('Maya'))!.crew!.mission!.duel!;
+    Object.assign(duel, { go: -1 });
+    maya.send({ type: 'hit', target: idOf('Leo'), damage: 20 });
+    assert.equal((await leo.next('hit')).damage, 11);
+    leo.move(RING.x, RING.z, { health: 0 });
+    const over = await maya.next('coop', (m) => !!m.mission?.duel?.over);
+    assert.equal(over.mission!.duel!.over!.winner, idOf('Maya'));
+    leo.move(RING.x, RING.z);
+    leo.send({ type: 'passive', on: false });
+    maya.send({ type: 'coop-quit' });
+    await maya.next('coop-result');
   });
 
   test('crew rewards wait until the police are lost, and are lost going down', async () => {
@@ -1285,7 +1325,9 @@ describe('shared world', () => {
         out.set(list[i], list.slice(i + 1, i + TRAFFIC_FIELDS));
       return out;
     };
-    const first = cars((await maya.next('npcs', (m) => m.traffic.length > 0)).traffic);
+    // How many are close by varies from second to second.
+    const some = (m: { traffic: number[] }) => m.traffic.length >= 5 * TRAFFIC_FIELDS;
+    const first = cars((await maya.next('npcs', some)).traffic);
     assert.ok(first.size >= 5, `${first.size} cars nearby`);
     await sleep(1500);
     maya.messages.length = 0;
@@ -1386,6 +1428,45 @@ describe('shared world', () => {
     assert.equal(sam.welcome.day, maya.welcome.day);
     assert.equal(DAY.seconds, 48 * 60);
     sam.close();
+  });
+
+  test('a dropped connection comes back to the same crew, car and id; goodbye is goodbye', async () => {
+    const back = await Client.open(await account('dropped@example.com', 'dropped_bay'));
+    const { id } = back.welcome.you;
+    back.move(-558, 210);
+    const car = { id: `${id}.1`, kind: 'sedan', color: 1, x: -557, y: 0, z: 210, angle: 0 };
+    back.send({ type: 'car-claim', car: { ...car, driver: null, passengers: [] }, seat: 'driver' });
+    await maya.next('car', (m) => m.car.id === car.id);
+    // The client gives a silent line up and opens another.
+    back.socket.close(4010);
+    await back.closed;
+    const again = await Client.open((await signedIn('dropped@example.com')).cookie, id);
+    assert.equal(again.welcome.you.id, id);
+    assert.equal(again.welcome.cars.find((c) => c.id === car.id)?.driver, id);
+    assert.ok(!maya.messages.some((m) => m.type === 'leave' && m.id === id));
+    again.close();
+    await maya.next('leave', (m) => m.id === id);
+  });
+
+  test('requests that are not addresses are refused, and the world goes on', async () => {
+    const { port } = instance.server.address() as AddressInfo;
+    const ask = (head: string) =>
+      new Promise<string>((done) => {
+        let text = '';
+        const line = connect(port, '127.0.0.1', () => line.write(head));
+        line.on('data', (chunk) => (text += String(chunk)));
+        line.on('close', () => done(text));
+        line.on('error', () => done(text));
+      });
+    const close = 'Host: x\r\nConnection: close\r\n\r\n';
+    assert.match(await ask(`GET // HTTP/1.1\r\n${close}`), /^HTTP\/1.1 400/);
+    const upgrade = 'Host: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n';
+    assert.match(await ask(`GET // HTTP/1.1\r\n${upgrade}`), /^HTTP\/1.1 400/);
+    const { worlds } = (await (await fetch(`${base}/api/worlds`)).json()) as {
+      worlds: { name: string; players: number }[];
+    };
+    assert.equal(worlds[0]?.name, 'Bay City');
+    assert.ok(worlds[0]!.players >= 1);
   });
 
   test('a second login replaces the first connection', async () => {

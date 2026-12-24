@@ -50,6 +50,8 @@ export class Input {
       KeyH: 'horn',
       Space: 'jump',
       KeyX: 'dodge',
+      KeyZ: 'kick',
+      KeyT: 'style',
       KeyY: 'accept',
       Digit1: 'weapon1',
       Digit2: 'weapon2',

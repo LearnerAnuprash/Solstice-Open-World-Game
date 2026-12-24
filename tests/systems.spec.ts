@@ -76,17 +76,21 @@ import { RoadGraph } from '../src/world/RoadGraph.js';
 test('health has damage immunity, fatal impacts and full recovery; stamina exhausts and regenerates', () => {
   const vitals = new Vitals();
   expect(impactDamage(1)).toBe(0);
+  // People are tough: half of every blow is shrugged off.
   vitals.damage(impactDamage(7));
-  expect(vitals.health).toBe(70);
+  expect(vitals.health).toBe(85);
   vitals.damage(100);
-  expect(vitals.health).toBe(70);
+  expect(vitals.health).toBe(85);
   vitals.update(1, false);
-  vitals.damage(impactDamage(25));
+  vitals.damage(impactDamage(40));
   expect(vitals.dead).toBe(true);
   vitals.restore();
   expect(vitals.health).toBe(100);
   expect(vitals.immunity).toBe(3);
-  vitals.update(5, true);
+  // A full sprint lasts twice as long as it used to: over eight seconds.
+  vitals.update(8, true);
+  expect(vitals.stamina).toBeGreaterThan(0);
+  vitals.update(1, true);
   expect(vitals.stamina).toBe(0);
   expect(vitals.exhausted).toBe(true);
   vitals.update(1, false);
@@ -303,6 +307,7 @@ test('death stops the car, then respawns at the nearest hospital with restored v
     hour: 9,
     wanted: Object.assign(new Wanted(), { level: 3 }),
     police: { reset() {} },
+    airPolice: { reset() {} },
     dialogue: { clear() {} },
     net: { broadcast() {} },
     climb: new Climb(),
@@ -316,7 +321,8 @@ test('death stops the car, then respawns at the nearest hospital with restored v
   // Stolen cash still waiting on a getaway.
   Object.assign(game, { loot: 800 });
   expect(game['handleDeath'](1)).toBe(true);
-  expect(game.respawnTimer).toBe(2);
+  // They lie there for a while and fade before waking up at the hospital.
+  expect(game.respawnTimer).toBeGreaterThan(5);
   expect(car.speed).toBe(0);
   expect(car.controlled).toBe(false);
   expect(car.parked).toBe(true);
@@ -326,7 +332,9 @@ test('death stops the car, then respawns at the nearest hospital with restored v
   expect(game.cash).toBe(900);
   expect(game['loot']).toBe(0);
   expect(game.wanted.level).toBe(0);
-  game['handleDeath'](2);
+  game['handleDeath'](4);
+  expect(character.vitals.dead).toBe(true);
+  game['handleDeath'](3);
   expect(game.vehicle).toBe(null);
   expect(character.position.x).toBe(1050);
   expect(character.position.z).toBe(-809);
@@ -349,11 +357,13 @@ test('walking is responsive, sprint exhausts, and jumping lands correctly on ele
     firing: false,
   });
   for (let i = 0; i < 60; i++) character.update(1 / 60, input, city, 0);
-  expect(character.speed).toBeGreaterThan(6);
+  // A calm walk, and a real run.
+  expect(character.speed).toBeGreaterThan(2);
+  expect(character.speed).toBeLessThan(3);
   input.keys.add('ShiftLeft');
   for (let i = 0; i < 60; i++) character.update(1 / 60, input, city, 0);
   expect(character.speed).toBeGreaterThan(10);
-  expect(character.vitals.stamina).toBeLessThan(80);
+  expect(character.vitals.stamina).toBeLessThan(92);
   input.keys.clear();
   for (let i = 0; i < 60; i++) character.update(1 / 60, input, city, 0);
   character.jump();
@@ -797,7 +807,7 @@ test('the world clock: a 48-minute day, 65% daylight and 35% night, blended smoo
   expect(clockText(23.999)).toBe('23:59');
 });
 
-import { MOVES, Melee, STRIKE, WHOOSH } from '../src/game/Melee.js';
+import { CHARGE, MOVES, Melee, STRIKE, STYLES, WHOOSH, movePose } from '../src/game/Melee.js';
 
 test('melee blows land once at their moment, chain into combos only when pressed again, and tire the arms', () => {
   const sword = WEAPONS[7];
@@ -807,29 +817,153 @@ test('melee blows land once at their moment, chain into combos only when pressed
   spent += melee.attack(sword, 100) ?? 0;
   expect(melee.move?.name).toBe('slash');
   const events: number[] = [];
-  // Held down: the cut lands once, then the thrust follows from its chain point.
+  // Pressed again: the cut lands once, then the return cut follows from its chain point.
   for (let i = 0; i < 40 && melee.move?.name === 'slash'; i++) {
     melee.attack(sword, 100);
     events.push(melee.update(1 / 30, sword, 100, spend));
   }
   expect(events.filter((e) => e & WHOOSH)).toHaveLength(1);
   expect(events.filter((e) => e & STRIKE)).toHaveLength(1);
-  expect(melee.move?.name).toBe('thrust');
+  expect(melee.move?.name).toBe('backhand');
   // The slash committed the body for its wind-up only: the blow landed at 0.42 s of the
   // clip, about a third of a second in.
   const strikeFrame = events.findIndex((e) => e & STRIKE);
   expect((strikeFrame + 1) / 30).toBeCloseTo(MOVES.slash.hit / MOVES.slash.rate, 1);
-  // Let go: the thrust runs out and the combo starts over.
+  // Let be: the return cut runs out and the combo starts over.
   for (let i = 0; i < 60 && melee.move; i++) melee.update(1 / 30, sword, 100, spend);
   expect(melee.move).toBeNull();
   melee.attack(sword, 100);
   expect(melee.move?.name).toBe('slash');
-  expect(spent).toBe(MOVES.slash.stamina + MOVES.thrust.stamina);
+  expect(spent).toBe(MOVES.slash.stamina + MOVES.backhand.stamina);
   // Out of breath, a blow is slower and weaker.
   melee.reset();
   melee.attack(WEAPONS[9], 0);
   expect(melee.move?.name).toBe('jab');
   expect(melee.power).toBeLessThan(1);
+});
+
+test('a held blow winds up, and let go in the bright part of the bar it is a critical', () => {
+  const dt = 1 / 60,
+    fists = WEAPONS[9]!;
+  const throwAfter = (seconds: number, weapon = fists) => {
+    const melee = new Melee();
+    melee.attack(weapon, 100);
+    let wound = 0;
+    for (let i = 0; i < 400 && wound < seconds; i++) {
+      melee.hold(true, dt, weapon, 100);
+      melee.update(dt, weapon, 100, () => {});
+      wound = melee.charge ?? (wound ? seconds : 0);
+    }
+    melee.hold(false, dt, weapon, 100);
+    return melee;
+  };
+  const early = throwAfter(0.3),
+    right = throwAfter((CHARGE.perfect[0] + CHARGE.perfect[1]) / 2),
+    late = throwAfter(1.4);
+  expect([early.move?.name, early.critical]).toEqual(['uppercut', false]);
+  expect([right.move?.name, right.critical]).toEqual(['uppercut', true]);
+  expect(late.critical).toBe(false);
+  expect(right.power).toBeGreaterThan(late.power * 1.5);
+  expect(late.power).toBeGreaterThanOrEqual(early.power);
+  // Held on and on, the arms give out and it is thrown for nothing.
+  const tired = throwAfter(CHARGE.limit + 1);
+  expect(tired.charge).toBeNull();
+  expect(tired.power).toBeLessThan(1);
+  expect(throwAfter(0.85, WEAPONS[7]!).move?.name).toBe('cleave');
+  // A tap is only a jab.
+  const tap = new Melee();
+  tap.attack(fists, 100);
+  tap.hold(true, dt, fists, 100);
+  tap.hold(false, dt, fists, 100);
+  expect(tap.move?.name).toBe('jab');
+});
+
+test('a guard raised in time parries, and opens the other side to a riposte; kicks break guards', () => {
+  const character = new Character(new THREE.Scene());
+  character.arsenal.level = 4;
+  character.equip(7);
+  character.position.set(0, 0.3, 0);
+  const { melee, vitals } = character;
+  const weapon = WEAPONS[7]!;
+  const step = (seconds: number) => {
+    for (let t = 0; t < seconds; t += 1 / 60) melee.update(1 / 60, weapon, 100, () => {});
+  };
+  const parries: number[] = [];
+  character.onParry = (from) => parries.push(from.z);
+  step(0.5);
+  melee.guarding = true;
+  step(0.1);
+  expect(vitals.damage(60, 'melee', { x: 0, z: -1.5 })).toBe(false);
+  expect(parries).toEqual([-1.5]);
+  expect([vitals.health, vitals.stamina]).toEqual([100, 100]);
+  // Straight back in: a critical.
+  melee.guarding = false;
+  melee.attack(weapon, 100);
+  expect([melee.move?.name, melee.critical]).toEqual(['riposte', true]);
+  step(1.5);
+  // Held up for a while, it only blocks; dropping and raising it at once does not parry either.
+  melee.guarding = true;
+  step(0.6);
+  expect(vitals.damage(10, 'melee', { x: 0, z: -1.5 })).toBe(true);
+  melee.guarding = false;
+  step(0.05);
+  melee.guarding = true;
+  step(0.05);
+  expect(melee.parrying).toBe(false);
+  expect(parries).toHaveLength(1);
+  // A boot takes the breath out of a guard.
+  vitals.immunity = 0;
+  vitals.stamina = 60;
+  vitals.damage(40, 'melee', { x: 0, z: -1.5, kick: true });
+  expect(melee.guarding).toBe(false);
+  // Whoever is parried cannot strike for a moment.
+  melee.rebuffed();
+  expect(melee.attack(weapon, 100)).toBeNull();
+  step(1);
+  expect(melee.attack(weapon, 100)).toBeGreaterThan(0);
+});
+
+test('kicks follow blows high, fly out of a run, and every style has its own chain', () => {
+  const character = new Character(new THREE.Scene());
+  character.equip(FISTS);
+  character.position.set(0, 0.3, 0);
+  const { melee } = character;
+  character.kick();
+  expect(melee.move?.name).toBe('frontkick');
+  melee.reset();
+  melee.attack(WEAPONS[9]!, 100);
+  character.kick();
+  for (let i = 0; i < 60 && melee.move?.name === 'jab'; i++)
+    melee.update(1 / 60, WEAPONS[9]!, 100, () => {});
+  expect(melee.move?.name).toBe('roundhouse');
+  melee.reset();
+  character.speed = 10;
+  character.kick();
+  expect(melee.move?.name).toBe('flykick');
+  expect(character.grounded).toBe(false);
+  // Out of a jump, a blade comes down with the body.
+  melee.reset();
+  character.arsenal.level = 4;
+  character.equip(7);
+  character.attack(true, 1 / 60);
+  expect(melee.move?.name).toBe('plunge');
+  for (const [i, style] of STYLES.entries()) {
+    melee.reset();
+    melee.style = i;
+    const thrown: string[] = [];
+    melee.attack(WEAPONS[7]!, 100);
+    for (let n = 0; n < 400 && thrown.length < style.combo.length; n++) {
+      if (melee.move && melee.move.name !== thrown.at(-1)) thrown.push(melee.move.name);
+      melee.attack(WEAPONS[7]!, 100);
+      melee.update(1 / 60, WEAPONS[7]!, 100, () => {});
+    }
+    expect(thrown).toEqual(style.combo);
+  }
+  // Coded poses run from 0 to 1 and land where the blow does.
+  const { frontkick } = MOVES;
+  expect(movePose(frontkick, 0).at).toBe(0);
+  expect(movePose(frontkick, frontkick.hit).at).toBeCloseTo(0.45);
+  expect(movePose(frontkick, frontkick.end).at).toBeCloseTo(1);
 });
 
 test('a raised guard turns blows from ahead, gives way without stamina, and a roll slips them', () => {
@@ -844,20 +978,20 @@ test('a raised guard turns blows from ahead, gives way without stamina, and a ro
     behind = { x: 0, z: 2 };
   character.melee.guarding = true;
   expect(vitals.damage(40, 'melee', ahead)).toBe(true);
-  expect(vitals.health).toBeCloseTo(94);
+  expect(vitals.health).toBeCloseTo(97);
   expect(vitals.stamina).toBeCloseTo(100 - 34 * 0.8);
   vitals.immunity = 0;
   vitals.damage(40, 'melee', behind);
-  expect(vitals.health).toBeCloseTo(54);
+  expect(vitals.health).toBeCloseTo(77);
   // Gunfire is not stopped by a blade.
   vitals.immunity = 0;
   vitals.damage(10, 'attack', ahead);
-  expect(vitals.health).toBeCloseTo(44);
+  expect(vitals.health).toBeCloseTo(72);
   // Spent: the guard breaks and most of the blow gets through.
   vitals.immunity = 0;
   vitals.stamina = 5;
   vitals.damage(20, 'melee', ahead);
-  expect(vitals.health).toBeCloseTo(30);
+  expect(vitals.health).toBeCloseTo(65);
   expect(character.melee.guarding).toBe(false);
   expect(character.melee.broken).toBeGreaterThan(0);
   // A dodge roll: untouchable by blades in its middle, and it costs stamina.
@@ -869,7 +1003,7 @@ test('a raised guard turns blows from ahead, gives way without stamina, and a ro
   expect(character.melee.evading).toBe(true);
   vitals.immunity = 0;
   expect(vitals.damage(50, 'melee', ahead)).toBe(false);
-  expect(vitals.health).toBeCloseTo(30);
+  expect(vitals.health).toBeCloseTo(65);
 });
 
 test('a slash catches everyone across its arc, a thrust only the nearest, and walls stop both', () => {

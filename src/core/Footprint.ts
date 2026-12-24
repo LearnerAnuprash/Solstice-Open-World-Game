@@ -11,6 +11,8 @@ export interface Footprint {
   angle: number;
   halfLength: number;
   halfWidth: number;
+  /** Share of its speed a car keeps after knocking over what it ran into (1 when unset). */
+  kept?: number;
 }
 
 /** The footprint of an axis-aligned box: width along x, length along z. */

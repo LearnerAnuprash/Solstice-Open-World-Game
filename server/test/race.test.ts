@@ -21,6 +21,7 @@ function setup(names: string[]) {
     riding: null,
     dead: false,
     drilling: false,
+    health: 100,
   }));
   const kinds = new Map(names.map((name) => [`${name}.car`, 'gtr']));
   const paid: [string, number][] = [];

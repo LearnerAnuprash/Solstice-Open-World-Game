@@ -523,12 +523,54 @@ function rotors(kit: Kit) {
   }
 }
 
+/** What the police add: a camera ball and a searchlight under the nose, and a loudhailer. */
+function equipment(kit: Kit) {
+  kit.add('body', 'accent', new THREE.SphereGeometry(0.2, 18, 12).translate(-0.3, 0.42, -2.3));
+  kit.add(
+    'body',
+    'metal',
+    new THREE.CylinderGeometry(0.1, 0.12, 0.18, 14).translate(-0.3, 0.6, -2.3),
+  );
+  kit.add(
+    'body',
+    'rubber',
+    new THREE.CylinderGeometry(0.075, 0.075, 0.05, 14).rotateX(1.2).translate(-0.3, 0.4, -2.5),
+  );
+  kit.add(
+    'body',
+    'trim',
+    new THREE.CylinderGeometry(0.16, 0.12, 0.32, 18).rotateX(1.1).translate(0.38, 0.4, -2.2),
+  );
+  kit.add(
+    'body',
+    'clear',
+    new THREE.CircleGeometry(0.145, 18).rotateX(Math.PI + 0.47).translate(0.38, 0.33, -2.35),
+  );
+  // A machine gun on a mount in the left doorway.
+  kit.add('body', 'trim', rod(v(-0.95, 0.75, 0.3), v(-0.95, 1.15, 0.3), 0.03, 0.03, 8));
+  kit.add('body', 'accent', block(0.14, 0.16, 0.62, -1, 1.22, 0.3, 0.02).rotateY(0));
+  kit.add('body', 'metal', rod(v(-1, 1.24, 0), v(-1, 1.24, -0.75), 0.022, 0.018, 8));
+}
+
 let built: THREE.Group | null = null;
+let builtPolice: THREE.Group | null = null;
+/** The police's own: navy and white, and equipped for a chase. */
+export function policeHelicopterModel() {
+  if (builtPolice) return builtPolice;
+  const materials = aircraftMaterials('BAY CITY POLICE');
+  // Not named "paint": every one of them wears the same colors.
+  materials.paint.name = 'navy';
+  materials.paint.color.set(0x14233f);
+  materials.accent.color.set(0xe9edf0);
+  return (builtPolice = assemble(materials, true));
+}
 /** The model, built once and shared: Vehicle.useModel clones it for each helicopter. */
 export function helicopterModel() {
-  if (built) return built;
-  const materials = aircraftMaterials('BAY CITY AIR  SB-407');
+  return (built ??= assemble(aircraftMaterials('BAY CITY AIR  SB-407'), false));
+}
+function assemble(materials: ReturnType<typeof aircraftMaterials>, police: boolean) {
   const kit: Kit = new ModelKit(materials);
+  if (police) equipment(kit);
   fuselage(kit);
   powerplant(kit);
   skids(kit);
@@ -589,6 +631,5 @@ export function helicopterModel() {
   const scene = new THREE.Group();
   scene.add(model);
   model.userData = { size: [2.3, 3.4, 9.6], roof: [0, 2.3, 0] };
-  built = scene;
   return scene;
 }

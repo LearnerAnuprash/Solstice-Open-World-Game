@@ -1,3 +1,4 @@
+import { Waymark } from '../world/Waymark.js';
 import * as THREE from 'three';
 import type { Position2D } from '../core/types.js';
 import { Vehicle } from '../entities/Vehicle.js';
@@ -15,12 +16,13 @@ import {
   type RacePoint,
   type RouteId,
 } from '../../shared/race.js';
-import { CREW_COLOR, beam } from './CrewPlay.js';
+import { CREW_COLOR } from './CrewPlay.js';
 import type { Prompt } from './Heists.js';
 import { RaceDriver } from './RaceDriver.js';
 
 /** What a practice race needs from the game. */
 export interface PracticeWorld {
+  readonly camera?: THREE.PerspectiveCamera;
   readonly scene: THREE.Scene;
   readonly city: City;
   readonly vehicle: Vehicle | null;
@@ -80,10 +82,9 @@ export class PracticeRace {
   rivals: Rival[] = [];
   private me: Entrant | null = null;
   private car: Vehicle | null = null;
-  private readonly marker = beam(0xff9f43, 2.2, 0.32);
+  private readonly marker: Waymark;
   constructor(private readonly world: PracticeWorld) {
-    this.marker.visible = false;
-    world.scene.add(this.marker);
+    this.marker = new Waymark(world.scene);
   }
   private get near() {
     const p = this.world.focus;
@@ -130,9 +131,19 @@ export class PracticeRace {
     this.clock += dt;
     const p = this.world.focus;
     const { x, z } = START_LINE;
-    this.marker.visible = solo && !this.state && Math.hypot(x - p.x, z - p.z) < 900;
-    if (this.marker.visible)
-      this.marker.position.set(x, this.world.city.groundAt(x, z, 50) + 44, z);
+    if (!solo || this.state || Math.hypot(x - p.x, z - p.z) > 900) this.marker.hide();
+    else
+      this.marker.show(
+        { x, y: this.world.city.groundAt(x, z, 50), z },
+        {
+          icon: 'flag',
+          color: CREW_COLOR,
+          title: 'Sundust Run',
+          detail: 'Practice race · bring a car',
+          radius: 4,
+        },
+      );
+    if (this.world.camera) this.marker.update(dt, this.world.camera);
     const { state, me } = this;
     if (!state || !me) return;
     if (!solo) return this.stop();

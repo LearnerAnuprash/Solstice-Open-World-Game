@@ -1,6 +1,14 @@
 import { blank, separation } from '../core/Footprint.js';
 import * as THREE from 'three';
-import { crewOf, missing, OFFICER_KITS, PURSUIT, type PoliceKind } from '../../shared/police.js';
+import {
+  crewOf,
+  HEAT_STEP,
+  missing,
+  MOST_HEAT,
+  OFFICER_KITS,
+  PURSUIT,
+  type PoliceDriver,
+} from '../../shared/police.js';
 import { GUN_HIGH, GUN_LOW } from '../entities/Tank.js';
 import { SHELL_SPEED } from './Combat.js';
 import { impactDamage } from './Vitals.js';
@@ -8,8 +16,11 @@ import { Vehicle } from '../entities/Vehicle.js';
 import type { Agent, Agents } from '../entities/Agents.js';
 import type { Character } from '../entities/Character.js';
 import type { City } from '../world/City.js';
+import { RoadGraph } from '../world/RoadGraph.js';
+import { SEA_LEVEL } from '../../shared/airport.js';
+import { terrainHeight } from '../world/Terrain.js';
 import { ROADS } from '../core/config.js';
-import { angleDelta, damp, distance2D } from '../core/math.js';
+import { angleDelta, clamp, damp, distance2D, forward } from '../core/math.js';
 import type { Position2D } from '../core/types.js';
 
 /** Wanted level: 0–5 stars, cleared by staying out of police sight long enough. */
@@ -56,12 +67,27 @@ export class Wanted {
 
 interface Unit {
   car: Vehicle;
+  /** Those who have got out of it. */
   officers: Agent[];
   deployed: boolean;
-  /** Keeps following roads this long before trying again when stuck. */
+  /** Seconds it has been held up by something. */
   stuck: number;
+  /** Seconds left backing out of it. */
+  reversing: number;
   leaving: boolean;
-  kind: PoliceKind;
+  kind: PoliceDriver;
+  /** Who is aboard, as places in OFFICER_KITS; null for a full crew. */
+  crew: number[] | null;
+  /** Seconds the officers have been on their way back to it. */
+  recall: number;
+  /** Seconds since the last of its officers died. */
+  spent: number;
+  /** The way there by road, when it was worked out, and where to. */
+  path: Position2D[];
+  pathAge: number;
+  goal: Position2D;
+  /** The patrol car of the city's traffic it was before it joined the chase. */
+  patrol: Vehicle | null;
   /** A tank's gunner: seconds spent taking aim, and until they take the next one. */
   aim: number;
   rest: number;
@@ -72,29 +98,43 @@ const TANK_SIGHT = 150,
   TANK_STAND = 60,
   TANK_AIM = 2.4;
 const CITY_LIMIT = 600;
-/** The most vehicles after one player at once. */
+/** The most vehicles after one player at once, before any reinforcements. */
 const MOST = 6;
-const nearestRoad = (value: number) =>
-  ROADS.reduce(
-    (best, road) => (Math.abs(road - value) < Math.abs(best - value) ? road : best),
-    ROADS[0],
-  );
+/** How far a patrol car notices a wanted player it can see, and one it need not see (m). */
+const NOTICE = 95,
+  BESIDE = 32;
 const inCity = (p: Position2D) => Math.abs(p.x) < CITY_LIMIT && Math.abs(p.z) < CITY_LIMIT;
 
 /**
- * Police response: units spawn out of sight, drive the street grid toward the player, and
- * deploy armed officers. More stars bring motorcycles, then interceptors, then the tactical
- * team (see shared/police.ts).
+ * Police response: units come from out of sight by road, deploy armed officers, and keep
+ * coming for as long as the player is wanted, however many are lost. Patrol cars that come
+ * across the player join in. More stars bring motorcycles, then interceptors, then the
+ * tactical team, and holding out at five brings reinforcements (see shared/police.ts). Once
+ * the player is no longer wanted everyone gets back in and drives off.
  */
 export class Police {
   private readonly shapeA = blank();
   private readonly shapeB = blank();
   readonly units: Unit[] = [];
+  /** Officers whose vehicle was taken or destroyed: still after the player, on foot. */
+  private strays: Agent[] = [];
   private spawnTimer = 0;
+  private blockTimer = 12;
+  private noticeTimer = 0;
   private nextId = 900;
+  private pressure = 0;
+  private graph: RoadGraph | null = null;
   private readonly aim = { x: 0, z: 0 };
+  private readonly eye = new THREE.Vector3();
+  private readonly look = new THREE.Vector3();
   /** Called when a cruiser is created or removed, so the game can make it drivable. */
   onVehicle: ((vehicle: Vehicle, added: boolean) => void) | null = null;
+  /** The city's own patrol cars, which join a chase they come across. */
+  patrols: (() => readonly Vehicle[]) | null = null;
+  /** One of them has joined (it is off its beat until it is let go again). */
+  onPatrol: ((patrol: Vehicle, joined: boolean) => void) | null = null;
+  /** A police car and the player's struck each other, this hard (m/s). */
+  onRam: ((force: number) => void) | null = null;
   constructor(
     private readonly scene: THREE.Scene,
     private readonly city: City,
@@ -102,34 +142,53 @@ export class Police {
     private readonly wanted: Wanted,
   ) {}
   get officers() {
-    return this.units.flatMap((unit) => unit.officers);
+    return [...this.units.flatMap((unit) => unit.officers), ...this.strays];
+  }
+  /** How far the response has escalated beyond five stars: 0 to MOST_HEAT. */
+  get heat() {
+    return Math.min(MOST_HEAT, Math.floor(this.pressure / HEAT_STEP));
+  }
+  /** Every road there is, for them to come by (and for the map's route line). */
+  get roads() {
+    return (this.graph ??= new RoadGraph(this.city.countryRoads));
+  }
+  /** Is there nothing between a pair of eyes `height` over `from` and the target? */
+  private clear(from: THREE.Vector3, height: number, target: THREE.Vector3, range: number) {
+    this.eye.set(from.x, from.y + height, from.z);
+    this.look.set(target.x - this.eye.x, target.y + 1.2 - this.eye.y, target.z - this.eye.z);
+    const distance = this.look.length();
+    if (distance < 18) return true;
+    if (distance > range) return false;
+    this.look.divideScalar(distance);
+    return this.city.rayDistance(this.eye, this.look, distance) >= distance - 0.5;
   }
   /** Is any officer or cruiser able to see the player right now? */
   sees(target: THREE.Vector3) {
-    const eye = new THREE.Vector3(),
-      direction = new THREE.Vector3();
-    const look = (from: THREE.Vector3, height: number) => {
-      eye.set(from.x, from.y + height, from.z);
-      direction.set(target.x - eye.x, target.y + 1.2 - eye.y, target.z - eye.z);
-      const distance = direction.length();
-      if (distance < 18) return true;
-      // Someone up in the air stands out against the sky.
-      if (distance > (target.y - from.y > 12 ? 170 : 85)) return false;
-      direction.divideScalar(distance);
-      return this.city.rayDistance(eye, direction, distance) >= distance - 0.5;
-    };
+    // Someone up in the air stands out against the sky.
+    const range = (from: THREE.Vector3) => (target.y - from.y > 12 ? 170 : 85);
     for (const unit of this.units) {
       if (unit.leaving) continue;
-      if (!unit.car.controlled && look(unit.car.position, 1.4)) return true;
-      for (const officer of unit.officers)
-        if (officer.mode !== 'dead' && look(officer.position, 1.5)) return true;
+      const { car } = unit;
+      if (
+        !car.controlled &&
+        !this.lost(unit) &&
+        this.clear(car.position, 1.4, target, range(car.position))
+      )
+        return true;
     }
+    for (const officer of this.officers)
+      if (
+        officer.mode !== 'dead' &&
+        !officer.despawn &&
+        this.clear(officer.position, 1.5, target, range(officer.position))
+      )
+        return true;
     return false;
   }
   private spawnPoint(player: Position2D): { x: number; z: number; angle: number } {
-    const random = Math.random();
+    const facing = (x: number, z: number) => Math.atan2(x - player.x, z - player.z);
     if (inCity(player)) {
-      // A road intersection 150–260 m away, preferring ones the player is facing away from.
+      // A road intersection 150–260 m away.
       const candidates: Position2D[] = [];
       for (const x of ROADS)
         for (const z of ROADS) {
@@ -137,177 +196,486 @@ export class Police {
           if (d > 150 && d < 260) candidates.push({ x, z });
         }
       if (candidates.length) {
-        const p = candidates[Math.floor(random * candidates.length)];
-        return { x: p.x + 5, z: p.z + 5, angle: Math.atan2(p.x - player.x, p.z - player.z) };
+        const p = candidates[Math.floor(Math.random() * candidates.length)];
+        return { x: p.x + 5, z: p.z + 5, angle: facing(p.x, p.z) };
       }
     }
-    for (const road of this.city.countryRoads) {
-      const point = road.find((p) => {
+    // Any country road that passes at that distance, not always the same end of one.
+    const points = this.city.countryRoads.flatMap((road) =>
+      road.filter((p) => {
         const d = Math.hypot(p.x - player.x, p.z - player.z);
-        return d > 140 && d < 240;
-      });
-      if (point) return { ...point, angle: Math.atan2(point.x - player.x, point.z - player.z) };
+        return d > 150 && d < 250;
+      }),
+    );
+    if (points.length) {
+      const point = points[Math.floor(Math.random() * points.length)];
+      return { x: point.x, z: point.z, angle: facing(point.x, point.z) };
     }
-    const angle = random * Math.PI * 2;
-    return { x: player.x + Math.sin(angle) * 180, z: player.z + Math.cos(angle) * 180, angle };
+    // Out in the wilds: from any side that is dry land.
+    let angle = Math.random() * Math.PI * 2;
+    for (let i = 0; i < 8; i++, angle += 0.8) {
+      const x = player.x + Math.sin(angle) * 180,
+        z = player.z + Math.cos(angle) * 180;
+      if (terrainHeight(x, z) > SEA_LEVEL) break;
+    }
+    return {
+      x: player.x + Math.sin(angle) * 180,
+      z: player.z + Math.cos(angle) * 180,
+      angle,
+    };
   }
-  private spawn(kind: PoliceKind, player: Position2D) {
-    const point = this.spawnPoint(player);
+  private spawn(kind: PoliceDriver, point: { x: number; z: number; angle: number }) {
     const car = new Vehicle(this.scene, this.nextId++, 0xffffff, point, point.angle, kind);
     car.siren = true;
     car.parked = false;
     this.onVehicle?.(car, true);
-    this.units.push({
+    const unit: Unit = {
       car,
       officers: [],
       deployed: false,
       stuck: 0,
+      reversing: 0,
       leaving: false,
       kind,
+      crew: null,
+      recall: 0,
+      spent: 0,
+      path: [],
+      pathAge: 0,
+      goal: { x: 0, z: 0 },
+      patrol: null,
       aim: 0,
       rest: 2,
-    });
+    };
+    this.units.push(unit);
+    return unit;
   }
   private removeUnit(unit: Unit) {
     this.units.splice(this.units.indexOf(unit), 1);
     for (const officer of unit.officers) officer.despawn = true;
+    if (unit.patrol) this.onPatrol?.(unit.patrol, false);
     if (!unit.car.controlled) {
       unit.car.mesh.removeFromParent();
       this.onVehicle?.(unit.car, false);
     }
   }
-  /** Where to drive next: along the street grid in the city, straight across country. */
-  private waypoint(car: Vehicle, player: Position2D) {
-    const direct = distance2D(car.position, player);
-    if (direct < 45 || !inCity(car.position) || !inCity(player)) return player;
-    const carX = nearestRoad(car.position.x),
-      carZ = nearestRoad(car.position.z);
-    const onVertical = Math.abs(car.position.x - carX) < Math.abs(car.position.z - carZ);
-    const goalX = nearestRoad(player.x),
-      goalZ = nearestRoad(player.z);
-    if (onVertical) {
-      if (Math.abs(carX - goalX) < 1)
-        return { x: carX + 5 * Math.sign(player.z - car.position.z || 1), z: player.z };
-      return Math.abs(car.position.z - goalZ) > 6 ? { x: carX, z: goalZ } : { x: goalX, z: goalZ };
+  /** On foot and alive. */
+  private standing(unit: Unit) {
+    return unit.officers.filter((o) => o.mode !== 'dead' && this.agents.list.includes(o));
+  }
+  /** Everyone who came in it is dead: another is needed in its place. */
+  private lost(unit: Unit) {
+    return unit.deployed && !unit.crew?.length && !this.standing(unit).length;
+  }
+  /** Is it open ground, with nothing standing in it and no water, from here to there? */
+  private open(from: THREE.Vector3, to: Position2D) {
+    this.eye.set(from.x, from.y + 1.1, from.z);
+    this.look.set(to.x - from.x, 0, to.z - from.z);
+    const distance = this.look.length();
+    if (distance < 1) return true;
+    if (this.city.rayDistance(this.eye, this.look.divideScalar(distance), distance) < distance - 3)
+      return false;
+    for (let d = 15; d < distance; d += 15)
+      if (terrainHeight(from.x + this.look.x * d, from.z + this.look.z * d) < SEA_LEVEL - 0.4)
+        return false;
+    return true;
+  }
+  /** Where to drive next: by road until the player is close, then straight at them. */
+  private waypoint(unit: Unit, to: Position2D) {
+    const { car } = unit;
+    const direct = distance2D(car.position, to);
+    if (direct < 24 || (direct < 100 && this.open(car.position, to))) {
+      unit.path.length = 0;
+      return to;
     }
-    if (Math.abs(carZ - goalZ) < 1) return { x: player.x, z: carZ };
-    return Math.abs(car.position.x - goalX) > 6 ? { x: goalX, z: carZ } : { x: goalX, z: goalZ };
+    if (!unit.path.length || unit.pathAge > 3 || distance2D(unit.goal, to) > 45) {
+      unit.path = this.roads.route(car.position, to).slice(1);
+      unit.pathAge = Math.random();
+      unit.goal = { x: to.x, z: to.z };
+      // Not back to where the road was joined, when the next stretch leads on from here.
+      const [first, second] = unit.path;
+      if (first && second) {
+        const back =
+          (first.x - car.position.x) * (second.x - first.x) +
+          (first.z - car.position.z) * (second.z - first.z);
+        if (back < 0 && distance2D(car.position, first) < 40) unit.path.shift();
+      }
+    }
+    while (unit.path.length > 1 && distance2D(car.position, unit.path[0]) < 13) unit.path.shift();
+    return unit.path[0] ?? to;
+  }
+  /** Turn and drive toward a point at up to `goal` m/s, round other units and out of corners. */
+  private drive(unit: Unit, dt: number, point: Position2D, goal: number, pull: number) {
+    const { car } = unit;
+    car.previousPosition.copy(car.position);
+    const desired = Math.atan2(car.position.x - point.x, car.position.z - point.z);
+    let turn = angleDelta(car.angle, desired);
+    // Not into the back of a colleague.
+    const ahead = forward(car.angle);
+    for (const other of this.units) {
+      if (other === unit || other.car.controlled) continue;
+      const dx = other.car.position.x - car.position.x,
+        dz = other.car.position.z - car.position.z;
+      const along = dx * ahead.x + dz * ahead.z,
+        across = dx * -ahead.z + dz * ahead.x;
+      if (along < 0 || along > 6 + car.speed * 0.5 || Math.abs(across) > 2.6) continue;
+      turn += across > 0 ? 0.3 : -0.3;
+      goal = Math.min(goal, Math.max(4, Math.abs(other.car.speed) + 1));
+    }
+    if (unit.reversing > 0) {
+      unit.reversing -= dt;
+      car.speed = damp(car.speed, -6.5, 3, dt);
+      car.angle += clamp(turn * 2, -1.1, 1.1) * dt;
+    } else {
+      const sharp = Math.abs(turn);
+      if (sharp > 0.5) goal = Math.min(goal, sharp > 1.2 ? 9 : 17);
+      // A car turns by rolling: hardly at all when it has almost stopped.
+      const grip = clamp(Math.abs(car.speed) / 6, 0.25, 1);
+      car.angle += clamp(turn * 4.5, -2.7, 2.7) * grip * dt;
+      car.speed = damp(car.speed, goal, pull, dt);
+    }
+    car.steering = damp(car.steering, clamp(turn, -1, 1), 8, dt);
+    const way = forward(car.angle);
+    car.position.x += way.x * car.speed * dt;
+    car.position.z += way.z * car.speed * dt;
+    const shape = car.footprint(this.shapeA);
+    const blocked = this.city.resolveFootprint(shape, car.speed, car.angle);
+    car.position.x = shape.x;
+    car.position.z = shape.z;
+    if (blocked) {
+      // What is left of its speed is what it really covered.
+      const got =
+        ((car.position.x - car.previousPosition.x) * way.x +
+          (car.position.z - car.previousPosition.z) * way.z) /
+        Math.max(dt, 1e-4);
+      car.speed = car.speed > 0 ? clamp(got, 0, car.speed) : clamp(got, car.speed, 0);
+    }
+    if (unit.reversing <= 0 && goal > 3 && car.speed < 1.6 && blocked) unit.stuck += dt;
+    else unit.stuck = Math.max(0, unit.stuck - dt * 0.3);
+    if (unit.stuck > 0.7 && unit.reversing <= 0) {
+      unit.reversing = 1.1;
+      unit.stuck += 0.6;
+      unit.path.length = 0;
+    }
+    unit.pathAge += dt;
+    const floor = car.position.y;
+    car.alignToGround((x, z) => this.city.groundAt(x, z, floor + 0.5));
+    car.animate(dt);
+  }
+  private readonly slot = { x: 0, z: 0 };
+  /**
+   * Where a unit wants to be around a car on the move: one at its rear corner to turn it
+   * round, the next two alongside its nose to box it in, the rest close behind.
+   */
+  private station(place: number, driving: Vehicle) {
+    const way = forward(driving.angle),
+      { x, z } = driving.position;
+    const side = place % 2 ? 1 : -1;
+    const [along, across] =
+      place === 0
+        ? [-driving.length * 0.42, 0.9]
+        : place < 3
+          ? [driving.length * 0.75 + 1.5, side * 2.3]
+          : [-10 - place * 3, side * 1.8];
+    this.slot.x = x + way.x * along - way.z * across + driving.velocity.x * 0.45;
+    this.slot.z = z + way.z * along + way.x * across + driving.velocity.y * 0.45;
+    return this.slot;
   }
   update(dt: number, character: Character, playerVehicle: Vehicle | null, elapsed: number) {
     const target = playerVehicle?.position ?? character.position;
     const level = this.wanted.level;
-    // The first arrives quickly; more stars bring faster and heavier units.
-    const active = this.units.filter((unit) => !unit.leaving);
+    this.pressure =
+      level >= 5 ? this.pressure + dt : level ? Math.max(0, this.pressure - dt * 0.5) : 0;
+    const { heat } = this;
+    const airborne = !!playerVehicle?.air && !playerVehicle.air.grounded;
     this.spawnTimer -= dt;
     this.tankRest = Math.max(0, this.tankRest - dt);
+    if (level) {
+      this.recruit(dt, target);
+      if (!airborne) this.roadblock(dt, playerVehicle, level, heat);
+    }
+    // The first arrives quickly; more stars bring faster and heavier units, and whoever is
+    // lost is replaced for as long as it lasts.
+    const active = this.units.filter((unit) => !unit.leaving && !this.lost(unit));
     const next =
-      active.length < MOST
-        ? missing(level, [
-            ...active.map((unit) => unit.kind),
-            ...(this.tankRest > 0 ? ['panzer'] : []),
-          ])
+      active.length < MOST + Math.min(2, heat) && !(airborne && active.length >= 2)
+        ? missing(
+            level,
+            [...active.map((unit) => unit.kind), ...(this.tankRest > 0 ? ['panzer'] : [])],
+            heat,
+          )
         : null;
     if (next && this.spawnTimer <= 0) {
-      this.spawn(next, target);
-      this.spawnTimer = active.length ? 9 - level : 1;
+      this.spawn(next, this.spawnPoint(target));
+      this.spawnTimer = active.length ? Math.max(2.5, 8 - level - heat) : 1;
     }
+    this.strays = this.strays.filter((o) => this.agents.list.includes(o));
+    for (const officer of this.strays) this.order(officer, level, playerVehicle);
+    if (!level) for (const officer of this.strays) this.walkOff(officer, target);
+    const chasing = this.units.filter((u) => !u.deployed && !u.leaving && !u.car.armor);
     for (const unit of [...this.units]) {
-      if (!level && !unit.leaving) {
-        unit.leaving = true;
-        for (const officer of unit.officers) {
-          this.agents.calm(officer);
-          officer.despawn = true;
-        }
-      }
       const car = unit.car;
       const distance = distance2D(car.position, target);
       if (car.controlled) {
-        // The player took the cruiser; it is theirs now.
-        // Whoever was inside a tank climbs out after it.
+        // The player took the cruiser; it is theirs now. Whoever was inside a tank climbs
+        // out after it, and its officers go on without it.
         if (car.armor && !unit.deployed) this.deploy(unit, level, false);
         car.siren = false;
+        this.strays.push(...this.standing(unit));
+        if (unit.patrol) this.onPatrol?.(unit.patrol, false);
         this.units.splice(this.units.indexOf(unit), 1);
         continue;
       }
-      const officersGone = unit.officers.every(
-        (officer) => officer.mode === 'dead' || !this.agents.list.includes(officer),
-      );
-      if (unit.leaving || (unit.deployed && officersGone && distance > 120)) {
-        if (distance > 90) {
-          this.removeUnit(unit);
-          continue;
-        }
+      if (!level && !unit.leaving) this.standDown(unit);
+      else if (level && unit.leaving) this.resume(unit);
+      if (unit.leaving) {
+        this.depart(unit, dt, target, distance);
+        continue;
+      }
+      if (this.lost(unit)) {
+        unit.spent += dt;
         car.siren = false;
+        this.stand(unit, dt);
+        const litter = this.units.filter((u) => u.spent > 0).length > 4;
+        if (distance > (unit.spent > 60 || litter ? 45 : 120)) this.removeUnit(unit);
+        continue;
       }
-      // Officers on foot: hunt or arrest depending on the wanted level.
-      for (const officer of unit.officers) {
-        if (officer.mode === 'dead' || unit.leaving) continue;
-        if (level >= 2 || playerVehicle) officer.mode = 'fight';
-        else if (officer.mode !== 'fight') officer.mode = 'arrest';
-      }
-      if (unit.deployed || unit.leaving) {
-        car.speed = damp(car.speed, 0, 3, dt);
-        // A bike goes onto its stand once its rider is off.
-        if (car.bike) car.parked = unit.deployed;
-        car.previousPosition.copy(car.position);
-        car.animate(dt);
-        // Re-board and pursue if the player drove off.
-        if (!unit.leaving && distance > 70 && playerVehicle) {
-          for (const officer of unit.officers)
-            if (officer.mode !== 'dead') this.agents.remove(officer);
-          unit.officers = [];
-          unit.deployed = false;
-          car.parked = false;
-        }
+      if (unit.deployed) {
+        this.stand(unit, dt);
+        this.command(unit, dt, level, playerVehicle, distance);
         continue;
       }
       if (car.armor && this.gunnery(unit, dt, target, playerVehicle)) continue;
-      // Drive toward the player.
-      car.previousPosition.copy(car.position);
-      const { pace, pull } = PURSUIT[unit.kind];
-      // Interceptors and bikes cut the corner: they make for where the player is going.
-      const ahead = pace > 45 && playerVehicle && distance > 20 && distance < 140 ? 0.9 : 0;
-      this.aim.x = target.x + (playerVehicle?.velocity.x ?? 0) * ahead;
-      this.aim.z = target.z + (playerVehicle?.velocity.y ?? 0) * ahead;
-      const point = this.waypoint(car, this.aim);
-      const dx = point.x - car.position.x,
-        dz = point.z - car.position.z;
-      const desiredAngle = Math.atan2(-dx, -dz);
-      car.angle += angleDelta(car.angle, desiredAngle) * Math.min(1, dt * 3.2);
-      const turning = Math.abs(angleDelta(car.angle, desiredAngle));
-      const playerSlow = !playerVehicle || Math.abs(playerVehicle.speed) < 4;
-      let goal = Math.min(pace, 12 + distance * 0.25) * (turning > 0.6 ? 0.45 : 1);
-      if (distance < 30)
-        goal = Math.min(goal, playerSlow ? distance * 0.6 : Math.abs(playerVehicle!.speed) + 4);
-      else if (playerVehicle)
-        goal = Math.max(goal, Math.min(pace, Math.abs(playerVehicle.speed) + 6));
-      if (turning > 0.6) goal = Math.min(goal, 16);
-      car.speed = damp(car.speed, goal, pull, dt);
-      car.position.x += -Math.sin(car.angle) * car.speed * dt;
-      car.position.z += -Math.cos(car.angle) * car.speed * dt;
-      const shape = car.footprint(this.shapeA);
-      const blocked = this.city.resolveFootprint(shape, car.speed, car.angle);
-      car.position.x = shape.x;
-      car.position.z = shape.z;
-      if (blocked) {
-        car.speed *= 0.5;
-        unit.stuck += dt;
-      } else unit.stuck = Math.max(0, unit.stuck - dt);
-      // Hopelessly stuck units out of view are recycled.
-      if (unit.stuck > 4 && distance > 60) {
+      this.pursue(unit, dt, target, playerVehicle, distance, chasing.indexOf(unit), heat);
+      // Hopelessly stuck units out of view are recycled, as are any left far behind.
+      if ((unit.stuck > 5 && distance > 60) || distance > 700) {
         this.removeUnit(unit);
         continue;
       }
-      const floor = car.position.y;
-      car.alignToGround((x, z) => this.city.groundAt(x, z, floor + 0.5));
-      car.animate(dt);
       // Pull up and deploy officers; a tank's crew stay inside.
-      if (!car.armor && distance < (playerSlow ? 22 : 14) && car.speed < 9) {
-        unit.deployed = true;
+      const playerSlow = !playerVehicle || Math.abs(playerVehicle.speed) < 4;
+      if (!car.armor && !airborne && playerSlow && distance < 22 && Math.abs(car.speed) < 9)
         this.deploy(unit, level, !!playerVehicle);
-      }
     }
     void elapsed;
+  }
+  /** After the player at the wheel. */
+  private pursue(
+    unit: Unit,
+    dt: number,
+    target: THREE.Vector3,
+    driving: Vehicle | null,
+    distance: number,
+    place: number,
+    heat: number,
+  ) {
+    const { car } = unit;
+    const { pull } = PURSUIT[unit.kind];
+    const pace = PURSUIT[unit.kind].pace + (car.armor ? 0 : heat * 1.5);
+    const going = Math.abs(driving?.speed ?? 0);
+    const moving = !!driving && going > 6;
+    this.aim.x = target.x;
+    this.aim.z = target.z;
+    if (moving && !car.armor && distance < 34) {
+      // Close quarters: each has a place to be around the car.
+      const slot = this.station(place, driving);
+      const gap = distance2D(car.position, slot);
+      this.drive(unit, dt, slot, Math.min(pace, going + clamp(gap * 0.8, 1, 9)), pull * 1.5);
+      return;
+    }
+    if (moving) {
+      // They make for where the player is going, not where they are.
+      const lead = clamp(distance / Math.max(20, pace), 0.3, pace > 45 ? 2.2 : 1.4);
+      this.aim.x += driving.velocity.x * lead;
+      this.aim.z += driving.velocity.y * lead;
+    }
+    const point = this.waypoint(unit, this.aim);
+    const bend = distance2D(car.position, point);
+    let goal = Math.min(pace, 14 + distance * 0.3);
+    if (moving) goal = Math.max(goal, Math.min(pace, going + 9));
+    // Slow for the corner the road takes next, and to stop beside someone standing still.
+    if (unit.path.length > 1) goal = Math.min(goal, 13 + bend * 0.55);
+    if (!moving && distance < 45) goal = Math.min(goal, Math.max(3, (distance - 8) * 0.65));
+    this.drive(unit, dt, point, goal, pull);
+  }
+  /** Standing where its officers got out. */
+  private stand(unit: Unit, dt: number) {
+    const { car } = unit;
+    car.speed = damp(car.speed, 0, 3, dt);
+    // A bike goes onto its stand once its rider is off.
+    if (car.bike) car.parked = true;
+    car.previousPosition.copy(car.position);
+    car.animate(dt);
+  }
+  private order(officer: Agent, level: number, driving: Vehicle | null) {
+    if (officer.mode === 'dead' || !level) return;
+    officer.despawn = false;
+    if (level >= 2 || driving) officer.mode = 'fight';
+    else if (officer.mode !== 'fight') officer.mode = 'arrest';
+  }
+  /** Officers on foot: hunt, arrest, or run back to the car when the player drives off. */
+  private command(
+    unit: Unit,
+    dt: number,
+    level: number,
+    driving: Vehicle | null,
+    distance: number,
+  ) {
+    const away = distance > 95 || (distance > 48 && !!driving && Math.abs(driving.speed) > 5);
+    if (!away && !(unit.recall > 0 && distance > 34)) {
+      unit.recall = 0;
+      // Those already back inside get out again.
+      if (unit.crew?.length) this.deploy(unit, level, !!driving);
+      for (const officer of unit.officers) this.order(officer, level, driving);
+      return;
+    }
+    unit.recall += dt;
+    this.reboard(unit, 5.8, unit.recall > 7);
+    if (!this.standing(unit).length) {
+      unit.deployed = false;
+      unit.car.parked = false;
+      unit.recall = 0;
+      unit.path.length = 0;
+    }
+  }
+  /** Everyone back to the vehicle and in; `now` for whoever is still on the way. */
+  private reboard(unit: Unit, pace: number, now: boolean) {
+    const { car } = unit;
+    for (const [i, officer] of [...unit.officers].entries()) {
+      if (officer.mode === 'dead' || officer.tumble) continue;
+      const side = i % 2 ? 1 : -1;
+      const x = car.position.x + Math.cos(car.angle) * side * (car.halfWidth + 0.5),
+        z = car.position.z - Math.sin(car.angle) * side * (car.halfWidth + 0.5);
+      if (!now && Math.hypot(officer.position.x - x, officer.position.z - z) > 1.7) {
+        this.agents.send(officer, x, z, pace);
+        continue;
+      }
+      (unit.crew ??= []).push(Math.max(0, OFFICER_KITS.indexOf(officer.kit!)));
+      unit.officers.splice(unit.officers.indexOf(officer), 1);
+      this.agents.remove(officer);
+    }
+  }
+  /** It is over: weapons down, lights off, and back to the car. */
+  private standDown(unit: Unit) {
+    unit.leaving = true;
+    unit.recall = 0;
+    unit.path.length = 0;
+    unit.car.siren = false;
+    if (unit.aim > 0) this.onTankAim?.(unit.car, false);
+    unit.aim = 0;
+    unit.car.armor?.aim(0, 0);
+    for (const officer of unit.officers) this.agents.calm(officer);
+  }
+  /** Wanted again before they had gone: straight back into it. */
+  private resume(unit: Unit) {
+    unit.leaving = false;
+    unit.recall = 0;
+    unit.car.siren = true;
+    unit.path.length = 0;
+    for (const officer of unit.officers) officer.despawn = false;
+    if (!this.standing(unit).length && unit.crew?.length) {
+      unit.deployed = false;
+      unit.car.parked = false;
+    }
+  }
+  /** Walking back, getting in and driving away. */
+  private depart(unit: Unit, dt: number, player: THREE.Vector3, distance: number) {
+    const { car } = unit;
+    unit.recall += dt;
+    if (this.standing(unit).length) {
+      this.stand(unit, dt);
+      this.reboard(unit, 2.1, unit.recall > 25 && distance > 40);
+      return;
+    }
+    if (distance > 140) {
+      this.removeUnit(unit);
+      return;
+    }
+    if (unit.deployed && !unit.crew?.length) {
+      this.stand(unit, dt);
+      if (distance > 90) this.removeUnit(unit);
+      return;
+    }
+    unit.deployed = false;
+    car.parked = false;
+    if (!unit.path.length) {
+      // Off down the road, away from the player.
+      const away = Math.atan2(car.position.x - player.x, car.position.z - player.z);
+      const to = {
+        x: car.position.x + Math.sin(away) * 320,
+        z: car.position.z + Math.cos(away) * 320,
+      };
+      const snap = this.roads.snap(to);
+      unit.path = this.roads.route(car.position, { x: snap.x, z: snap.z }).slice(1);
+    }
+    while (unit.path.length > 1 && distance2D(car.position, unit.path[0]) < 13) unit.path.shift();
+    this.drive(unit, dt, unit.path[0], 12, 1.2);
+  }
+  /** An officer with no car to go back to walks away. */
+  private walkOff(officer: Agent, player: THREE.Vector3) {
+    if (officer.mode === 'dead' || officer.despawn) return;
+    officer.despawn = true;
+    const dx = officer.position.x - player.x,
+      dz = officer.position.z - player.z,
+      d = Math.hypot(dx, dz) || 1;
+    this.agents.send(
+      officer,
+      officer.position.x + (dx / d) * 150,
+      officer.position.z + (dz / d) * 150,
+      2,
+    );
+  }
+  /** Patrol cars that see a wanted player, or are right beside them, join the chase. */
+  private recruit(dt: number, target: THREE.Vector3) {
+    this.noticeTimer -= dt;
+    if (this.noticeTimer > 0 || !this.patrols) return;
+    this.noticeTimer = 0.4;
+    for (const patrol of this.patrols()) {
+      if (this.units.filter((u) => !u.leaving && !this.lost(u)).length > MOST + 2) return;
+      const distance = distance2D(patrol.position, target);
+      if (
+        distance > NOTICE ||
+        (distance > BESIDE && !this.clear(patrol.position, 1.4, target, NOTICE))
+      )
+        continue;
+      const unit = this.spawn('police', {
+        x: patrol.position.x,
+        z: patrol.position.z,
+        angle: patrol.angle,
+      });
+      unit.car.position.y = patrol.position.y;
+      unit.car.speed = patrol.speed;
+      unit.patrol = patrol;
+      this.onPatrol?.(patrol, true);
+    }
+  }
+  /** From four stars, someone driving fast finds the road ahead blocked. */
+  private roadblock(dt: number, driving: Vehicle | null, level: number, heat: number) {
+    this.blockTimer -= dt;
+    if (level < 4 || this.blockTimer > 0 || !driving || Math.abs(driving.speed) < 17) return;
+    this.blockTimer = 2;
+    const pace = driving.velocity.length() || 1;
+    const x = driving.position.x + (driving.velocity.x / pace) * 230,
+      z = driving.position.z + (driving.velocity.y / pace) * 230;
+    const at = this.roads.snap({ x, z });
+    if (Math.hypot(at.x - x, at.z - z) > 35) return;
+    const edge = this.roads.edges[at.edge],
+      a = this.roads.nodes[edge.a],
+      b = this.roads.nodes[edge.b];
+    const along = Math.atan2(a.x - b.x, a.z - b.z);
+    this.blockTimer = 34 - heat * 4;
+    const kinds: PoliceDriver[] = heat >= 1 ? ['swat', 'police'] : ['police', 'police'];
+    kinds.forEach((kind, i) => {
+      // Across the road nose to nose, with a gap at the edge for whoever finds it.
+      const off = i ? 3.4 : -3.4;
+      const unit = this.spawn(kind, {
+        x: at.x + Math.cos(along) * off,
+        z: at.z - Math.sin(along) * off,
+        angle: along + (i ? 1 : -1) * 1.3,
+      });
+      unit.car.alignToGround((px, pz) => this.city.groundAt(px, pz, 400));
+      this.deploy(unit, level, true);
+    });
   }
   /** The tank takes aim at the player, or (false) loses them again. */
   onTankAim: ((unit: Vehicle, aiming: boolean) => void) | null = null;
@@ -380,7 +748,10 @@ export class Police {
   private deploy(unit: Unit, level: number, driving: boolean) {
     const { car } = unit;
     unit.deployed = true;
-    crewOf(unit.kind, level).forEach((kit, i) => {
+    unit.recall = 0;
+    const crew = unit.crew ?? crewOf(unit.kind, level);
+    unit.crew = [];
+    crew.forEach((kit, i) => {
       const side = i % 2 ? 1 : -1,
         back = Math.floor(i / 2) * 1.5;
       const reach = car.halfWidth + 0.9;
@@ -398,7 +769,7 @@ export class Police {
         kit: OFFICER_KITS[kit],
       });
       officer.mode = level >= 2 || driving ? 'fight' : 'arrest';
-      officer.accuracy = 0.42 + level * 0.06;
+      officer.accuracy = Math.min(0.85, 0.42 + level * 0.06 + this.heat * 0.03);
       unit.officers.push(officer);
     });
   }
@@ -413,11 +784,12 @@ export class Police {
     const rider = unit.officers[0];
     if (rider) this.agents.hit(rider, impactDamage(speed), dx, dz, speed);
   }
-  /** Ram the player's car out of the way, and keep cruisers apart from each other. */
+  /** Bodywork against bodywork: police cars shove the player's, and are shoved. */
   collide(vehicle: Vehicle | null) {
     for (const unit of this.units) {
       const car = unit.car;
       if (!vehicle || car === vehicle) continue;
+      if (Math.abs(car.position.y - vehicle.position.y) > 2.5) continue;
       if (distance2D(car.position, vehicle.position) > car.length + vehicle.length) continue;
       const push = separation(vehicle.footprint(this.shapeA), car.footprint(this.shapeB));
       if (!push) continue;
@@ -436,26 +808,40 @@ export class Police {
         vehicle.speed *= 0.92;
         continue;
       }
+      if (impact > 2.5) this.onRam?.(impact);
       // Nothing moves a tank, and a tank moves anything.
-      const mine = car.armor ? 1 : vehicle.armor ? 0 : 0.7;
+      const mine = car.armor ? 1 : vehicle.armor ? 0 : unit.deployed ? 0.6 : 0.5;
       vehicle.position.x += push.x * mine;
       vehicle.position.z += push.z * mine;
       car.position.x -= push.x * (1 - mine);
       car.position.z -= push.z * (1 - mine);
-      vehicle.speed *= vehicle.armor ? 0.97 : 0.6;
-      car.speed *= 0.4;
+      if (vehicle.armor) {
+        vehicle.speed *= 0.97;
+        car.speed *= 0.4;
+        continue;
+      }
+      // A blow behind the middle turns the car round; one ahead of it holds it back.
+      const way = forward(vehicle.angle);
+      const along =
+        (car.position.x - vehicle.position.x) * way.x +
+        (car.position.z - vehicle.position.z) * way.z;
+      const across = push.x * -way.z + push.z * way.x;
+      if (Math.abs(vehicle.speed) > 5 && along < 0)
+        vehicle.angle += Math.sign(across) * Math.min(0.05, impact * 0.006);
+      vehicle.speed *= 1 - Math.min(0.35, impact * (along > 0 ? 0.03 : 0.008));
+      car.speed *= 1 - Math.min(0.5, impact * 0.03);
     }
   }
   /** Stand everyone down at once (death, arrest, or a new game). */
   reset() {
+    for (const officer of this.officers) this.agents.remove(officer);
+    this.strays = [];
     for (const unit of [...this.units]) {
-      for (const officer of unit.officers) this.agents.remove(officer);
       unit.officers = [];
-      if (!unit.car.controlled) {
-        unit.car.mesh.removeFromParent();
-        this.onVehicle?.(unit.car, false);
-      }
+      this.removeUnit(unit);
     }
     this.units.length = 0;
+    this.pressure = 0;
+    this.blockTimer = 12;
   }
 }

@@ -13,9 +13,18 @@ async function seed(page: Page, extra: Record<string, unknown> = {}) {
     }
   }, extra);
 }
-/** The main menu builds the city behind it; ENTER GAME lights up once it is ready. */
+/** The menu is up at once: nothing of the city is built before ENTER GAME. */
 async function menuReady(page: Page) {
-  await expect(page.locator('#menu-play')).toBeEnabled({ timeout: 90_000 });
+  await expect(page.locator('#menu-play')).toBeVisible();
+  await expect(page.locator('#loading')).toBeHidden();
+  await expect(page.locator('#error')).toBeHidden();
+}
+/** ENTER GAME, the loader, then the character creator. */
+async function toCreator(page: Page) {
+  await page.locator('#menu-play').click();
+  await expect(page.locator('#entering')).toBeVisible();
+  await expect(page.locator('#welcome')).toBeVisible({ timeout: 90_000 });
+  await expect(page.locator('#entering')).toBeHidden();
   await expect(page.locator('#error')).toBeHidden();
 }
 /** Menu, then the character creator, then the world. */
@@ -23,8 +32,8 @@ async function loadGame(page: Page, extra: Record<string, unknown> = {}) {
   await seed(page, extra);
   await page.goto('/');
   await menuReady(page);
-  await page.locator('#menu-play').click();
-  await expect(page.locator('#welcome')).toBeVisible();
+  expect(await page.evaluate(() => window.solstice === undefined)).toBe(true);
+  await toCreator(page);
   await page.locator('#play-button').click();
   await expect.poll(async () => (await state(page)).started).toBe(true);
 }
@@ -50,7 +59,7 @@ test('drive, walk, re-enter, map, clock and pause work without runtime errors or
   });
   await loadGame(page);
   const initial = await state(page);
-  expect(initial.cars).toBe(52);
+  expect(initial.cars).toBe(54);
   expect(initial.referenceAssetsReady).toBe(true);
   expect(initial.animationClips).toBe(43);
   expect(initial.creatures).toBe(16);
@@ -153,12 +162,17 @@ test('settings survive reload and invalid stored settings fall back safely', asy
   await expect(page.locator('#sensitivity-value')).toHaveText('30%');
   await page.reload();
   await menuReady(page);
+  // The settings are there to change before anything is loaded.
+  await page.locator('#menu-settings').click();
+  await expect(page.locator('#sensitivity')).toHaveValue('0.3');
+  await page.locator('#sensitivity').fill('0.4');
+  await page.locator('#menu-back').click();
+  await toCreator(page);
   // Picking a time of day moved the solo clock there, and it was kept.
   expect((await state(page)).atmosphere).toBe('night');
   expect((await state(page)).hour).toBeLessThan(1);
   expect((await state(page)).quality).toBe('low');
-  await page.locator('#menu-settings').click();
-  await expect(page.locator('#sensitivity')).toHaveValue('0.3');
+  await expect(page.locator('#sensitivity')).toHaveValue('0.4');
   await page.addInitScript(() =>
     localStorage.setItem(
       'solstice.save.v1',
@@ -167,6 +181,7 @@ test('settings survive reload and invalid stored settings fall back safely', asy
   );
   await page.reload();
   await menuReady(page);
+  await toCreator(page);
   // A new solo game starts at nine in the morning.
   expect((await state(page)).hour).toBe(9);
   expect((await state(page)).atmosphere).toBe('day');
@@ -226,23 +241,30 @@ test('the gun shop sells guns empty, ammunition by the magazine, and a cheaper k
   await page.keyboard.press('e');
   await expect(page.locator('#gun-shop')).toBeVisible();
   // The pistol: $400 alone, or $450 with two magazines (24 rounds, $100 bought apart).
-  const gun = page.locator('#shop-list button[data-action="gun"][data-slot="1"]');
-  const kit = page.locator('#shop-list button[data-action="kit"][data-slot="1"]');
+  const gun = page.locator('#shop-offers button[data-action="gun"][data-slot="1"]');
+  const kit = page.locator('#shop-offers button[data-action="kit"][data-slot="1"]');
   await expect(gun).toContainText('$400');
-  await expect(kit).toContainText('GUN + 24 RDS');
+  await expect(kit).toContainText('24 rounds');
   await expect(kit).toContainText('$450');
-  await expect(kit).toContainText('SAVE $50');
+  await expect(kit).toContainText('Save $50');
+  // Magazines alone are for a gun you own. Picking an offer only shows it: BUY takes the money.
+  await expect(page.locator('#shop-offers button[data-pack="1"]')).toBeDisabled();
+  await gun.click();
   await kit.click();
+  expect((await state(page)).cash).toBe(500);
+  await page.locator('#shop-buy').click();
   await expect.poll(async () => (await state(page)).cash).toBe(50);
   let now = await state(page);
   expect(now.weapon).toBe('PISTOL');
   expect([now.ammo, now.reserve]).toEqual([12, 12]);
   // Owned: one magazine is $55, more than is left.
-  const one = page.locator('#shop-list button[data-action="ammo"][data-slot="1"][data-pack="1"]');
-  const two = page.locator('#shop-list button[data-action="ammo"][data-slot="1"][data-pack="2"]');
+  const one = page.locator('#shop-offers button[data-action="ammo"][data-slot="1"][data-pack="1"]');
+  const two = page.locator('#shop-offers button[data-action="ammo"][data-slot="1"][data-pack="2"]');
   await expect(one).toContainText('$55');
   await expect(two).toContainText('$100');
-  await expect(one).toBeDisabled();
+  await one.click();
+  await expect(page.locator('#shop-buy')).toBeDisabled();
+  await expect(gun).toBeDisabled();
   await page.keyboard.press('Escape');
   await expect(page.locator('#gun-shop')).toBeHidden();
   now = await state(page);
@@ -279,8 +301,9 @@ test('weapon equipment, firing, reloading, stamina and corner meters work throug
   await page.keyboard.press('r');
   await expect.poll(async () => (await state(page)).reloading).toBeGreaterThan(0);
   await expect.poll(async () => (await state(page)).ammo).toBe(40);
+  // A calm walk (2.5 m/s) until Shift is held.
   await page.keyboard.down('w');
-  await expect.poll(async () => (await state(page)).speed).toBeGreaterThan(6);
+  await expect.poll(async () => (await state(page)).speed).toBeGreaterThan(2);
   await page.keyboard.down('Shift');
   await expect.poll(async () => (await state(page)).stamina).toBeLessThan(90);
   await expect.poll(async () => (await state(page)).speed).toBeGreaterThan(10);
@@ -302,8 +325,8 @@ test('appearance is selected before play, applied on foot and restored after rel
   });
   await page.goto('/');
   await menuReady(page);
+  await toCreator(page);
   expect((await state(page)).started).toBe(false);
-  await page.locator('#menu-play').click();
   await expect(page.locator('#appearance-stage')).toBeVisible();
   const choose = (option: string, value: string) =>
     page.locator(`#welcome [data-option="${option}"] button[data-value="${value}"]`).click();
@@ -330,6 +353,7 @@ test('appearance is selected before play, applied on foot and restored after rel
   await expect.poll(async () => (await state(page)).visibleReferencePedestrians).toBeGreaterThan(0);
   await page.reload();
   await menuReady(page);
+  await toCreator(page);
   for (const [option, value] of Object.entries(chosen))
     await expect(
       page.locator(`#welcome [data-option="${option}"] button[data-value="${value}"]`),
@@ -341,6 +365,8 @@ test('a missing reference model reports a recoverable loading error instead of s
 }) => {
   await page.route('**/assets/characters/Superhero_Male_FullBody.bin', (route) => route.abort());
   await page.goto('/');
+  await menuReady(page);
+  await page.locator('#menu-play').click();
   await expect(page.locator('#error')).toBeVisible({ timeout: 60_000 });
   await expect(page.locator('#error-message')).toContainText('models could not be loaded');
   expect((await state(page)).started).toBe(false);
@@ -406,29 +432,34 @@ test('three outfits to start; the clothes shop sells the rest and puts on the on
   expect((await state(page)).rack).toBe(true);
   // Every outfit is on the rails: the three starters to wear, the rest at their prices.
   await expect(page.locator('#rack-list li')).toHaveCount(10);
-  await expect(page.locator('#rack-list li[data-id="tunic"] button')).toHaveText('WEARING');
+  await expect(page.locator('#rack-list li[data-id="tunic"] button')).toContainText('Wearing');
   // Trying on changes nothing that is kept; closing puts your own clothes back.
-  await page.locator('#rack-list li[data-id="warden"] .shop-info').click();
-  await expect(page.locator('#rack-list li[data-id="warden"]')).toHaveClass(/trying/);
+  const wanted = page.locator('#rack-buy');
+  await page.locator('#rack-list li[data-id="warden"] button').click();
+  await expect(page.locator('#rack-outfit')).toHaveText('Golden Warden');
   expect((await state(page)).outfit).toBe('tunic');
   // Too dear: the Nightstalker costs more than there is.
-  await expect(page.locator('#rack-list li[data-id="nightstalker"] button')).toBeDisabled();
+  await page.locator('#rack-list li[data-id="nightstalker"] button').click();
+  await expect(wanted).toBeDisabled();
   await page.locator('#rack-list li[data-id="olive"] button').click();
+  await wanted.click();
   await expect.poll(async () => (await state(page)).cash).toBe(1700);
   const bought = await state(page);
   expect(bought.ownedOutfits).toEqual(['olive']);
   expect(bought.outfit).toBe('olive');
   // With no wardrobe at home, the shop is where clothes you have are put on again.
   await page.locator('#rack-list li[data-id="tunic"] button').click();
+  await wanted.click();
   await expect.poll(async () => (await state(page)).outfit).toBe('tunic');
   await page.locator('#rack-list li[data-id="olive"] button').click();
+  await wanted.click();
   await expect.poll(async () => (await state(page)).outfit).toBe('olive');
   await page.keyboard.press('Escape');
   await expect(page.locator('#clothes-rack')).toBeHidden();
   // Kept across a reload, offline.
   await page.reload();
   await menuReady(page);
-  await page.locator('#menu-play').click();
+  await toCreator(page);
   await page.locator('#play-button').click();
   await expect.poll(async () => (await state(page)).started).toBe(true);
   const again = await state(page);

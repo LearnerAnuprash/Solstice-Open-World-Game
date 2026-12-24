@@ -16,6 +16,7 @@ import {
 } from '../shared/protocol.ts';
 import { PURSE_PER_RACER, RaceTracker, START_LINE, purse } from '../shared/race.ts';
 import { GUNMAN_GUARD, GUNMAN_KING, type GunmanKind, type Wall } from '../shared/npcs.ts';
+import { Duel, PURSE_PER_FIGHTER, RING, type FighterState } from '../shared/duel.ts';
 import type { Spot } from './gunmen.ts';
 import { ScriptRun, type Script } from './stages.ts';
 import { SCRIPTED } from './missions/index.ts';
@@ -30,6 +31,7 @@ export interface Member {
   z: number;
   speed: number;
   wanted: number;
+  health: number;
   /** The shared car this member drives, or rides in. */
   driving: string | null;
   riding: string | null;
@@ -66,7 +68,7 @@ interface Point {
   z: number;
 }
 
-type Kind = 'getaway' | 'armored' | 'siege' | 'turf' | 'race' | 'script';
+type Kind = 'getaway' | 'armored' | 'siege' | 'turf' | 'race' | 'duel' | 'script';
 export interface Job extends CrewMission {
   kind: Kind;
   phases: string[];
@@ -185,6 +187,22 @@ export const MISSIONS: readonly Job[] = [
       'Race! First over the line takes it all',
     ],
   },
+  {
+    id: 'duel',
+    kind: 'duel',
+    title: 'The Tidewater Ring',
+    tagline: 'Cross swords with your own team on the beach. One champion, one purse.',
+    description:
+      'Two to four of you step into the ring by Ocean Drive with matched swords. Wind up heavy blows, parry and riposte, leap in, change style with T. The rule changes every round: classic, glass blades, then masters, where only heavy blows truly bite. Step over the rope for three seconds and the round is lost. Nobody gets hurt for real, and the champion takes $750 for every fighter.',
+    place: 'Ocean Drive beach',
+    reward: PURSE_PER_FIGHTER,
+    xp: 200,
+    minutes: 12,
+    crew: 2,
+    duel: true,
+    start: { x: RING.x + 15, z: RING.z },
+    phases: ['Gather at the ring on the beach', 'Fight for the ring'],
+  },
   ...SCRIPTED.map(scripted),
 ];
 
@@ -232,6 +250,8 @@ export interface Outcome {
   pay: Map<string, { cash: number; xp: number }>;
   /** How a race came out, the winner first (who has been paid already). */
   race?: { purse: number; racers: RacerState[] };
+  /** How a sword fight came out, the winner first. */
+  duel?: { purse: number; fighters: FighterState[] };
 }
 
 /** From everyone being on the grid to the green light (s): time to be lined up. */
@@ -300,6 +320,8 @@ export class CoopMission {
   private racers: Racer[] = [];
   private go = 0;
   private closes = 0;
+  /** A sword fight, once everyone is there. */
+  duel: Duel | null = null;
   constructor(which: string | Job, world: MissionWorld, now = Date.now()) {
     const job = typeof which === 'string' ? MISSIONS.find((j) => j.id === which) : which;
     if (!job) throw new Error('unknown mission');
@@ -390,6 +412,7 @@ export class CoopMission {
         out: false,
       }));
     }
+    if (job === 'duel') this.duel = new Duel(this.crew, this.world.clock(now));
     if (job === 'siege' && this.phase >= 1) {
       this.kills = 0;
       this.breakUntil = this.phase > 1 ? now + 8000 : 0;
@@ -401,6 +424,7 @@ export class CoopMission {
     const crew = this.crew;
     if (!crew.length) return this.finish(false, 'The crew split up.');
     if (this.job.kind === 'race') return this.race(crew, now);
+    if (this.duel) return this.bout(this.duel, crew, now);
     if (now > this.deadline) return this.finish(false, 'Out of time.');
     // Everyone comes home, or the job is off.
     const down = crew.find((m) => m.dead);
@@ -431,6 +455,25 @@ export class CoopMission {
         return this.turf(crew, now);
     }
     return false;
+  }
+  private bout(duel: Duel, crew: Member[], now: number) {
+    const changed = duel.tick(crew, this.world.clock(now));
+    const { champion } = duel;
+    if (!champion)
+      return duel.fighters.every((f) => f.gone)
+        ? this.finish(false, 'The ring is empty.')
+        : changed;
+    const [first, second] = duel.score;
+    // Whoever stays when the rest walk off has won nothing yet.
+    if (!champion.wins) return this.finish(false, 'There is nobody left to fight.');
+    this.finish(true, `${champion.name} holds the ring, ${first!.wins} to ${second!.wins}.`);
+    this.result!.pay.clear();
+    this.world.award(champion.id, duel.purse, this.job.xp, this.job.title);
+    this.result!.duel = {
+      purse: duel.purse,
+      fighters: [champion, ...duel.score.filter((f) => f !== champion)],
+    };
+    return true;
   }
   /** Sitting at the wheel of their own car, not a bike, by the start line. */
   private lined(m: Member) {
@@ -496,6 +539,7 @@ export class CoopMission {
    * it is reported, a dozen times a second, so a close finish goes to the right car.
    */
   moved(member: Member, from: Point & { y: number }, now = Date.now()) {
+    if (this.duel && !this.result) return this.duel.report(member, this.world.clock(now));
     if (this.run && !this.result && this.phase) return this.run.moved(member, from);
     if (this.result || this.job.kind !== 'race' || this.phase !== 2) return false;
     const racer = this.racers.find((r) => r.id === member.id);
@@ -845,6 +889,10 @@ export class CoopMission {
           state.progress = 'Cracking…';
           state.bar = this.bar;
         } else this.carryState(state, PLACES.meridian, 'stash', 'The Meridian');
+        return state;
+      }
+      case 'duel': {
+        state.duel = this.duel!.state();
         return state;
       }
       case 'race': {

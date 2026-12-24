@@ -8,7 +8,14 @@ import { DEFAULT_OUTFIT, canWear, outfitById } from '../../shared/outfits.js';
 import { homeById } from '../../shared/homes.js';
 
 /** Settings kept on this device even when progress lives on the server. */
-const SETTINGS = ['quality', 'sound', 'voice', 'sensitivity', 'aimSensitivity'] as const;
+const SETTINGS = [
+  'quality',
+  'sound',
+  'voice',
+  'voiceChat',
+  'sensitivity',
+  'aimSensitivity',
+] as const;
 const within = (value: unknown, min: number, max: number) =>
   typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max;
 const KEY = 'solstice.save.v1';
@@ -39,6 +46,7 @@ export class SaveStore {
       cash: ECONOMY.startCash,
       missions: [],
       voice: 'speech',
+      voiceChat: 'open',
       sensitivity: DEFAULT_SENSITIVITY,
       aimSensitivity: DEFAULT_AIM_SENSITIVITY,
       weapons: [],
@@ -71,6 +79,8 @@ export class SaveStore {
             .filter((id: unknown) => typeof id === 'string')
             .slice(0, 50);
         if (['speech', 'babble', 'off'].includes(saved.voice)) this.data.voice = saved.voice;
+        if (['open', 'push', 'listen', 'off'].includes(saved.voiceChat))
+          this.data.voiceChat = saved.voiceChat;
         if (within(saved.sensitivity, 0.1, 2)) this.data.sensitivity = saved.sensitivity;
         if (within(saved.aimSensitivity, 0.2, 1)) this.data.aimSensitivity = saved.aimSensitivity;
         Object.assign(this.data, parseLoadout(saved.weapons, saved.ammo));

@@ -1,3 +1,4 @@
+import { paintBrands } from './Brands.js';
 import type { Footprint } from '../core/Footprint.js';
 import type { VillageLot } from './MedievalVillage.js';
 import type { Bounds, Position2D, CityBlock, Building, Solid } from '../core/types.js';
@@ -126,6 +127,8 @@ export class City {
   private readonly sharedSigns = new Map<string, THREE.MeshStandardMaterial>();
   /** Small scenery inside shops, drawn by city block and only near the player. */
   readonly detail = new StaticBatch({ chunk: 140, origin: -560, range: 120 });
+  /** What the shops sell (see Stock): small things, drawn only from close by. */
+  readonly stock = new StaticBatch({ chunk: 70, origin: -560, range: 45 });
   /**
    * Ladders and fire escapes: rungs and bars too thin to see from further off, so drawn
    * (and casting shadows) only within a couple of blocks.
@@ -256,6 +259,18 @@ export class City {
       lightPanel: material(0xffffff, { emissive: 0xfff3dc, emissiveIntensity: 1.6 }),
       cooler: material(0xd6ecf5, { emissive: 0xbfe6ff, emissiveIntensity: 0.9, roughness: 0.1 }),
       products: material(0xffffff, { roughness: 0.6 }),
+      // Shop stock (see Stock): colored by its vertices, matt or shiny, or off the brand sheet.
+      // Painted and panelled walls inside the shops.
+      oak: material(0xc09a68, { roughness: 0.6 }),
+      oakDark: material(0xa9834f, { roughness: 0.6 }),
+      walnut: material(0x4a3324, { roughness: 0.6 }),
+      sage: material(0x5f8f6b, { roughness: 0.85 }),
+      cream: material(0xf6ecd4, { roughness: 0.9 }),
+      blush: material(0xe6c3b0, { roughness: 0.9 }),
+      teal: material(0x23504f, { roughness: 0.85 }),
+      stock: material(0xffffff, { vertexColors: true, roughness: 0.78 }),
+      gloss: material(0xffffff, { vertexColors: true, roughness: 0.22, metalness: 0.15 }),
+      brands: material(0xffffff, { roughness: 0.42 }),
       awning: material(0xb4443c, { roughness: 0.9 }),
       carpet: material(0x6a3346, { roughness: 1 }, { u: 2, v: 2 }),
       screen: material(0x6fd3ff, { emissive: 0x3aaee8, emissiveIntensity: 1.6 }),
@@ -993,7 +1008,9 @@ export class City {
             rot + (rng() - 0.5) * 0.12,
           );
         }
-        this.colliders.push({ minX: cx - 2.5, maxX: cx + 2.5, minZ: cz - 2.5, maxZ: cz + 2.5 });
+        // As long and wide as the cars in it, give or take how carelessly they are piled.
+        if (rot) this.solid(cx, cz, 2.6, 4.3);
+        else this.solid(cx, cz, 4.8, 2.2);
       }
     }
     // Crane: lattice tower and boom.
@@ -1001,7 +1018,7 @@ export class City {
     this.box(x + 22, 18, z + 30, 18, 0.9, 0.9, m.yellow);
     this.box(x + 14, 14, z + 30, 0.08, 8, 0.08, m.dark);
     this.box(x + 14, 9.6, z + 30, 2.2, 0.5, 2.2, m.dark);
-    this.colliders.push({ minX: x + 29, maxX: x + 31, minZ: z + 29, maxZ: z + 31 });
+    this.solid(x + 30, z + 30, 1.4, 1.4);
     // Office cabin with a sign.
     this.box(x - 34, 1.5, z - 36, 10, 3, 5, this.facades.paintedBrick);
     this.box(x - 34, 3.1, z - 36, 10.4, 0.2, 5.4, m.dark);
@@ -1093,8 +1110,12 @@ export class City {
     this.addSign('BAY CITY POLICE', '#9cc8ff', x, 10, z + 12.15, 26, 2.2, 0);
     this.box(x + 25, 8, z + 13, 1.2, 16, 0.4, m.metal);
     this.box(x + 25, 15.5, z + 13, 0.2, 1, 3, m.cyan);
-    for (const dx of [-28, 28]) this.box(x + dx, 0.6, z + 30, 1, 1.2, 14, m.curb);
-    this.colliders.push({ minX: x - 35.3, maxX: x + 35.3, minZ: z - 32.3, maxZ: z + 12.3 });
+    for (const dx of [-28, 28]) {
+      this.box(x + dx, 0.6, z + 30, 1, 1.2, 14, m.curb);
+      this.solid(x + dx, z + 30, 1, 14);
+    }
+    this.solid(x, z - 10, 70, 44);
+    this.solid(x, z + 13, 18, 2);
     this.buildings.push({ x, z: z - 10, width: 70, depth: 44, height: h + 1, kind: 'police' });
     this.landmarks.push({
       x,
@@ -1134,6 +1155,12 @@ export class City {
     );
     if (kind === 'hospital') {
       this.box(x, y + 4.4, z + 32, 24, 0.7, 12, m.trim);
+      // The porch stands on posts, open to walk and drive under.
+      for (const dx of [-11, 11]) {
+        this.box(x + dx, y + 2.1, z + 37, 0.6, 4.2, 0.6, m.trim);
+        this.box(x + dx, y + 0.25, z + 37, 0.9, 0.5, 0.9, m.curb);
+        this.solid(x + dx, z + 37, 0.9, 0.9);
+      }
       this.box(x, y + height + 4, z, 3, 9, 0.8, m.pink);
       this.box(x, y + height + 4, z, 9, 3, 0.8, m.pink);
       this.box(x + 20, y + height + 1.1, z, 16, 0.15, 16, m.dark);
@@ -1158,15 +1185,24 @@ export class City {
       this.box(x + 44, y + 7, z + 32, 0.2, 14, 0.2, m.metal);
       this.box(x + 47, y + 12, z + 32, 6, 3, 0.15, m.cyan);
     }
-    // Include the porch and columns so the entrance remains outside solid geometry.
-    this.colliders.push({
-      minX: x - width / 2 - 1,
-      maxX: x + width / 2 + 1,
-      minZ: z - 28,
-      maxZ: z + 33,
-    });
+    // Solid exactly where it is drawn: the walls, the doors standing out from them, and
+    // whatever holds up the porch.
+    this.solid(x, z, width, depth);
+    this.solid(x, z + depth / 2 + 0.3, 6, 0.6);
+    if (kind === 'bank') for (const dx of [-25, -15, 15, 25]) this.solid(x + dx, z + 29, 2.4, 2.4);
+    if (kind === 'school') this.solid(x + 44, z + 32, 0.2, 0.2);
     this.buildings.push({ x, z, width, depth, height, kind });
-    this.landmarks.push({ x, z, kind, name, entrance: { x, z: z + 41 } });
+    this.landmarks.push({
+      x,
+      z,
+      kind,
+      name,
+      entrance: { x, z: z + (kind === 'hospital' ? 33 : 41) },
+    });
+  }
+  /** Something nobody gets through, `w` by `d` meters around a point. */
+  private solid(x: number, z: number, w: number, d: number) {
+    this.colliders.push({ minX: x - w / 2, maxX: x + w / 2, minZ: z - d / 2, maxZ: z + d / 2 });
   }
   /** Shadow-only scenery cells; only those near the player are drawn into the shadow map. */
   readonly shadowCasters: ShadowCaster[] = [];
@@ -1177,7 +1213,7 @@ export class City {
    * a dozen meters, so it costs nothing on most frames.
    */
   private get cellBatches() {
-    return [this.detail, this.ironwork, this.distant, this.airfield];
+    return [this.detail, this.stock, this.ironwork, this.distant, this.airfield];
   }
   updateVisibility(focus: Position2D) {
     if (Math.hypot(focus.x - this.shownAround.x, focus.z - this.shownAround.z) < 12) return;
@@ -1255,6 +1291,7 @@ export class City {
     this.materials.awning.map = paintAwning(['#c0392b', '#f5efe0']);
     this.materials.awning.color.setHex(0xffffff);
     this.materials.products.map = paintProducts(42);
+    this.materials.brands.map = paintBrands();
     assets.apply(this.materials.carpet, 'dirty_carpet', 0);
     this.materials.carpet.color.setHex(0x8a4a5e);
     for (const sign of this.signs) {

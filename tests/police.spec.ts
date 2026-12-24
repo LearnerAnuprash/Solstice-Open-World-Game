@@ -7,9 +7,12 @@ import { markedGeometry } from '../src/entities/Livery.js';
 import { Vehicle } from '../src/entities/Vehicle.js';
 import { Police, Wanted } from '../src/game/Police.js';
 import { WEAPONS } from '../src/game/Weapons.js';
+import { AirPursuit } from '../src/game/AirPursuit.js';
+import { FADES, LIES } from '../src/entities/Agents.js';
 import { RemotePolice } from '../src/net/RemotePolice.js';
 import { LIMITS, passengerSeats } from '../shared/protocol.js';
 import {
+  airResponse,
   crewOf,
   isPolice,
   missing,
@@ -82,6 +85,213 @@ test('at four stars every kind of unit arrives and gets out with its own gear', 
   expect(bike.officers).toHaveLength(1);
   expect(bike.car.parked).toBe(true);
   expect(police.driven).not.toContain(bike.car);
+});
+
+test('once it is over they stop shooting, walk back, drive off, and are after them again if need be', () => {
+  const { police, wanted, agents, character, run } = chase(3);
+  run(25);
+  const officers = police.officers.filter((o) => o.mode === 'fight');
+  expect(officers.length).toBeGreaterThan(2);
+  let shots = 0;
+  agents.events = { shot: () => shots++ };
+  wanted.clear();
+  run(1);
+  shots = 0;
+  // Standing right among them, nobody fires.
+  run(6);
+  expect(shots).toBe(0);
+  expect(police.officers.some((o) => o.mode === 'fight' || o.mode === 'arrest')).toBe(false);
+  expect(police.units.every((u) => u.leaving && !u.car.siren)).toBe(true);
+  // Wanted again before they have gone: the same units turn round.
+  const before = police.units.length;
+  expect(before).toBeGreaterThan(0);
+  wanted.report(3);
+  run(8);
+  expect(police.units.some((u) => u.leaving)).toBe(false);
+  expect(shots).toBeGreaterThan(0);
+  wanted.clear();
+  character.position.set(0, 0.3, 0);
+  run(80);
+  expect(police.units).toHaveLength(0);
+});
+
+test('officers whose car is stolen are still police: they stop when it is over too', () => {
+  const { police, wanted, agents, run } = chase(2);
+  run(20);
+  const unit = police.units.find((u) => u.officers.length)!;
+  const officer = unit.officers[0]!;
+  unit.car.controlled = true;
+  run(0.2);
+  expect(police.units).not.toContain(unit);
+  expect(police.officers).toContain(officer);
+  wanted.clear();
+  run(0.2);
+  let shots = 0;
+  agents.events = { shot: () => shots++ };
+  run(6);
+  expect(shots).toBe(0);
+  expect(officer.mode).not.toBe('fight');
+});
+
+test('a patrol car that comes across a wanted player joins the chase, and goes back after', () => {
+  const { scene, police, wanted, run } = chase(1);
+  const patrol = new Vehicle(scene, 5, 0xffffff, { x: 40, z: 0 }, 0, 'police');
+  const news: boolean[] = [];
+  police.patrols = () => (patrol.mesh.parent ? [patrol] : []);
+  police.onPatrol = (car, joined) => {
+    news.push(joined);
+    if (joined) car.mesh.removeFromParent();
+    else scene.add(car.mesh);
+  };
+  run(0.6);
+  expect(news).toEqual([true]);
+  const unit = police.units.find((u) => u.patrol === patrol)!;
+  expect(unit.car.siren).toBe(true);
+  expect(Math.hypot(unit.car.position.x - 40, unit.car.position.z)).toBeLessThan(12);
+  run(8);
+  expect(unit.officers.length).toBeGreaterThan(0);
+  wanted.clear();
+  run(90);
+  expect(news).toEqual([true, false]);
+  // Nobody is wanted: it drives past.
+  run(3);
+  expect(police.units).toHaveLength(0);
+});
+
+test('wave after wave: those who are killed are replaced, and five stars get worse', () => {
+  const { police, agents, run } = chase(5);
+  let arrived = 0;
+  police.onVehicle = (_car, added) => added && arrived++;
+  for (let wave = 0; wave < 4; wave++) {
+    run(22);
+    for (const officer of [...police.officers]) agents.hit(officer, 1000);
+  }
+  expect(arrived).toBeGreaterThan(10);
+  expect(police.heat).toBe(1);
+  run(1);
+  expect(response(5, 3).length).toBeGreaterThan(response(5).length);
+  expect(response(5, 3).filter((k) => k === 'swat').length).toBe(3);
+});
+
+test('the dead lie a while, fade, and are gone', () => {
+  const { agents, character } = chase(1);
+  const officer = agents.spawn({ role: 'police', x: 3, y: 0, z: 0, temporary: true });
+  agents.hit(officer, 1000);
+  const run = (seconds: number) => {
+    for (let t = 0; t < seconds; t += DT) agents.update(DT, character, null, character.position);
+  };
+  run(LIES - 1);
+  expect(agents.list).toContain(officer);
+  run(FADES + 1.5);
+  expect(agents.list).not.toContain(officer);
+});
+
+test('a bullet that does not kill leaves them on their feet', () => {
+  const { agents } = chase(1);
+  const guard = agents.spawn({ role: 'guard', x: 3, y: 0, z: 0, health: 200 });
+  agents.hit(guard, 110, 1, 0);
+  expect(guard.tumble).toBeNull();
+  expect(guard.flinch).toBeTruthy();
+  agents.hit(guard, 110, 1, 0);
+  expect(guard.tumble).toBeTruthy();
+});
+
+/** Someone flying straight and level at `speed`, with the police's aircraft after them. */
+function sky(level: number, heat: number, kind: 'plane' | 'helicopter', speed: number) {
+  const scene = new THREE.Scene(),
+    city = fakeCity({ countryRoads: [] });
+  const air = new AirPursuit(scene, city);
+  const character = new Character(scene);
+  const prey = new Vehicle(scene, 1, 0xffffff, { x: 0, z: 0 }, 0, kind);
+  prey.position.y = 180;
+  prey.air!.grounded = false;
+  prey.velocity.set(0, -speed);
+  prey.speed = speed;
+  let turn = 0;
+  const run = (seconds: number, each: () => void = () => undefined) => {
+    for (let t = 0; t < seconds; t += DT) {
+      const angle = Math.atan2(-prey.velocity.x, -prey.velocity.y) + turn * DT;
+      prey.velocity.set(-Math.sin(angle) * speed, -Math.cos(angle) * speed);
+      prey.angle = angle;
+      prey.position.x += prey.velocity.x * DT;
+      prey.position.z += prey.velocity.y * DT;
+      // Kept over the middle of the map.
+      if (Math.abs(prey.position.z) > 1500 || Math.abs(prey.position.x) > 1500)
+        prey.velocity.multiplyScalar(-1);
+      air.update(DT, level, heat, character, prey, 0);
+      each();
+    }
+  };
+  return { air, prey, character, run, steer: (rate: number) => (turn = rate) };
+}
+
+test('whoever takes to the air is chased there: helicopters, then jets, more the longer it lasts', () => {
+  expect(airResponse(1, 0, true)).toEqual({ policeheli: 1, policejet: 0 });
+  expect(airResponse(2, 0, true).policeheli).toBe(2);
+  expect(airResponse(5, 0, true)).toEqual({ policeheli: 2, policejet: 2 });
+  expect(airResponse(5, 4, true)).toEqual({ policeheli: 3, policejet: 3 });
+  expect(airResponse(3, 0, false)).toEqual({ policeheli: 0, policejet: 0 });
+  expect(airResponse(4, 0, false).policeheli).toBe(1);
+  const { air, prey, run } = sky(5, 0, 'helicopter', 45);
+  let shots = 0;
+  air.onShot = () => shots++;
+  run(40);
+  expect(air.crafts.filter((c) => c.kind === 'policeheli')).toHaveLength(2);
+  expect(air.crafts.filter((c) => c.kind === 'policejet')).toHaveLength(2);
+  const heli = air.crafts.find((c) => c.kind === 'policeheli')!;
+  expect(heli.car.position.distanceTo(prey.position)).toBeLessThan(130);
+  expect(shots).toBeGreaterThan(20);
+  expect(prey.air!.condition).toBeLessThan(100);
+  expect(air.sees(prey.position)).toBe(true);
+});
+
+test('they can be shot down, fall, and are replaced', () => {
+  const { air, run } = sky(2, 0, 'helicopter', 30);
+  run(25);
+  const craft = air.crafts[0]!;
+  let crashed = 0;
+  air.onCrash = () => crashed++;
+  expect(air.hurt(craft, 100)).toBe(false);
+  expect(air.hurt(craft, 200)).toBe(true);
+  expect(air.flying).not.toContain(craft);
+  run(25);
+  expect(crashed).toBe(1);
+  expect(air.crafts).not.toContain(craft);
+  expect(air.flying).toHaveLength(2);
+});
+
+test('missiles hit someone who flies straight on, and flares fool them', () => {
+  const straight = sky(5, 0, 'plane', 70);
+  let hits = 0,
+    fired = 0;
+  const warned = new Set<string | null>();
+  straight.air.onBurst = (_at, hit) => (hits += Number(hit));
+  straight.air.onMissile = () => fired++;
+  straight.air.onThreat = (threat) => warned.add(threat);
+  straight.run(70, () => (straight.prey.air!.condition = 100));
+  expect(fired).toBeGreaterThan(1);
+  expect(hits).toBeGreaterThan(0);
+  expect([...warned]).toEqual(expect.arrayContaining(['lock', 'missile']));
+  const careful = sky(5, 0, 'plane', 70);
+  let burnt = 0,
+    launched = 0;
+  careful.air.onBurst = (_at, hit) => (burnt += Number(hit));
+  careful.air.onMissile = () => launched++;
+  careful.run(70, () => {
+    careful.prey.air!.condition = 100;
+    careful.air.flareRest = 0;
+    if (careful.air.threat === 'missile') careful.air.flares(careful.prey);
+  });
+  expect(launched).toBeGreaterThan(1);
+  expect(burnt).toBe(0);
+});
+
+test('nobody wanted any more: the aircraft go home', () => {
+  const { air, character, prey, run } = sky(3, 0, 'helicopter', 0);
+  run(25);
+  expect(air.crafts.length).toBeGreaterThan(1);
+  for (let t = 0; t < 60; t += DT) air.update(DT, 0, 0, character, prey, 0);
+  expect(air.crafts).toHaveLength(0);
 });
 
 test('rifles fire in bursts, and nobody hits what is far overhead', () => {
