@@ -37,6 +37,7 @@ const CAST = {
   BRANDT: ['bm_daniel', 1.05],
   JUNO: ['af_bella', 1.08],
   VEGA: ['bf_emma', 0.98],
+  SABLE: ['af_heart', 0.95],
   VOSS: ['bm_george', 0.9],
   // People on the street, by body: complaining, and passing the time of day.
   MALE: ['am_fenrir', 1.15, 'am_liam', 1.03],

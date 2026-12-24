@@ -154,6 +154,35 @@ describe('scripted missions', () => {
     ...s,
     angle: 0,
   }));
+  test('hunt: only the right animal counts, and there is always one to find', () => {
+    const r = rig([
+      {
+        do: 'hunt',
+        title: 'A',
+        objective: '',
+        prey: 'lion',
+        coat: 'dark',
+        count: 2,
+        noun: 'lions',
+        place: spot(60, 0),
+      },
+      END,
+    ]);
+    r.crew[1]!.wanted = 1;
+    const asked: unknown[] = [];
+    r.world.restock = (...what) => void asked.push(what);
+    assert.equal(r.mission.felled({ kind: 'deer', coat: 'dark' }), false);
+    assert.equal(r.mission.felled({ kind: 'lion', coat: 'tawny' }), false);
+    assert.equal(r.mission.felled({ kind: 'lion', coat: 'dark' }), true);
+    r.run();
+    assert.equal(r.at, 0);
+    assert.equal(r.state().progress, '1 / 2 lions');
+    assert.deepEqual(asked, [['lion', spot(60, 0), 'dark']]);
+    r.mission.felled({ kind: 'lion', coat: 'dark' });
+    r.run();
+    assert.equal(r.at, 1);
+  });
+
   test('clear: everyone posted has to fall, more of them for a bigger crew', () => {
     const squads = [{ kind: GUNMAN_MERC, spots: mercs, count: { base: 1, each: 1 } }] as const;
     const r = rig([{ do: 'clear', title: 'A', objective: '', place: spot(60, 0), squads }, END]);

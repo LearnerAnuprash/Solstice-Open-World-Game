@@ -111,7 +111,7 @@ export class RoadGlow {
     if (night > 0.15)
       for (const car of cars) {
         if (count >= CAPACITY) break;
-        if (car.air || car.position.distanceTo(eye) > 170) continue;
+        if (car.air || car.horse || car.position.distanceTo(eye) > 170) continue;
         car.mesh.updateMatrix();
         this.mesh.setMatrixAt(count++, car.mesh.matrix);
       }

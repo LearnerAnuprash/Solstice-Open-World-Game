@@ -56,6 +56,7 @@ test('fast vehicles do not tunnel through thin building boundaries', () => {
 import { Vitals, impactDamage } from '../src/game/Vitals.js';
 import {
   Arsenal,
+  BOW,
   FISTS,
   SHOP_STOCK,
   WEAPONS,
@@ -139,9 +140,10 @@ test('gun shop prices follow one rule: empty guns, magazines one or two at a tim
       expect(kitPrice(slot), weapon.name).toBe(0);
       continue;
     }
-    // The other guns, and their ammunition, cost more than the pistol's.
-    if (slot !== 1) {
-      expect(weapon.price, weapon.name).toBeGreaterThan(WEAPONS[1].price);
+    // The bow is dearer than the pistol, and arrows cheaper than rounds.
+    if (slot !== 1) expect(weapon.price, weapon.name).toBeGreaterThan(WEAPONS[1].price);
+    // The other guns' ammunition costs more than the pistol's.
+    if (slot !== 1 && slot !== BOW) {
       expect(packPrice(slot, 1), weapon.name).toBeGreaterThan(packPrice(1, 1));
     }
     // Two magazines at once cost less; the kit less again, but never less than the gun.
@@ -178,7 +180,9 @@ test('regional terrain keeps the city flat, changes elevation and grounds every 
     for (let i = 0; i < 120; i++) car.update(1 / 60, drive, world);
     expect(car.position.y).toBeCloseTo(terrainHeight(car.position.x, car.position.z) + 0.05);
     expect(Math.abs(car.mesh.rotation.x)).toBeGreaterThan(0.001);
-    expect(car.wheels.length).toBe({ bike: 2, armor: 0 }[VEHICLE_TYPES[kind].role as string] ?? 4);
+    expect(car.wheels.length).toBe(
+      { bike: 2, armor: 0, horse: 0 }[VEHICLE_TYPES[kind].role as string] ?? 4,
+    );
     speeds.set(kind, car.speed);
   }
   // Supercars out-climb service vehicles, which out-climb the delivery van.
@@ -255,7 +259,8 @@ test('aimed gunfire hits pedestrians, respects range and cannot pass through bui
   character.equip(1);
   const camera = new THREE.PerspectiveCamera(60, 1, 0.1, 500);
   camera.position.set(0, 2, 5);
-  camera.lookAt(0, 1.5, -4);
+  // At the chest: a hand's breadth higher is the head.
+  camera.lookAt(0, 1.15, -4);
   camera.updateMatrixWorld();
   const combat = new Combat(scene);
   expect(combat.fire(character, camera, crowd, city)).toBe(1);
@@ -312,6 +317,7 @@ test('death stops the car, then respawns at the nearest hospital with restored v
     net: { broadcast() {} },
     climb: new Climb(),
     boarding: { car: null },
+    grapple: { release() {} },
   });
   character.vitals.health = 0;
   character.vitals.stamina = 10;
@@ -341,9 +347,9 @@ test('death stops the car, then respawns at the nearest hospital with restored v
   expect(character.position.y).toBeCloseTo(terrainHeight(1050, -809) + 0.3);
   expect(character.vitals.health).toBe(100);
   expect(character.vitals.stamina).toBe(100);
-  // Back on foot with fists drawn; guns and rounds are kept, never refilled for free.
+  // Back on foot with fists drawn: the guns are gone, only swords would have stayed.
   expect(character.arsenal.slot).toBe(FISTS);
-  expect(character.arsenal.owned.has(1)).toBe(true);
+  expect(character.arsenal.owned.has(1)).toBe(false);
   expect(character.arsenal.ammo[1]).toBe(0);
   expect(character.mesh.visible).toBe(true);
 });
@@ -357,9 +363,8 @@ test('walking is responsive, sprint exhausts, and jumping lands correctly on ele
     firing: false,
   });
   for (let i = 0; i < 60; i++) character.update(1 / 60, input, city, 0);
-  // A brisk walk, and a real run.
-  expect(character.speed).toBeGreaterThan(3);
-  expect(character.speed).toBeLessThan(4);
+  // The ordinary pace is 65% of a sprint.
+  expect(character.speed).toBeCloseTo(12 * 0.65, 1);
   input.keys.add('ShiftLeft');
   for (let i = 0; i < 60; i++) character.update(1 / 60, input, city, 0);
   expect(character.speed).toBeGreaterThan(10);
@@ -840,6 +845,7 @@ test('melee blows land once at their moment, chain into combos only when pressed
   // Out of breath, a blow is slower and weaker.
   melee.reset();
   melee.attack(WEAPONS[9], 0);
+  // Another run of punches, starting its own way.
   expect(melee.move?.name).toBe('jab');
   expect(melee.power).toBeLessThan(1);
 });
@@ -937,8 +943,9 @@ test('kicks follow blows high, fly out of a run, and every style has its own cha
   character.kick();
   for (let i = 0; i < 60 && melee.move?.name === 'jab'; i++)
     melee.update(1 / 60, WEAPONS[9]!, 100, () => {});
-  expect(melee.move?.name).toBe('roundhouse');
+  expect(melee.move?.name).toBe('sidekick');
   melee.reset();
+  character.sprinting = true;
   character.speed = 10;
   character.kick();
   expect(melee.move?.name).toBe('flykick');

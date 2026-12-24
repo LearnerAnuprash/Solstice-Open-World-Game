@@ -26,6 +26,7 @@ export type PictogramName =
   | 'lookout'
   | 'swords'
   | 'flag'
+  | 'bow'
   | 'skull'
   | 'plane'
   | 'truck'
@@ -91,6 +92,20 @@ const DRAW: Record<PictogramName, (c: Pen) => void> = {
     c.fillRect(-0.58, -0.84, 1.44, 0.07);
     c.fillRect(-0.58, 0.14, 1.44, 0.07);
     c.fillRect(0.8, -0.84, 0.07, 1.05);
+  },
+  bow(c) {
+    c.lineWidth = 0.17;
+    c.beginPath();
+    c.arc(-0.35, 0, 0.85, -Math.PI * 0.42, Math.PI * 0.42);
+    c.closePath();
+    c.stroke();
+    c.beginPath();
+    c.moveTo(-0.85, 0);
+    c.lineTo(0.9, 0);
+    c.moveTo(0.6, -0.25);
+    c.lineTo(0.92, 0);
+    c.lineTo(0.6, 0.25);
+    c.stroke();
   },
   skull(c) {
     c.beginPath();

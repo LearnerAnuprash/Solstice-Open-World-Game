@@ -64,6 +64,7 @@ const ICONS: Record<string, PictogramName> = {
   antidote: 'flask',
   professor: 'flask',
   speech: 'gunshop',
+  hunt: 'bow',
 };
 export const missionIcon = (id: string): PictogramName => ICONS[id] ?? 'crew';
 

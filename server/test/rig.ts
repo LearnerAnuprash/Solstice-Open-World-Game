@@ -41,6 +41,7 @@ export function rig(stages: readonly Stage[], people = 2, extra: Partial<Job> = 
     count: (group, at, radius) => gunmen.around(group, at, radius),
     dismiss: (group) => gunmen.standDown(group, () => true),
     award: () => {},
+    restock: () => {},
   };
   const job: Job = {
     id: 'test',

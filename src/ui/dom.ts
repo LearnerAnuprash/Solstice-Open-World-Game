@@ -25,6 +25,11 @@ export function setStyle(
   if (target.style[property] !== value) target.style[property] = value;
 }
 
+/** Set a CSS variable on an element, only if it differs from what is set. */
+export function setVariable(target: HTMLElement, name: `--${string}`, value: string) {
+  if (target.style.getPropertyValue(name) !== value) target.style.setProperty(name, value);
+}
+
 /**
  * A bar's fill as a percentage of its track, clamped to 0 to 100 and rounded to a tenth, so
  * the value read back from the style is the one written.

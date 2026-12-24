@@ -8,7 +8,7 @@ import type { Vehicle } from '../entities/Vehicle.js';
 import type { Character } from '../entities/Character.js';
 import type { Prompt } from '../game/Heists.js';
 import { SNIPER, WEAPONS, type Arsenal } from '../game/Weapons.js';
-import { element, percent, setStyle, setText } from './dom.js';
+import { element, percent, setStyle, setText, setVariable } from './dom.js';
 import { dollars } from '../core/format.js';
 interface Handlers {
   play: () => void;
@@ -130,15 +130,18 @@ export class HUD {
     const onFoot = !vehicle;
     const tank = !!vehicle?.armor;
     const weapon = arsenal.weapon;
+    const bow = weapon.kind === 'bow';
     ui.weaponInfo.classList.toggle('hidden', !onFoot || dead);
     setText(ui.weaponName, weapon.name);
     setText(
       ui.weaponAmmo,
-      arsenal.reloading
-        ? 'RELOADING'
-        : weapon.magazine
-          ? `${arsenal.ammo[arsenal.slot]} / ${arsenal.reserve[arsenal.slot]}`
-          : '',
+      bow
+        ? `${arsenal.rounds()} arrows`
+        : arsenal.reloading
+          ? 'RELOADING'
+          : weapon.magazine
+            ? `${arsenal.ammo[arsenal.slot]} / ${arsenal.reserve[arsenal.slot]}`
+            : '',
     );
     ui.weaponInfo.classList.toggle(
       'empty',
@@ -147,17 +150,22 @@ export class HUD {
     const scoped = onFoot && !dead && character.aiming && arsenal.slot === SNIPER;
     ui.scope.classList.toggle('hidden', !scoped);
     ui.crosshair.classList.toggle('hidden', !(onFoot || tank) || dead || scoped);
-    ui.crosshair.classList.toggle('aiming', character.aiming);
+    ui.crosshair.classList.toggle('aiming', character.aiming || character.draw > 0);
+    // The bow's crosshair closes as the string comes back.
+    setVariable(ui.crosshair, '--draw', bow ? String(Math.round(character.draw * 20) / 20) : '0');
     ui.hitMarker.classList.toggle('hidden', combat.hitMarker <= 0 || !(onFoot || tank));
     if (combat.landed !== this.shownHits) {
       this.shownHits = combat.landed;
       const down = combat.lastHit !== 'HIT';
-      ui.hitMarker.className = `hit-marker${down ? ' down' : ''}${combat.critical ? ' critical' : ''}`;
+      ui.hitMarker.className = `hit-marker${down ? ' down' : ''}${combat.critical ? ' critical' : ''}${combat.headshot ? ' head' : ''}`;
       // Start its little animation over for every hit.
       void ui.hitMarker.offsetWidth;
       ui.hitMarker.classList.add('struck');
       // Only what a creature was worth is written out.
-      setText(element('hit-xp'), combat.lastHit.startsWith('+') ? combat.lastHit : '');
+      setText(
+        element('hit-xp'),
+        combat.lastHit.startsWith('+') ? combat.lastHit : combat.headshot ? 'HEADSHOT' : '',
+      );
     }
     ui.deathNotice.classList.toggle('hidden', !dead);
     setText(ui.respawn, `Back at the hospital in ${Math.ceil(respawn || 3)}`);
@@ -362,12 +370,14 @@ export class HUD {
       setText(this.speed, String(speed));
       setText(
         this.gear,
-        vehicle.speed < -0.5
-          ? 'R'
-          : speed < 2
-            ? 'N'
-            : // A bike's own gearbox, which its dash and engine note follow too.
-              String(vehicle.gearbox?.gear ?? Math.min(6, 1 + Math.floor(speed / 35))),
+        vehicle.horse
+          ? vehicle.horse.pace
+          : vehicle.speed < -0.5
+            ? 'R'
+            : speed < 2
+              ? 'N'
+              : // A bike's own gearbox, which its dash and engine note follow too.
+                String(vehicle.gearbox?.gear ?? Math.min(6, 1 + Math.floor(speed / 35))),
       );
       setStyle(this.nitro, 'width', percent(machine ? machine.condition : vehicle.nitro));
       setText(this.vehicleName, vehicle.name);

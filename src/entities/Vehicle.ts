@@ -19,6 +19,7 @@ import { planeModel } from './Plane.js';
 import { PlaneFlight } from './PlaneFlight.js';
 import { TankRig, tankModel } from './Tank.js';
 import { Gearbox } from './Gearbox.js';
+import { HorseRig } from './Horse.js';
 
 /**
  * The photographed cars carry their paint as a mask in the atlas's alpha (255 keeps the
@@ -284,7 +285,10 @@ export class Vehicle {
   get color() {
     return this.paintColor;
   }
-  readonly name: string;
+  /** Its make and model; a horse answers to its own name. */
+  get name(): string {
+    return this.horse?.spec?.name.toUpperCase() ?? this.specs.name;
+  }
   readonly id: number;
   constructor(
     scene: THREE.Scene,
@@ -299,7 +303,6 @@ export class Vehicle {
     if (kind === 'motorcycle') color = BIKE_LIME;
     this.paintColor = color;
     this.specs = VEHICLE_TYPES[kind];
-    this.name = this.specs.name;
     if (kind === 'ambulance') color = 0xf1f2e9;
     if (kind === 'police') color = 0x15212b;
     if (kind === 'interceptor' || kind === 'swat' || kind === 'policebike')
@@ -316,7 +319,8 @@ export class Vehicle {
         }),
       );
     const coded = CODED[kind];
-    if (kind !== 'ambulance' && !coded) {
+    const living = kind === 'horse';
+    if (kind !== 'ambulance' && !coded && !living) {
       for (const [geometry, material] of [
         [bodyGeometry, bodyMaterials.get(color)!],
         [trimGeometry, dark],
@@ -382,7 +386,7 @@ export class Vehicle {
       }
     }
     // The bike is modelled in code, so it never needs a stand-in.
-    for (const x of coded ? [] : [-1.03, 1.03])
+    for (const x of coded || living ? [] : [-1.03, 1.03])
       for (const z of [-1.4, 1.42]) {
         const wheel = new THREE.Mesh(tireGeometry, rubber);
         wheel.position.set(x, 0.41, z);
@@ -392,7 +396,7 @@ export class Vehicle {
         this.wheels.push(wheel);
       }
     const contact = new THREE.Mesh(
-      twoWheeled(kind) ? bikeContactGeometry : contactGeometry,
+      twoWheeled(kind) || living ? bikeContactGeometry : contactGeometry,
       contactMaterial,
     );
     contact.position.y = -0.015;
@@ -404,14 +408,17 @@ export class Vehicle {
     scene.add(this.mesh);
     if (coded) this.useModel(coded());
     if (twoWheeled(kind)) this.gearbox = new Gearbox();
+    if (living) this.horse = new HorseRig(this);
   }
   /** How it flies, and its rotors and gauges; null for everything on wheels. */
   air: Aircraft | null = null;
   /** A tank's turret, tracks and armor; null for everything else. */
   armor: TankRig | null = null;
+  /** A horse, and how it goes; null for every machine. */
+  horse: HorseRig | null = null;
   /** Got into over the side: there is no door to open. */
   get open() {
-    return !!this.bike || !!this.air || !!this.armor;
+    return !!this.bike || !!this.air || !!this.armor || !!this.horse;
   }
   /** A sport bike's moving parts (steering, wheels, stand, lean); null on four wheels. */
   bike: BikeRig | null = null;
@@ -435,7 +442,7 @@ export class Vehicle {
   private readonly steeringRest = new THREE.Quaternion();
   /** The interior shown by the first-person camera. */
   get cabin(): CabinKind {
-    if (twoWheeled(this.kind)) return 'bike';
+    if (twoWheeled(this.kind) || this.horse) return 'bike';
     if (this.kind === 'ambulance') return 'van';
     if (!this.referenceModel) return 'car';
     // The Audi and the Ferrari 458 have textured cabins that only lack live dials; the
@@ -473,6 +480,7 @@ export class Vehicle {
    */
   seatEye(seat: number, target: THREE.Vector3) {
     if (this.bike) return this.bike.point(seat ? 'EYE_PILLION' : 'EYE_RIDER', target);
+    if (this.horse) return this.horse.point(seat ? 'EYE_PILLION' : 'EYE_RIDER', target);
     if (this.air) return this.air.point(`EYE_${seat}`, target);
     // The driver is down inside; a passenger stands in the open hatch, round with the turret.
     if (this.armor) {
@@ -502,7 +510,7 @@ export class Vehicle {
    * first-person seat moves to the model's cabin.
    */
   useModel(source: THREE.Group) {
-    if (this.referenceModel) return;
+    if (this.referenceModel || this.horse) return;
     for (const child of [...this.body.children]) this.body.remove(child);
     this.emergencyLights.length = 0;
     this.cockpit = null;
@@ -667,14 +675,8 @@ export class Vehicle {
     this.scraping = true;
     return true;
   }
-  update(dt: number, input: Controls, city: VehicleWorld): boolean {
-    this.landingImpact = 0;
-    this.impact = 0;
-    this.scraping = false;
-    this.collisionCooldown = Math.max(0, this.collisionCooldown - dt);
-    this.previousPosition.copy(this.position);
-    if (this.air) return this.air.fly(dt, input, city);
-    const beforeSpeed = this.speed;
+  /** What the engine, the brakes and the wheel do to its speed and heading this step. */
+  private drive(dt: number, input: Controls) {
     this.boosting =
       !this.armor &&
       input.boost &&
@@ -707,8 +709,19 @@ export class Vehicle {
       ((input.brake ? this.specs.handling * 1.6 : this.specs.handling) * this.steering * bite) /
       (1 + Math.abs(this.speed) * 0.016);
     this.angle += turn * dt;
+  }
+  update(dt: number, input: Controls, city: VehicleWorld): boolean {
+    this.landingImpact = 0;
+    this.impact = 0;
+    this.scraping = false;
+    this.collisionCooldown = Math.max(0, this.collisionCooldown - dt);
+    this.previousPosition.copy(this.position);
+    if (this.air) return this.air.fly(dt, input, city);
+    const beforeSpeed = this.speed;
+    if (this.horse) this.horse.go(dt, input);
+    else this.drive(dt, input);
     const direction = forward(this.angle);
-    const grip = input.brake ? 2.4 : 9;
+    const grip = input.brake && !this.horse ? 2.4 : 9;
     this.velocity.x = damp(this.velocity.x, direction.x * this.speed, grip, dt);
     this.velocity.y = damp(this.velocity.y, direction.z * this.speed, grip, dt);
     this.position.x += this.velocity.x * dt;
@@ -745,10 +758,12 @@ export class Vehicle {
     }
     if (hit) {
       this.impact = Math.abs(this.speed);
-      this.speed *= -0.28;
-      this.velocity.multiplyScalar(-0.2);
+      // A horse pulls up at a wall; a car bounces off it.
+      this.speed *= this.horse ? 0.15 : -0.28;
+      this.velocity.multiplyScalar(this.horse ? 0.1 : -0.2);
     }
     this.fall(dt, city);
+    if (this.horse) return hit;
     this.braking = input.brake || (input.throttle < 0 && this.speed > 0.5);
     this.throttle = input.throttle > 0 && !input.brake ? input.throttle : 0;
     // A bike's rig leans and pitches its body itself.
@@ -790,7 +805,7 @@ export class Vehicle {
       this.position.y += this.verticalSpeed * dt;
       // Pitch the nose down gently in flight; the landing realigns it with the ground.
       this.mesh.rotation.set(
-        damp(this.mesh.rotation.x, -0.25, 1.2, dt),
+        damp(this.mesh.rotation.x, this.horse ? 0 : -0.25, 1.2, dt),
         this.angle,
         damp(this.mesh.rotation.z, 0, 2, dt),
         'YXZ',
@@ -844,7 +859,8 @@ export class Vehicle {
       (ground(x + Math.cos(this.angle), z - Math.sin(this.angle)) -
         ground(x - Math.cos(this.angle), z + Math.sin(this.angle))) /
       2;
-    this.mesh.rotation.set(Math.atan(slope), this.angle, Math.atan(roll), 'YXZ');
+    // On four legs it stands upright across a slope.
+    this.mesh.rotation.set(Math.atan(slope), this.angle, this.horse ? 0 : Math.atan(roll), 'YXZ');
   }
   /** Set the car down on the ground here, and on whatever `paving` lies on it. */
   alignToGround(bare: GroundHeight = terrainHeight, paving?: GroundHeight) {
@@ -855,6 +871,8 @@ export class Vehicle {
   animate(dt: number) {
     this.lightTime += dt;
     if (this.air) return this.air.animate(dt);
+    // The game moves a horse's legs once a frame, ridden or not (Game.tendHorses).
+    if (this.horse) return;
     if (!this.referenceModel) this.rider.visible = !this.parked || this.controlled;
     this.emergencyLights.forEach((light, i) => {
       (light.material as THREE.MeshStandardMaterial).emissiveIntensity =

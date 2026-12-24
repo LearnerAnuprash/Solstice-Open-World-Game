@@ -213,6 +213,7 @@ export class DuelDay {
     const { champion } = bout;
     if (champion) this.finish(champion.id === YOU ? null : 'Ines', 0);
   }
+  private healthBefore: number | null = null;
   private begin(state: DuelState, slot: number) {
     const { character, audio } = this.world;
     this.current = state.go;
@@ -224,6 +225,8 @@ export class DuelDay {
     character.equip(RING_SWORD);
     character.melee.reset();
     character.emote = null;
+    // The ring heals nobody: they leave it as they came.
+    this.healthBefore ??= character.vitals.health;
     character.vitals.health = character.vitals.stamina = 100;
     character.vitals.exhausted = false;
     this.world.place(duelMark(slot, state.fighters.length));
@@ -291,7 +294,8 @@ export class DuelDay {
     character.arsenal.giveBack();
     if (character.emote === 'kneel') character.emote = null;
     this.beaten = false;
-    character.vitals.health = Math.max(character.vitals.health, 100);
+    character.vitals.health = this.healthBefore ?? character.vitals.health;
+    this.healthBefore = null;
     character.equip(character.arsenal.slot);
   }
 }

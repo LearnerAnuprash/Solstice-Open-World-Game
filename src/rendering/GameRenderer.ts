@@ -20,6 +20,14 @@ const PIXELS: Record<Quality, readonly [number, number]> = {
 };
 const SHADOW_SIZE: Record<Quality, number> = { high: 2048, medium: 1024, low: 512 };
 
+/** Smooth noise, and a few octaves of it, for the clouds and the sea. */
+const NOISE = `
+  float hash(vec2 p){p=fract(p*vec2(.1031,.1130));p+=dot(p,p.yx+33.33);return fract((p.x+p.y)*p.x*37.);}
+  float noise(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);
+    return mix(mix(hash(i),hash(i+vec2(1.,0.)),f.x),mix(hash(i+vec2(0.,1.)),hash(i+vec2(1.,1.)),f.x),f.y);}
+  float clouds(vec2 p){float v=0.,a=.5;mat2 turn=mat2(1.6,1.2,-1.2,1.6);
+    for(int i=0;i<OCTAVES;i++){v+=a*noise(p);p=turn*p;a*=.5;}return v;}`;
+
 export class GameRenderer {
   readonly scene = new THREE.Scene();
   readonly camera = new THREE.PerspectiveCamera(58, innerWidth / innerHeight, 0.15, 4500);
@@ -86,10 +94,13 @@ export class GameRenderer {
           horizon: { value: new THREE.Color() },
           sunDirection: { value: new THREE.Vector3() },
           night: { value: 0 },
+          time: { value: 0 },
+          sunColor: { value: new THREE.Color() },
         },
+        defines: { OCTAVES: 5 },
         vertexShader: `varying vec3 vPosition; void main(){ vPosition = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }`,
-        fragmentShader: `varying vec3 vPosition; uniform vec3 top; uniform vec3 horizon; uniform vec3 sunDirection; uniform float night;
-        float hash(vec2 p){return fract(sin(dot(p, vec2(127.1,311.7)))*43758.5453);}
+        fragmentShader: `varying vec3 vPosition; uniform vec3 top; uniform vec3 horizon; uniform vec3 sunDirection; uniform float night; uniform float time; uniform vec3 sunColor;
+        ${NOISE}
         void main(){
           vec3 d=normalize(vPosition); float h=max(d.y,0.);
           vec3 color=mix(horizon,top,pow(smoothstep(0.,.85,h),.65));
@@ -99,6 +110,23 @@ export class GameRenderer {
           color+=vec3(.72,.84,1.)*smoothstep(.9997,.9999,s)*night*2.;
           float stars=step(.9985,hash(floor(d.xz/max(d.y,.01)*750.)))*smoothstep(.15,.4,d.y);
           color+=stars*night*.8;
+          // Fair-weather clouds on a flat layer, drifting: lit from the sun's side, gray
+          // beneath, gone in the haze at the horizon.
+          if(d.y>.015){
+            vec2 at=d.xz/(d.y+.12)*1.15+vec2(time*.004,time*.0016);
+            float body=clouds(at);
+            float cover=smoothstep(.5,.74,body)*smoothstep(.015,.2,d.y);
+            if(cover>.003){
+              vec3 sun=normalize(sunDirection);
+              float toward=clouds(at+sun.xz*.16);
+              float lit=clamp(.62+(body-toward)*2.6,0.,1.);
+              vec3 shade=mix(horizon,top,.45)*.72+.05*(1.-night);
+              vec3 bright=mix(sunColor*.92+.1,horizon*1.7,night);
+              vec3 cloud=mix(shade,bright,lit*(1.-.35*smoothstep(.62,.9,body)));
+              cloud+=sunColor*pow(s,24.)*(1.-smoothstep(.5,.8,body))*.8*(1.-night);
+              color=mix(color,cloud,cover*mix(.88,.5,night));
+            }
+          }
           gl_FragColor=vec4(color,1.);
           #include <tonemapping_fragment>
           #include <colorspace_fragment>
@@ -117,18 +145,36 @@ export class GameRenderer {
           skyColor: { value: new THREE.Color(0xf1ad8b) },
           eye: { value: this.camera.position },
           night: { value: 0 },
+          topColor: { value: new THREE.Color() },
+          sunColor: { value: new THREE.Color() },
+          sunDirection: { value: new THREE.Vector3(0, 1, 0) },
         },
+        defines: { OCTAVES: 3 },
         vertexShader: `varying vec3 worldPos; void main(){ vec4 p=modelMatrix*vec4(position,1.);worldPos=p.xyz;gl_Position=projectionMatrix*viewMatrix*p; }`,
-        fragmentShader: `varying vec3 worldPos; uniform float time; uniform vec3 waterColor; uniform vec3 skyColor; uniform vec3 eye; uniform float night;
+        // Swell and ripples as a real slope, which the sky and the sun are mirrored in; both
+        // calm down with distance, where they would only shimmer.
+        fragmentShader: `varying vec3 worldPos; uniform float time; uniform vec3 waterColor; uniform vec3 skyColor; uniform vec3 topColor; uniform vec3 sunColor; uniform vec3 sunDirection; uniform vec3 eye; uniform float night;
+        ${NOISE}
+        float swell(vec2 p){
+          float h=sin(p.x*.11+time*.7+sin(p.y*.05)*1.5)*.5+sin(p.y*.17-time*.6+p.x*.06)*.35;
+          h+=clouds(p*.22+vec2(time*.16,time*.1))*1.5;
+          return h+noise(p*1.5-vec2(time*.7,-time*.5))*.22;}
         void main(){ vec2 p=worldPos.xz;
-          float wave=sin(p.x*.19+time*.8+sin(p.y*.09))*sin(p.y*.4+time*.7);
-          float small=sin(p.x*1.3+p.y*1.7-time*2.)*.35;
-          vec3 view=normalize(eye-worldPos);float fresnel=pow(1.-max(view.y,0.),3.);
-          vec3 color=mix(waterColor,skyColor*.75,fresnel*.65);
-          float glint=pow(max(0.,wave+small-.35),8.);
-          float reflection=pow(max(0.,1.-abs(view.x+.42)*1.8),12.);
-          color+=vec3(1.,.65,.35)*min(glint,2.)*reflection*(1.-night)*.7;
-          color+=wave*.022;gl_FragColor=vec4(color,1.);
+          vec3 to=eye-worldPos;float far=length(to);vec3 view=to/far;
+          float calm=1./(1.+far*.006);
+          float h=swell(p);
+          vec2 slope=vec2(swell(p+vec2(.35,0.))-h,swell(p+vec2(0.,.35))-h)*calm*.75;
+          vec3 normal=normalize(vec3(-slope.x,1.,-slope.y));
+          float fresnel=.03+.97*pow(1.-max(dot(normal,view),0.),4.);
+          vec3 mirror=reflect(-view,normal);
+          vec3 sky=mix(skyColor,topColor,pow(smoothstep(0.,.7,max(mirror.y,0.)),.65));
+          vec3 body=waterColor*(.62+.16*h*calm+.25*max(view.y,0.));
+          vec3 color=mix(body,sky,fresnel*.85);
+          float glint=pow(max(dot(mirror,normalize(sunDirection)),0.),mix(90.,320.,calm));
+          color+=sunColor*glint*mix(1.1,.35,night)*(.6+2.2*calm);
+          float foam=smoothstep(1.62,1.95,h)*smoothstep(.45,.75,noise(p*2.6+time*.25))*calm;
+          color=mix(color,vec3(.86,.9,.9)*mix(1.,.2,night),foam*.55);
+          gl_FragColor=vec4(color,1.);
           #include <tonemapping_fragment>
           #include <colorspace_fragment>
         }`,
@@ -185,6 +231,10 @@ export class GameRenderer {
       light.night,
     );
     water.night.value = light.night;
+    water.topColor.value.copy(sky.top.value);
+    water.sunDirection.value.copy(sky.sunDirection.value);
+    water.sunColor.value.copy(this.sun.color);
+    sky.sunColor.value.copy(this.sun.color);
   }
   setQuality(quality: Quality) {
     this.quality = quality;
@@ -252,6 +302,7 @@ export class GameRenderer {
     this.needsRender = false;
     this.elapsed += dt;
     this.water.material.uniforms.time.value = this.elapsed;
+    this.sky.material.uniforms.time.value = this.elapsed;
     const x = Math.round(focus.x / 4) * 4,
       z = Math.round(focus.z / 4) * 4;
     const elevation = terrainHeight(x, z);

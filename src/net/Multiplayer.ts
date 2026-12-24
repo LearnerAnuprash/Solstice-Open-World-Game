@@ -1,3 +1,4 @@
+import { horseOfCar } from '../../shared/horses.js';
 import { layoutPlates, Nameplate } from './Nameplate.js';
 import * as THREE from 'three';
 import { fromCamera, plainer } from '../rendering/Simpler.js';
@@ -7,7 +8,7 @@ import { seatOccupant } from '../entities/Seats.js';
 import { isVehicleKind } from '../entities/VehicleTypes.js';
 import { EMOTES, isEmote } from '../entities/Emotes.js';
 import { weaponModel, releaseWeapon } from '../entities/WeaponModel.js';
-import { FISTS, WEAPONS } from '../game/Weapons.js';
+import { FISTS, WEAPONS, firearm, slings } from '../game/Weapons.js';
 import { movePose, MeleeReplay, meleeWeapon } from '../game/Melee.js';
 import type { DamageSource } from '../game/Vitals.js';
 import { normalizeAppearance, type Appearance } from '../core/Appearance.js';
@@ -69,6 +70,13 @@ class RemotePlayer {
   avatar: Avatar | null = null;
   weapon = new THREE.Group();
   weaponSlot = -1;
+  /** The sword or bow on their back. */
+  readonly back = new THREE.Group();
+  backSlot = -1;
+  /** How far their bow was drawn a frame ago. */
+  drawn = 0;
+  /** And how far up from level it pointed (radians). */
+  drawnUp = 0;
   /** Their blows and rolls, replayed here from what they send. */
   readonly melee = new MeleeReplay();
   readonly samples: Sample[] = [];
@@ -249,7 +257,16 @@ export class Multiplayer {
   onShot: ((from: THREE.Vector3, to: THREE.Vector3) => void) | null = null;
   /** A player hit this one: how hard, their name, and where they stood if it was a blow. */
   /** Another player hurt this one: from where, and whether with a blow a guard can turn. */
-  onHit: ((damage: number, from: DamageSource | null, melee: boolean) => void) | null = null;
+  /** Another player let an arrow go: drawn here, felt there. */
+  onLoose: ((from: THREE.Vector3, way: THREE.Vector3, draw: number) => void) | null = null;
+  onHit:
+    | ((
+        damage: number,
+        from: DamageSource | null,
+        melee: boolean,
+        thrown?: { x: number; z: number },
+      ) => void)
+    | null = null;
   /** Another player parried this one's blow. */
   onParried: (() => void) | null = null;
   /** A sword fight is over: the winner first. */
@@ -291,6 +308,7 @@ export class Multiplayer {
   onHeld: ((cash: number, reason: string) => void) | null = null;
   onSaved: ((at: number) => void) | null = null;
   /** Who owns which house; `fresh` when someone has just bought one. */
+  onHorses: ((horses: { horse: string; owner: string }[], fresh: boolean) => void) | null = null;
   onHomes: ((homes: { lot: string; owner: string }[], fresh: boolean) => void) | null = null;
   /** A shared car appeared that this game did not have; add it to the drivable cars. */
   onCarAdded: ((vehicle: Vehicle, info: CarInfo) => void) | null = null;
@@ -321,7 +339,10 @@ export class Multiplayer {
   onPed: ((event: PedEvent) => void) | null = null;
   onPeds: ((peds: { i: number; health: number }[]) => void) | null = null;
   /** The server's traffic and creatures near this player, as flat numbers. */
-  onNpcs: ((traffic: number[], creatures: number[], gunmen: number[]) => void) | null = null;
+  onNpcs:
+    ((traffic: number[], creatures: number[], gunmen: number[], wild: number[]) => void) | null =
+    null;
+  onMauled: ((i: number, damage: number) => void) | null = null;
   /** A guard or a King fired; `damage` is what it does to this player (0: a miss, or not them). */
   onGunfire: ((index: number, to: THREE.Vector3, damage: number) => void) | null = null;
   onGunmanDown: ((index: number, mine: boolean) => void) | null = null;
@@ -561,6 +582,7 @@ export class Multiplayer {
         this.onDrops?.(message.drops);
         this.onStaff?.(message.staff);
         this.onHomes?.(message.homes ?? [], false);
+        this.onHorses?.(message.horses ?? [], false);
         this.onRoster?.();
         if (this.voice.active) this.send({ type: 'voice', enabled: true });
         return;
@@ -618,7 +640,12 @@ export class Multiplayer {
         return;
       case 'npcs':
         if (Array.isArray(message.traffic) && Array.isArray(message.creatures))
-          this.onNpcs?.(message.traffic, message.creatures, message.gunmen ?? []);
+          this.onNpcs?.(
+            message.traffic,
+            message.creatures,
+            message.gunmen ?? [],
+            message.wild ?? [],
+          );
         return;
       case 'gunfire':
         this.onGunfire?.(
@@ -661,6 +688,9 @@ export class Multiplayer {
         this.onWreck?.(new THREE.Vector3(message.x, message.y, message.z), vehicle);
         return;
       }
+      case 'mauled':
+        this.onMauled?.(message.i, message.damage);
+        return;
       case 'creature-down':
         this.onCreatureDown?.(message.i, message.by === this.self?.id);
         return;
@@ -669,6 +699,9 @@ export class Multiplayer {
         return;
       case 'clock':
         this.syncClock(message.clock);
+        return;
+      case 'horses':
+        this.onHorses?.(message.horses, true);
         return;
       case 'homes':
         this.onHomes?.(message.homes, true);
@@ -690,7 +723,7 @@ export class Multiplayer {
         const kick = !!remote?.melee.move?.bare;
         const from = remote && { x: remote.position.x, z: remote.position.z, kick };
         const melee = kick || (!!weapon && meleeWeapon(weapon));
-        this.onHit?.(message.damage, from ?? null, melee);
+        this.onHit?.(message.damage, from ?? null, melee, message.throw);
         return;
       }
       case 'parry':
@@ -776,6 +809,7 @@ export class Multiplayer {
         info.angle,
         info.kind,
       );
+      if (vehicle.horse) vehicle.horse.spec = horseOfCar(info.source);
       vehicle.position.y = info.y;
       vehicle.netId = info.id;
       vehicle.parked = true;
@@ -953,8 +987,11 @@ export class Multiplayer {
   private updateInfo(remote: RemotePlayer, info: PlayerInfo) {
     const before = JSON.stringify(remote.info.appearance);
     remote.info = info;
-    if (remote.avatar && JSON.stringify(info.appearance) !== before)
+    if (remote.avatar && JSON.stringify(info.appearance) !== before) {
       remote.avatar.setAppearance(normalizeAppearance(info.appearance));
+      // A new body has nothing in its hands or on its back yet.
+      remote.weaponSlot = remote.backSlot = -1;
+    }
   }
   private drop(id: string) {
     const remote = this.remotes.get(id);
@@ -965,6 +1002,7 @@ export class Multiplayer {
     remote.holder.removeFromParent();
     remote.police?.clear();
     releaseWeapon(remote.weapon);
+    releaseWeapon(remote.back);
     remote.plate.dispose();
   }
   update(dt: number) {
@@ -1019,8 +1057,7 @@ export class Multiplayer {
       remote.deadTime = b.dead ? remote.deadTime + dt : 0;
       avatar.fade(b.dead ? (remote.deadTime - REST) / DISSOLVE : 0);
       // On a bike's pillion with a gun, they turn in the seat to point it where they aim.
-      const gunner =
-        inside && car.vehicle.open && !!b.aim && !!WEAPONS[b.weapon]?.magazine && !b.dead;
+      const gunner = inside && car.vehicle.open && !!b.aim && firearm(WEAPONS[b.weapon]) && !b.dead;
       remote.weapon.visible = gunner || (!seated && (!climb || climb.perch));
       if (inside)
         seatOccupant(
@@ -1041,9 +1078,34 @@ export class Multiplayer {
         remote.weaponSlot = b.weapon;
         releaseWeapon(remote.weapon);
         remote.weapon.add(weaponModel(WEAPONS[b.weapon] ?? WEAPONS[FISTS], this.assets));
-        avatar.mountWeapon(remote.weapon, WEAPONS[b.weapon]?.kind === 'sword');
+        avatar.mountWeapon(remote.weapon, WEAPONS[b.weapon]?.kind);
       }
-      const armed = !!WEAPONS[b.weapon]?.magazine;
+      const back = b.back ?? -1;
+      if (back !== remote.backSlot && this.assets) {
+        remote.backSlot = back;
+        releaseWeapon(remote.back);
+        remote.back.removeFromParent();
+        const slung = WEAPONS[back];
+        if (slings(slung)) {
+          remote.back.add(weaponModel(slung!, this.assets));
+          avatar.sling(remote.back, slung!.kind);
+        }
+      }
+      const drawn = remote.drawn;
+      remote.drawn = b.draw ?? 0;
+      if (drawn > 0.25 && !remote.drawn && WEAPONS[b.weapon]?.kind === 'bow' && !b.dead) {
+        const { x, y, z } = remote.position;
+        // `aim` is up from level here.
+        const up = remote.drawnUp;
+        const flat = Math.cos(up);
+        this.onLoose?.(
+          new THREE.Vector3(x - Math.sin(b.angle) * 0.35, y + 1.22, z - Math.cos(b.angle) * 0.35),
+          new THREE.Vector3(-Math.sin(b.angle) * flat, Math.sin(up), -Math.cos(b.angle) * flat),
+          drawn,
+        );
+      }
+      if (remote.drawn) remote.drawnUp = b.aim?.pitch ?? 0;
+      const armed = firearm(WEAPONS[b.weapon]);
       if (climb) {
         remote.climbPhase += (Math.abs(climb.rate) * dt * Math.PI * 2) / (climb.ladder ? 0.6 : 0.9);
         if (climb.perch)
@@ -1098,6 +1160,11 @@ export class Multiplayer {
               move: move ? movePose(move, remote.melee.time) : undefined,
               stance: b.ready && !armed ? (sword ? 'sword' : 'fists') : undefined,
               block: !!b.guard,
+              pitch: b.draw ? -(b.aim?.pitch ?? 0) : 0,
+              bow:
+                WEAPONS[b.weapon]?.kind === 'bow'
+                  ? { draw: b.draw ?? 0, raised: b.aiming || !!b.draw, nocked: true }
+                  : undefined,
             },
           );
       }
@@ -1170,7 +1237,8 @@ export class Multiplayer {
   /** Bullets can hit other players; the victim's client applies the damage. */
   raycast(ray: THREE.Ray, range: number, box: THREE.Box3, point: THREE.Vector3) {
     let best: string | null = null,
-      distance = range;
+      distance = range,
+      stands: { x: number; z: number; feet: number } | undefined;
     for (const [id, remote] of this.remotes) {
       if (remote.dead || !remote.samples.length || remote.info.passive) continue;
       if (this.aboard && (remote.driving ?? remote.riding) === this.aboard) continue;
@@ -1182,6 +1250,8 @@ export class Multiplayer {
         if (d < distance) {
           distance = d;
           best = id;
+          const { x, y, z } = remote.position;
+          stands = r < 1 ? { x, z, feet: y - 0.3 } : undefined;
         }
       }
     }
@@ -1197,6 +1267,7 @@ export class Multiplayer {
         if (d < distance) {
           distance = d;
           best = `${CRAFT}${owner}:${i}`;
+          stands = undefined;
         }
       });
     // Officers after another player can be shot too: that player's game takes the damage.
@@ -1211,9 +1282,10 @@ export class Multiplayer {
         if (d < distance) {
           distance = d;
           best = `${OFFICER}${owner}:${i}`;
+          stands = { x, z, feet: y };
         }
       });
-    return { id: best, distance };
+    return { id: best, distance, stands };
   }
   hit(id: string, damage: number) {
     if (id.startsWith(CRAFT)) {
@@ -1239,6 +1311,26 @@ export class Multiplayer {
       return;
     }
     this.send({ type: 'hit', target: id, damage: Math.min(250, Math.max(0, damage)) });
+  }
+  /** Somebody on foot in arm's reach, within `cone` of the way (x, z) faces: to be thrown. */
+  within(at: { x: number; y: number; z: number }, angle: number, reach: number, cone: number) {
+    let best: { id: string; x: number; z: number } | null = null;
+    for (const [id, remote] of this.remotes) {
+      if (remote.dead || remote.info.passive || remote.driving || remote.riding) continue;
+      const { x, y, z } = remote.position;
+      const dx = x - at.x,
+        dz = z - at.z,
+        d = Math.hypot(dx, dz);
+      if (d >= reach || Math.abs(y - at.y) > 1.2) continue;
+      if (Math.abs(angleDelta(angle, Math.atan2(-dx, -dz))) > cone) continue;
+      reach = d;
+      best = { id, x, z };
+    }
+    return best;
+  }
+  /** Throw another player off their feet, this way (m/s). */
+  throwPlayer(id: string, damage: number, x: number, z: number) {
+    this.send({ type: 'hit', target: id, damage: Math.min(250, damage), throw: { x, z } });
   }
   /** Another player's health as last heard. */
   healthOf(id: string) {

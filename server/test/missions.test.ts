@@ -112,6 +112,11 @@ function play(job: Job, people: number) {
         r.run();
         break;
       }
+      case 'hunt':
+        for (let i = 0; i < stage.count; i++)
+          mission.felled({ kind: stage.prey, coat: stage.coat ?? 'doe' });
+        r.run();
+        break;
       case 'lose':
         everyone(stage.place ?? { x: 0, z: 0, radius: 1 });
         r.run();

@@ -6,7 +6,7 @@
 import type { DuelState, FighterState } from './duel.ts';
 import { teamName } from './teams.ts';
 
-export const PROTOCOL_VERSION = 15;
+export const PROTOCOL_VERSION = 16;
 
 /** Money rules both sides keep. */
 export const ECONOMY = Object.freeze({
@@ -17,13 +17,15 @@ export const ECONOMY = Object.freeze({
 });
 /**
  * Gun shop prices by weapon slot (0: not for sale), and the most rounds, loaded and
- * spare, a player can carry for each. Slot 9 is the bare fists. A gun is sold empty: its
- * ammunition is priced by the magazine in src/game/Weapons.ts.
+ * spare, a player can carry for each. Slot 9 is the bare fists, 10 the bow. A gun is sold
+ * empty: its ammunition is priced by the magazine in src/game/Weapons.ts.
  */
 export const WEAPON_PRICES: readonly number[] = Object.freeze([
-  100, 400, 2200, 1500, 1200, 3500, 6000, 0, 0, 0,
+  100, 400, 2200, 1500, 1200, 3500, 6000, 0, 0, 0, 600,
 ]);
-export const MAX_ROUNDS: readonly number[] = Object.freeze([0, 132, 390, 70, 440, 45, 9, 0, 0, 0]);
+export const MAX_ROUNDS: readonly number[] = Object.freeze([
+  0, 132, 390, 70, 440, 45, 9, 0, 0, 0, 40,
+]);
 
 /** Limits both sides enforce. */
 export const LIMITS = Object.freeze({
@@ -101,7 +103,8 @@ export const flies = (kind: string) =>
 /** A tank: on tracks, with a gun that points where its driver looks. */
 export const armored = (kind: string) => kind === 'panzer';
 export const twoWheeled = (kind: string) => kind === 'motorcycle' || kind === 'policebike';
-export const passengerSeats = (kind: string) => (twoWheeled(kind) || armored(kind) ? 1 : 3);
+export const passengerSeats = (kind: string) =>
+  twoWheeled(kind) || armored(kind) || kind === 'horse' ? 1 : 3;
 
 export interface Appearance {
   body: string;
@@ -153,6 +156,10 @@ export interface PlayerState {
   guard?: boolean;
   /** In a fighting stance, with a blade or fists. */
   ready?: boolean;
+  /** What is slung on their back: a sword's or the bow's slot in WEAPONS. */
+  back?: number;
+  /** How far the bow in hand is drawn, 0 to 1. */
+  draw?: number;
   /** Getting into or out of a car, or thrown to the ground. */
   scene?: ScenePose;
   /** Flying: how the aircraft they pilot is tilted. */
@@ -554,6 +561,8 @@ export type ServerMessage =
       peds: { i: number; health: number }[];
       /** The houses of Solstice Heights that are owned, and by whom (see shared/homes.ts). */
       homes: { lot: string; owner: string }[];
+      /** The horses that are owned, and by whom (see shared/horses.ts). */
+      horses: { horse: string; owner: string }[];
       bank: BankView;
       drops: Drop[];
       /** Shop and bank staff who are dead right now (`venue:place behind the counter`). */
@@ -561,12 +570,15 @@ export type ServerMessage =
     }
   /** Someone bought a house: every owner again. */
   | { type: 'homes'; homes: { lot: string; owner: string }[] }
+  /** Someone bought a horse: every owner again. */
+  | { type: 'horses'; horses: { horse: string; owner: string }[] }
   | { type: 'join'; player: PlayerInfo }
   | { type: 'leave'; id: string }
   | { type: 'player'; player: PlayerInfo }
   | ({ type: 'state'; id: string } & PlayerState)
   | { type: 'shot'; id: string; from: number[]; to: number[] }
-  | { type: 'hit'; id: string; damage: number }
+  /** `throw`: they were thrown off their feet, this way (m/s). */
+  | { type: 'hit'; id: string; damage: number; throw?: { x: number; z: number } }
   /** Player `id` parried this player's blow: they are open for a moment. */
   | { type: 'parry'; id: string }
   | { type: 'emote'; id: string; emote: string }
@@ -595,7 +607,16 @@ export type ServerMessage =
    * The traffic and creatures near this player, a few times a second, as flat numbers
    * (TRAFFIC_FIELDS, CREATURE_FIELDS and GUNMAN_FIELDS per entry, in shared/npcs.ts).
    */
-  | { type: 'npcs'; traffic: number[]; creatures: number[]; gunmen: number[] }
+  | {
+      type: 'npcs';
+      traffic: number[];
+      creatures: number[];
+      gunmen: number[];
+      /** The countryside's animals (WILD_FIELDS each, in shared/wildlife.ts). */
+      wild: number[];
+    }
+  /** An animal mauled this player. */
+  | { type: 'mauled'; i: number; damage: number }
   /** A creature fell; `by` landed the last blow and earns its xp. */
   | { type: 'creature-down'; i: number; by: string }
   /** A creature struck this player. */
@@ -628,7 +649,7 @@ export type RtcSignal =
 export type ClientMessage =
   | ({ type: 'state' } & PlayerState)
   | { type: 'shot'; from: number[]; to: number[] }
-  | { type: 'hit'; target: string; damage: number }
+  | { type: 'hit'; target: string; damage: number; throw?: { x: number; z: number } }
   /** This player's guard turned `target`'s blow aside. */
   | { type: 'parry'; target: string }
   | { type: 'emote'; emote: string }
@@ -659,6 +680,8 @@ export type ClientMessage =
   | { type: 'brawl'; list: number[] }
   /** This player hurt creature `i`. */
   | { type: 'creature-hit'; i: number; damage: number }
+  /** This player hurt animal `i`. */
+  | { type: 'wild-hit'; i: number; damage: number }
   /** This player hurt guard or King `i`. */
   | { type: 'gunman-hit'; i: number; damage: number }
   /** This player hurt an officer who is after player `owner`, at (x, z). */
@@ -676,6 +699,10 @@ export type ClientMessage =
   | { type: 'pay'; to: string; amount: number }
   /** Buy the house on this lot (see shared/homes.ts). */
   | { type: 'buy-home'; lot: string }
+  /** Buy this horse (see shared/horses.ts). */
+  | { type: 'buy-horse'; horse: string }
+  /** Whistle for one's own horse: it sets out from here, near the player. */
+  | { type: 'call-horse'; pose: CarPose }
   | { type: 'passive'; on: boolean }
   | { type: 'event'; text: string };
 
@@ -783,6 +810,8 @@ export function parseState(m: Obj): PlayerState | null {
   if (m.guard === true) state.guard = true;
   if (m.ready === true) state.ready = true;
   if (m.drill === true) state.drill = true;
+  if (finite(m.back) && m.back >= 0 && m.back <= 16) state.back = Math.floor(m.back);
+  if (finite(m.draw) && m.draw > 0) state.draw = Math.min(1, m.draw);
   const scene = m.scene;
   if (isObj(scene) && finite(scene.clip) && finite(scene.at) && finite(scene.pitch))
     state.scene = {
@@ -1005,7 +1034,14 @@ export function parseClientMessage(raw: unknown): ClientMessage | null {
       return str(m.target, 64) ? { type: 'parry', target: m.target } : null;
     case 'hit':
       return str(m.target, 64) && finite(m.damage)
-        ? { type: 'hit', target: m.target, damage: Math.max(0, Math.min(250, m.damage)) }
+        ? {
+            type: 'hit',
+            target: m.target,
+            damage: Math.max(0, Math.min(250, m.damage)),
+            ...(isObj(m.throw) && finite(m.throw.x) && finite(m.throw.z)
+              ? { throw: { x: within(m.throw.x, 9), z: within(m.throw.z, 9) } }
+              : {}),
+          }
         : null;
     case 'emote':
       return str(m.emote, 24) && /^[a-z]*$/.test(m.emote)
@@ -1123,6 +1159,10 @@ export function parseClientMessage(raw: unknown): ClientMessage | null {
       return finite(m.i) && Number.isInteger(m.i) && m.i >= 0 && m.i < 64 && finite(m.damage)
         ? { type: 'creature-hit', i: m.i, damage: Math.max(0, Math.min(500, m.damage)) }
         : null;
+    case 'wild-hit':
+      return finite(m.i) && Number.isInteger(m.i) && m.i >= 0 && m.i < 256 && finite(m.damage)
+        ? { type: 'wild-hit', i: m.i, damage: Math.max(0, Math.min(1000, m.damage)) }
+        : null;
     case 'pay':
       return str(m.to, 64) && finite(m.amount) && m.amount >= 1
         ? { type: 'pay', to: m.to, amount: Math.min(LIMITS.maxPayment, Math.floor(m.amount)) }
@@ -1132,6 +1172,14 @@ export function parseClientMessage(raw: unknown): ClientMessage | null {
       return typeof m.lot === 'string' && /^heights-\d{1,2}$/.test(m.lot)
         ? { type: 'buy-home', lot: m.lot }
         : null;
+    case 'buy-horse':
+      return typeof m.horse === 'string' && /^horse-\d{1,2}$/.test(m.horse)
+        ? { type: 'buy-horse', horse: m.horse }
+        : null;
+    case 'call-horse': {
+      const pose = parsePose(m.pose);
+      return pose ? { type: 'call-horse', pose } : null;
+    }
     case 'passive':
       return typeof m.on === 'boolean' ? { type: 'passive', on: m.on } : null;
     case 'event': {

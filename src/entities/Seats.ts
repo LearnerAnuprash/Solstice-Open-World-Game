@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { Avatar, SeatPose } from './Avatar.js';
+import type { HorseRig } from './Horse.js';
 import type { BikeRig } from './SportBike.js';
 import type { Vehicle } from './Vehicle.js';
 
@@ -41,6 +42,10 @@ export function seatOccupant(
   avatar.root.rotation.set(0, 0, 0);
   if (vehicle.bike) {
     ride(avatar, vehicle, vehicle.bike, seat, dt, aim);
+    return;
+  }
+  if (vehicle.horse) {
+    mount(avatar, vehicle, vehicle.horse, seat, dt, aim);
     return;
   }
   // Down inside a tank nobody sees the driver.
@@ -174,5 +179,66 @@ function ride(
       own(sign * 0.3, -0.35, -1, fingers).applyQuaternion(turn),
       own(-sign * 0.15, -1, 0.1, palm).applyQuaternion(turn),
     );
+  }
+}
+
+/**
+ * On horseback: hips in the saddle and moving with its back, heels in the stirrups and the
+ * reins in hand; rising to a trot and leaning up its neck at a gallop. Whoever rides behind
+ * sits on its croup and holds on round the rider's waist, or turns to aim.
+ */
+function mount(
+  avatar: Avatar,
+  vehicle: Vehicle,
+  horse: HorseRig,
+  seat: number,
+  dt: number,
+  aim?: SeatAim | null,
+) {
+  const behind = seat > 0;
+  const armed = behind && !!aim?.armed;
+  avatar.seat(
+    behind ? 'behind' : 'saddle',
+    dt,
+    armed && aim ? { armed: true, aiming: aim.aiming, attack: aim.attack, pitch: aim.pitch } : {},
+  );
+  const lean = horse.crouch * (behind ? 0.3 : 1);
+  if (!armed) {
+    avatar.turn('spine_01', -0.42 * lean);
+    avatar.turn('spine_02', -0.2 * lean);
+    avatar.turn('neck_01', 0.3 * lean);
+    avatar.turn('Head', 0.25 * lean);
+  }
+  avatar.jointPosition('pelvis', hips);
+  horse.point(behind ? 'SEAT_PILLION' : 'SEAT_RIDER', spot);
+  avatar.root.position.set(
+    spot.x - hips.x,
+    spot.y - hips.y + (behind ? 0 : horse.post),
+    spot.z - hips.z,
+  );
+  vehicle.body.getWorldQuaternion(bodyTurn);
+  const own = (x: number, y: number, z: number, target: THREE.Vector3) =>
+    target.set(x, y, z).applyQuaternion(bodyTurn);
+  if (armed && aim) point(avatar, vehicle, aim);
+  for (const [side, sign] of [
+    ['l', -1],
+    ['r', 1],
+  ] as const) {
+    const S = side === 'l' ? 'L' : 'R';
+    horse.world(behind ? `FOOT_${S}` : `STIRRUP_${S}`, spot);
+    // The ball of the foot in the iron: the ankle over and a little behind it.
+    spot.add(own(0, 0.07, 0.06, pole));
+    avatar.plant(side, spot, own(sign * 0.75, 0.25, -1, pole));
+    if (armed) continue;
+    if (behind) {
+      horse.world(`HOLD_${S}`, spot);
+      avatar.reach(side, spot, own(sign, -0.7, 0.3, pole));
+      avatar.aimHand(side, own(-sign * 0.5, -0.1, -1, fingers), own(-sign, 0, -0.2, palm));
+      continue;
+    }
+    horse.world(`REIN_${S}`, spot);
+    spot.add(own(0, 0.02, 0.07, pole));
+    avatar.reach(side, spot, own(sign, -0.8, 0.35, pole));
+    avatar.aimHand(side, own(-sign * 0.15, -0.2, -1, fingers), own(-sign, -0.15, 0, palm));
   }
 }

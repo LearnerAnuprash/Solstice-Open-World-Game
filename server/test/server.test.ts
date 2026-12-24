@@ -1,4 +1,6 @@
 // End-to-end checks of the server: run with `npm run test:server`.
+import { HORSES, HORSE_CARS_FROM, HORSE_PRICE } from '../../shared/horses.ts';
+import { WILD, WILD_FIELDS } from '../../shared/wildlife.ts';
 import { after, before, describe, test } from 'node:test';
 import { RING } from '../../shared/duel.ts';
 import assert from 'node:assert/strict';
@@ -771,6 +773,92 @@ describe('shared world', () => {
     assert.deepEqual(instance.store.homes(), [{ lot: 'heights-3', owner: 'Maya' }]);
     leoPlayer.granted.cash -= 100_000;
     mayaPlayer.granted.cash -= 100_000;
+  });
+
+  test('a horse is bought once, carries only its owner, and comes to their whistle', async () => {
+    const world = instance.hub.worlds[0];
+    const find = (name: string) => [...world.players.values()].find((p) => p.name === name)!;
+    const mayaPlayer = find('Maya'),
+      leoPlayer = find('Leo');
+    const [first, second] = HORSES;
+    const pose = { x: first!.x, y: 0, z: first!.z, angle: 0 };
+    maya.move(first!.x + 2, first!.z);
+    leo.move(first!.x - 2, first!.z);
+    const before = mayaPlayer.progress.cash + mayaPlayer.granted.cash - mayaPlayer.paid;
+    mayaPlayer.granted.cash += HORSE_PRICE;
+    maya.send({ type: 'buy-horse', horse: first!.id });
+    await maya.next('reward', (m) => m.cash === -HORSE_PRICE);
+    const heard = await leo.next('horses');
+    assert.deepEqual(heard.horses, [{ horse: first!.id, owner: 'Maya' }]);
+    assert.equal(mayaPlayer.progress.cash + mayaPlayer.granted.cash - mayaPlayer.paid, before);
+    // One each, and not one that is somebody's.
+    leoPlayer.granted.cash += HORSE_PRICE * 3;
+    mayaPlayer.granted.cash += HORSE_PRICE;
+    leo.send({ type: 'buy-horse', horse: first!.id });
+    maya.send({ type: 'buy-horse', horse: second!.id });
+    leo.send({ type: 'buy-horse', horse: 'horse-99' });
+    await new Promise((r) => setTimeout(r, 150));
+    assert.deepEqual(instance.store.horses(), [{ horse: first!.id, owner: 'Maya' }]);
+    leoPlayer.granted.cash -= HORSE_PRICE * 3;
+    mayaPlayer.granted.cash -= HORSE_PRICE;
+    // Leo cannot take her horse, but can ride behind her.
+    const car = { kind: 'horse', color: first!.coat, ...pose, source: HORSE_CARS_FROM };
+    leo.send({ type: 'car-claim', car: { ...car, id: `${leoPlayer.id}.90` }, seat: 'driver' });
+    await leo.next('car-gone', (m) => m.id === `${leoPlayer.id}.90`);
+    const id = `${mayaPlayer.id}.90`;
+    maya.send({ type: 'car-claim', car: { ...car, id }, seat: 'driver' });
+    await leo.next('car', (m) => m.car.id === id && m.car.driver === mayaPlayer.id);
+    leo.send({ type: 'car-enter', id, seat: 'passenger' });
+    await maya.next('car', (m) => m.car.id === id && m.car.passengers.includes(leoPlayer.id));
+    leo.send({ type: 'car-exit', id, pose });
+    maya.send({ type: 'car-exit', id, pose });
+    await leo.next('car', (m) => m.car.id === id && !m.car.driver && !m.car.passengers.length);
+    // From across the map, it comes; Leo has none to whistle for.
+    maya.move(first!.x + 900, first!.z);
+    leo.move(first!.x + 900, first!.z);
+    await new Promise((r) => setTimeout(r, 60));
+    maya.messages.length = 0;
+    const away = { ...pose, x: first!.x + 850 };
+    leo.send({ type: 'call-horse', pose: away });
+    maya.send({ type: 'call-horse', pose: away });
+    const called = await maya.next('car', (m) => m.car.source === HORSE_CARS_FROM);
+    assert.equal(called.car.x, away.x);
+    assert.equal([...world.cars.values()].filter((c) => c.kind === 'horse').length, 1);
+    maya.move(0, 0);
+    leo.move(30, 0);
+  });
+
+  test('animals: a shot scares them, a lion mauls, and whoever fells one is paid', async () => {
+    const world = instance.hub.worlds[0];
+    const { beasts } = world.wildlife;
+    const mayaPlayer = [...world.players.values()].find((p) => p.name === 'Maya')!;
+    const deer = beasts.find((b) => b.kind === 'deer')!;
+    maya.move(deer.x + 60, deer.z);
+    const list = (await maya.next('npcs', (m) => m.wild.length > 0)).wild;
+    assert.equal(list.length % WILD_FIELDS, 0);
+    maya.send({ type: 'shot', from: [deer.x + 60, 1, deer.z], to: [deer.x, 1, deer.z] });
+    await new Promise((r) => setTimeout(r, 60));
+    assert.ok(deer.fear > 0);
+    const cash = mayaPlayer.granted.cash;
+    maya.send({ type: 'wild-hit', i: deer.i, damage: 900 });
+    const paid = await maya.next('reward', (m) => m.reason.includes('deer'));
+    assert.equal(paid.cash, WILD.deer.cash);
+    assert.equal(mayaPlayer.granted.cash, cash + WILD.deer.cash);
+    assert.equal(deer.health, 0);
+    // Nothing happens to a pet, or to what is too far off to have been hit.
+    const dog = beasts.find((b) => b.kind === 'dog')!,
+      elephant = beasts.find((b) => b.kind === 'elephant')!;
+    maya.send({ type: 'wild-hit', i: elephant.i, damage: 900 });
+    maya.move(dog.x + 1, dog.z);
+    await new Promise((r) => setTimeout(r, 60));
+    maya.send({ type: 'wild-hit', i: dog.i, damage: 900 });
+    const lion = beasts.find((b) => b.kind === 'lion')!;
+    maya.move(lion.x + 1.5, lion.z);
+    const mauled = await maya.next('mauled');
+    assert.equal(beasts[mauled.i]!.kind, 'lion');
+    assert.equal(elephant.health, WILD.elephant.health);
+    assert.equal(dog.health, WILD.dog.health);
+    maya.move(0, 0);
   });
 
   test('voice connects nearby players and drops far ones', async () => {

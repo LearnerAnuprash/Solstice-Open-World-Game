@@ -1,16 +1,9 @@
 import type { City } from '../world/City.js';
 import type { Position2D } from '../core/types.js';
 import type { Vehicle } from '../entities/Vehicle.js';
-import {
-  WORLD,
-  biomeAt,
-  BIOME_COLORS,
-  VILLAGES,
-  terrainHeight,
-  SNOW_LINE,
-} from '../world/Terrain.js';
-import { AIRPORT, SEA_LEVEL } from '../../shared/airport.js';
-import { ROADS } from '../core/config.js';
+import { WORLD, VILLAGES } from '../world/Terrain.js';
+import { AIRPORT } from '../../shared/airport.js';
+import { BEYOND, drawPlan, paintLand } from './MapPaint.js';
 import { drawPictogram, type PictogramName } from './Pictograms.js';
 import { element } from './dom.js';
 import { titleCase } from '../core/format.js';
@@ -93,7 +86,7 @@ export const LEGEND: readonly {
     label: 'H',
     icon: 'hospital',
     title: 'Hospital',
-    detail: 'Heal at the entrance.',
+    detail: 'You wake up here when wasted.',
   },
   {
     color: '#efce83',
@@ -116,7 +109,7 @@ export const LEGEND: readonly {
     label: '◔',
     icon: 'pizza',
     title: 'Pizzeria',
-    detail: 'A hot slice puts you back on your feet.',
+    detail: 'A hot slice fills you with energy.',
   },
   {
     color: '#ff9a5c',
@@ -151,7 +144,7 @@ export const LEGEND: readonly {
     label: '⌂',
     icon: 'safehouse',
     title: 'Safehouse',
-    detail: 'Rest, heal and buy armor.',
+    detail: 'A bed of your own.',
   },
   {
     color: '#e5b9a3',
@@ -175,7 +168,7 @@ const LANDMARKS = {
     color: '#ff9394',
     label: 'H',
     icon: 'hospital',
-    detail: 'Stand at the entrance to heal. You wake up here when wasted.',
+    detail: 'You wake up here when wasted, without the weapons you bought.',
   },
   bank: {
     color: '#efce83',
@@ -202,9 +195,6 @@ const AREAS = [
   { name: 'RED MESA', x: 2500, z: 2700 },
   { name: 'SOUTHERN DOWNS', x: 300, z: 2700 },
 ];
-const SEA_COLOR = 0x235062;
-/** Meters of world to a pixel of the painted terrain. */
-const TERRAIN_CELL = 16;
 
 const FONT = "'Jost Variable', Jost, sans-serif";
 const MINI_ZOOM = 0.55;
@@ -261,7 +251,7 @@ export class Minimap {
     });
     observer.observe(this.miniCanvas);
     observer.observe(this.fullCanvas);
-    this.paintTerrain();
+    paintLand(this.terrain, city);
     for (const landmark of city.landmarks) {
       const style = LANDMARKS[landmark.kind];
       this.staticIcons.push({
@@ -286,7 +276,7 @@ export class Minimap {
         color: '#ffb36b',
         label: '◔',
         icon: 'pizza',
-        detail: 'Slice of the Bay · a slice heals you, or hold up the till.',
+        detail: 'Slice of the Bay · a slice fills your stamina, or hold up the till.',
       },
       gunshop: {
         color: '#ff9a5c',
@@ -310,7 +300,7 @@ export class Minimap {
         color: '#c1ee80',
         label: '⌂',
         icon: 'safehouse',
-        detail: 'Safehouse · rest, heal and buy armor.',
+        detail: 'Safehouse · a bed of your own.',
       },
     } as const;
     for (const venue of city.venues) {
@@ -478,7 +468,7 @@ export class Minimap {
         dz = (z - position.z) * zoom;
       return { x: cx + dx * cos - dz * sin, y: cy + dx * sin + dz * cos };
     };
-    ctx.fillStyle = '#152f3b';
+    ctx.fillStyle = BEYOND;
     ctx.fillRect(0, 0, width, height);
     ctx.save();
     ctx.translate(cx, cy);
@@ -559,7 +549,7 @@ export class Minimap {
       x: width / 2 + (x - this.view.x) * zoom,
       y: height / 2 + (z - this.view.z) * zoom,
     });
-    ctx.fillStyle = '#112b35';
+    ctx.fillStyle = BEYOND;
     ctx.fillRect(0, 0, width, height);
     ctx.save();
     ctx.translate(width / 2, height / 2);
@@ -581,9 +571,13 @@ export class Minimap {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.font = `600 12px ${FONT}`;
-    ctx.fillStyle = '#a9c6c2';
+    ctx.lineJoin = 'round';
     for (const area of AREAS) {
       const p = toScreen(area.x, area.z);
+      ctx.strokeStyle = '#f2efe2b0';
+      ctx.lineWidth = 3.5;
+      ctx.strokeText(area.name, p.x, p.y);
+      ctx.fillStyle = '#24383a';
       ctx.fillText(area.name, p.x, p.y);
     }
     const ocean = toScreen(-1640, 0);
@@ -637,61 +631,7 @@ export class Minimap {
       WORLD.maxX - WORLD.minX,
       WORLD.maxZ - WORLD.minZ,
     );
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-    const { countryRoads, raceTracks } = this.city;
-    for (const road of [...raceTracks, ...countryRoads]) {
-      ctx.beginPath();
-      road.forEach((p, i) => (i ? ctx.lineTo(p.x, p.z) : ctx.moveTo(p.x, p.z)));
-      ctx.strokeStyle = raceTracks.includes(road) ? '#a3845c' : '#cfbf94';
-      ctx.lineWidth = Math.max(8, 4 / zoom);
-      ctx.stroke();
-    }
-    const { runway, taxiway, apron, links } = AIRPORT;
-    ctx.fillStyle = '#7d8a8a';
-    ctx.fillRect(apron.minX, apron.minZ, apron.maxX - apron.minX, apron.maxZ - apron.minZ);
-    for (const { x, width, fromZ, toZ } of [taxiway, runway]) {
-      ctx.fillStyle = width > 30 ? '#39474c' : '#66737a';
-      ctx.fillRect(x - width / 2, fromZ, width, toZ - fromZ);
-    }
-    ctx.fillStyle = '#66737a';
-    for (const z of links) ctx.fillRect(runway.x + 20, z - 9, taxiway.x - runway.x - 20, 18);
-    ctx.fillStyle = '#29404a';
-    ctx.fillRect(-625, -625, 1250, 1250);
-    ctx.fillStyle = '#56615c';
-    ctx.fillRect(-642, -625, 17, 1250);
-    ctx.fillStyle = '#384f53';
-    ctx.fillRect(-620, -625, 43, 1250);
-    for (const block of this.city.blocks) {
-      ctx.fillStyle = block.park ? '#3c6356' : '#314b53';
-      ctx.fillRect(block.x - 56, block.z - 56, 112, 112);
-    }
-    for (const building of this.city.buildings) {
-      ctx.fillStyle = building.height > 60 ? '#688086' : '#536b70';
-      ctx.fillRect(
-        building.x - building.width / 2,
-        building.z - building.depth / 2,
-        building.width,
-        building.depth,
-      );
-    }
-    ctx.strokeStyle = '#779094';
-    ctx.lineWidth = Math.max(1.2, 2 / zoom);
-    ctx.beginPath();
-    for (const road of ROADS) {
-      ctx.moveTo(-620, road);
-      ctx.lineTo(620, road);
-      ctx.moveTo(road, -620);
-      ctx.lineTo(road, 620);
-    }
-    ctx.stroke();
-    for (const village of VILLAGES) {
-      ctx.strokeStyle = '#d4a6db';
-      ctx.lineWidth = 1.5 / zoom;
-      ctx.beginPath();
-      ctx.arc(village.x, village.z, 135, 0, Math.PI * 2);
-      ctx.stroke();
-    }
+    drawPlan(ctx, this.city, zoom);
   }
   /** The way to the marker (or the mission), as a bright line over the roads. */
   private area(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, color: string) {
@@ -780,62 +720,6 @@ export class Minimap {
       ctx.textBaseline = 'middle';
       ctx.fillText(blip.label, x, y + 1);
     }
-  }
-  /**
-   * The land under the map: biome colors, shaded by the slopes as if lit from the
-   * north-west, with snow on the high peaks.
-   */
-  private paintTerrain() {
-    const cols = Math.ceil((WORLD.maxX - WORLD.minX) / TERRAIN_CELL),
-      rows = Math.ceil((WORLD.maxZ - WORLD.minZ) / TERRAIN_CELL);
-    this.terrain.width = cols;
-    this.terrain.height = rows;
-    const ctx = this.terrain.getContext('2d')!;
-    const image = ctx.createImageData(cols, rows);
-    // Heights on a coarser grid, interpolated: the shading needs slopes, not every meter.
-    const step = 2,
-      gw = Math.ceil(cols / step) + 2,
-      gh = Math.ceil(rows / step) + 2;
-    const heights = new Float32Array(gw * gh);
-    for (let j = 0; j < gh; j++)
-      for (let i = 0; i < gw; i++)
-        heights[j * gw + i] = terrainHeight(
-          WORLD.minX + i * step * TERRAIN_CELL,
-          WORLD.minZ + j * step * TERRAIN_CELL,
-        );
-    const height = (px: number, pz: number) => {
-      const gx = Math.min(gw - 2, px / step),
-        gz = Math.min(gh - 2, pz / step);
-      const i = Math.floor(gx),
-        j = Math.floor(gz),
-        u = gx - i,
-        v = gz - j;
-      const a = heights[j * gw + i],
-        b = heights[j * gw + i + 1],
-        c = heights[(j + 1) * gw + i],
-        d = heights[(j + 1) * gw + i + 1];
-      return (a * (1 - u) + b * u) * (1 - v) + (c * (1 - u) + d * u) * v;
-    };
-    for (let pz = 0; pz < rows; pz++)
-      for (let px = 0; px < cols; px++) {
-        const x = WORLD.minX + (px + 0.5) * TERRAIN_CELL,
-          z = WORLD.minZ + (pz + 0.5) * TERRAIN_CELL;
-        const y = height(px, pz);
-        const color = y < SEA_LEVEL ? SEA_COLOR : BIOME_COLORS[biomeAt({ x, z })];
-        const slope =
-          (height(px + 1, pz + 1) - height(Math.max(0, px - 1), Math.max(0, pz - 1))) /
-          (TERRAIN_CELL * 2.8);
-        const light = Math.max(0.55, Math.min(1.3, 1 - slope * 1.6));
-        const snow = Math.max(0, Math.min(1, (y - SNOW_LINE) / 60));
-        const k = (pz * cols + px) * 4;
-        for (let ch = 0; ch < 3; ch++) {
-          const base = (color >> (16 - ch * 8)) & 255;
-          const lit = base * light;
-          image.data[k + ch] = Math.min(255, lit + (236 - lit) * snow);
-        }
-        image.data[k + 3] = 255;
-      }
-    ctx.putImageData(image, 0, 0);
   }
   private arrow(
     ctx: CanvasRenderingContext2D,
