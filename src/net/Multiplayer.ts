@@ -1,5 +1,6 @@
 import { layoutPlates, Nameplate } from './Nameplate.js';
 import * as THREE from 'three';
+import { fromCamera, plainer } from '../rendering/Simpler.js';
 import { Avatar } from '../entities/Avatar.js';
 import { Vehicle } from '../entities/Vehicle.js';
 import { seatOccupant } from '../entities/Seats.js';
@@ -1014,6 +1015,7 @@ export class Multiplayer {
       // Up a tree: the body lies along the wood, tipped as they sent it.
       const climb = seated ? undefined : b.climb;
       avatar.root.visible = !seated || inside;
+      avatar.setPlain(plainer(fromCamera(remote.position), avatar.isPlain));
       remote.deadTime = b.dead ? remote.deadTime + dt : 0;
       avatar.fade(b.dead ? (remote.deadTime - REST) / DISSOLVE : 0);
       // On a bike's pillion with a gun, they turn in the seat to point it where they aim.

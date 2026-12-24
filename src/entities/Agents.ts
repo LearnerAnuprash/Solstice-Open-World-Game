@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { plainer } from '../rendering/Simpler.js';
 import { Avatar } from './Avatar.js';
 import type { OfficerKit } from '../../shared/police.js';
 import { UNIFORMS, type OutfitStyle } from '../../shared/outfits.js';
@@ -598,6 +599,10 @@ export class Agents {
     if (!avatar) return;
     avatar.root.visible = distance < 220 && agent.deadTime < LIES + FADES;
     if (!avatar.root.visible) return;
+    if (agent.mode !== 'dead') {
+      avatar.setPlain(plainer(distance, avatar.isPlain));
+      avatar.setShadows(distance < 45);
+    }
     const tumble = agent.tumble;
     if (tumble) {
       const pose = tumble.pose(this.fall);

@@ -6,7 +6,7 @@
 import type { DuelState, FighterState } from './duel.ts';
 import { teamName } from './teams.ts';
 
-export const PROTOCOL_VERSION = 13;
+export const PROTOCOL_VERSION = 14;
 
 /** Money rules both sides keep. */
 export const ECONOMY = Object.freeze({
@@ -50,7 +50,7 @@ export const LIMITS = Object.freeze({
    * The street crowd: every client walks the same people on the same clock. After those on
    * the streets come the drivers of the traffic.
    */
-  pedestrians: 480 + 96,
+  pedestrians: 480 + 44,
   /** Police and pedestrian news only reaches players this close (m). */
   newsRange: 450,
   /** Police in one snapshot: cruisers and officers. */

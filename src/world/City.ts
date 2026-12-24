@@ -66,6 +66,8 @@ export interface Room {
   ceiling: number;
 }
 const BOX = new THREE.BoxGeometry(1, 1, 1);
+/** The top of a painted line, one square meter lying flat. */
+const STRIPE = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
 const CYLINDER = new THREE.CylinderGeometry(1, 1, 1, 12);
 const material = (
   color: number,
@@ -395,6 +397,10 @@ export class City {
   ) {
     this.batch.add(BOX, mat, x, y, z, w, h, d, rotation);
   }
+  /** Paint on the ground: only its top can be seen, so only its top is drawn. */
+  private stripe(x: number, y: number, z: number, w: number, d: number, mat: THREE.Material) {
+    this.batch.add(STRIPE, mat, x, y + 0.01, z, w, 1, d);
+  }
   /** Something flat laid on the ground, which is then walked and driven on. */
   private slab(
     x: number,
@@ -709,8 +715,8 @@ export class City {
     const m = this.materials;
     this.slab(x, 0.28, z, 48, 0.05, 48, m.road);
     for (let k = -4; k <= 4; k++) {
-      this.box(x + k * 5, 0.31, z - face * 14, 0.12, 0.02, 10, m.white);
-      this.box(x + k * 5, 0.31, z + face * 6, 0.12, 0.02, 10, m.white);
+      this.stripe(x + k * 5, 0.31, z - face * 14, 0.12, 10, m.white);
+      this.stripe(x + k * 5, 0.31, z + face * 6, 0.12, 10, m.white);
     }
   }
   /** A green block: lawns and trees round a basketball court. */
@@ -718,8 +724,8 @@ export class City {
     const m = this.materials;
     this.slab(x, 0.3, z, 100, 0.06, 100, m.grass);
     this.slab(x, 0.34, z, 28, 0.05, 45, m.coral);
-    for (const side of [-1, 1]) this.box(x + side * 13, 0.37, z, 0.13, 0.02, 43, m.white);
-    this.box(x, 0.37, z, 26, 0.02, 0.13, m.white);
+    for (const side of [-1, 1]) this.stripe(x + side * 13, 0.37, z, 0.13, 43, m.white);
+    this.stripe(x, 0.37, z, 26, 0.13, m.white);
     for (let k = 0; k < 14; k++) {
       const tx = x + (this.random() - 0.5) * 92,
         tz = z + (this.random() - 0.5) * 92;
@@ -773,21 +779,21 @@ export class City {
       for (let p = -620; p < 620; p += 12) {
         if (ROADS.some((cross) => Math.abs(p - cross) < 19)) continue;
         for (const offset of [-0.18, 0.18]) {
-          this.box(road + offset, 0.015, p, 0.11, 0.02, 6.5, m.yellow);
-          this.box(p, 0.015, road + offset, 6.5, 0.02, 0.11, m.yellow);
+          this.stripe(road + offset, 0.015, p, 0.11, 6.5, m.yellow);
+          this.stripe(p, 0.015, road + offset, 6.5, 0.11, m.yellow);
         }
-        this.box(road - 10.4, 0.018, p, 0.12, 0.02, 9, m.white);
-        this.box(road + 10.4, 0.018, p, 0.12, 0.02, 9, m.white);
-        this.box(p, 0.018, road - 10.4, 9, 0.02, 0.12, m.white);
-        this.box(p, 0.018, road + 10.4, 9, 0.02, 0.12, m.white);
+        this.stripe(road - 10.4, 0.018, p, 0.12, 9, m.white);
+        this.stripe(road + 10.4, 0.018, p, 0.12, 9, m.white);
+        this.stripe(p, 0.018, road - 10.4, 9, 0.12, m.white);
+        this.stripe(p, 0.018, road + 10.4, 9, 0.12, m.white);
       }
     }
     for (const x of ROADS)
       for (const z of ROADS) {
         for (const side of [-1, 1])
           for (let k = -9; k <= 9; k += 2.6) {
-            this.box(x + k, 0.025, z + side * 15.5, 1.1, 0.02, 4.1, m.white);
-            this.box(x + side * 15.5, 0.025, z + k, 4.1, 0.02, 1.1, m.white);
+            this.stripe(x + k, 0.025, z + side * 15.5, 1.1, 4.1, m.white);
+            this.stripe(x + side * 15.5, 0.025, z + k, 4.1, 1.1, m.white);
           }
         this.props.add('signal', x + 12.9, z + 12.9);
         this.props.add('bin', x + 19, z + 22);
@@ -812,8 +818,8 @@ export class City {
     }
     // A striped seaside basketball court and a scenic boardwalk pier.
     this.slab(-603, 0.2, 320, 26, 0.05, 43, m.coral);
-    for (const side of [-1, 1]) this.box(-603 + side * 12, 0.24, 320, 0.13, 0.02, 40, m.white);
-    this.box(-603, 0.24, 320, 24, 0.02, 0.13, m.white);
+    for (const side of [-1, 1]) this.stripe(-603 + side * 12, 0.24, 320, 0.13, 40, m.white);
+    this.stripe(-603, 0.24, 320, 24, 0.13, m.white);
     this.box(-660, 0.2, 430, 80, 0.4, 14, m.planks);
     for (let x = -695; x < -620; x += 7) this.box(x, 0.43, 430, 0.1, 0.02, 14, m.dark);
     this.surfaces.add({ minX: -700, maxX: -620, minZ: 423, maxZ: 437, y: 0.42 });
@@ -1050,15 +1056,15 @@ export class City {
     this.box(x - 53.4, 2, z - 9.5, 0.3, 4, 0.3, m.metal);
     this.box(x - 53.4, 2, z + 9.5, 0.3, 4, 0.3, m.metal);
     // Drop-off pad marked on the ground.
-    this.box(x - 20, 0.36, z, 12, 0.02, 12, m.yellow);
+    this.stripe(x - 20, 0.36, z, 12, 12, m.yellow);
     this.box(x - 20, 0.37, z, 11, 0.02, 11, m.dirt);
   }
   /** A gang-held basketball lot: graffiti wall, burning barrels, old couches. */
   private gangLot(x: number, z: number) {
     const m = this.materials;
     this.slab(x, 0.31, z, 70, 0.06, 70, m.road);
-    this.box(x, 0.35, z, 30, 0.02, 0.15, m.white);
-    this.box(x, 0.35, z, 0.15, 0.02, 50, m.white);
+    this.stripe(x, 0.35, z, 30, 0.15, m.white);
+    this.stripe(x, 0.35, z, 0.15, 50, m.white);
     for (const dz of [-24, 24]) {
       this.box(x, 2, z + dz, 0.2, 4, 0.2, m.metal);
       this.box(x, 3.6, z + dz - Math.sign(dz) * 0.5, 1.8, 1.1, 0.08, m.white);

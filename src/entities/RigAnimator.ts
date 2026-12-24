@@ -189,7 +189,7 @@ export class RigAnimator {
       name = state.leap !== undefined && state.leap < 0.45 ? 'Jump_Start' : 'Jump_Loop';
       if (name === 'Jump_Start') time = 0.06 + state.leap! * 1.2;
     } else if (state.speed > 8) name = 'Sprint_Loop';
-    else if (state.speed > 3) name = 'Jog_Fwd_Loop';
+    else if (state.speed > 3.9) name = 'Jog_Fwd_Loop';
     else if (moving) name = state.walk ?? 'Walk_Loop';
     else if (state.landing !== undefined && state.landing < 0.5) {
       name = 'Jump_Land';
@@ -242,9 +242,9 @@ export class RigAnimator {
     else if (state.still) this.base!.timeScale = 0;
     else if (!state.dead && moving)
       this.base!.timeScale = THREE.MathUtils.clamp(
-        state.speed / (state.speed > 8 ? 10 : state.speed > 3 ? 6 : 1.5),
+        state.speed / (state.speed > 8 ? 10 : state.speed > 3.9 ? 6 : 1.9),
         0.65,
-        1.45,
+        1.85,
       );
     else this.base!.timeScale = 1;
     this.overlay = this.transition(

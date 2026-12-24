@@ -111,6 +111,34 @@ export interface BatchOptions {
   /** Cells cast their own shadows (only those in the sun's shadow box are drawn into it). */
   shadows?: boolean;
 }
+/** A shape moved into place, and where that is. */
+interface Piece {
+  geometry: THREE.BufferGeometry;
+  x: number;
+  z: number;
+}
+/** A material with more triangles than this over the whole map is drawn by area. */
+const HEAVY = 2500;
+/** Side of those areas, m. */
+const AREA = 700;
+/**
+ * What one draw call each should hold. Most materials are light enough to be one piece
+ * wherever they are; the heavy ones are cut up, so what is behind the camera is left out.
+ */
+function areas(pieces: readonly Piece[]) {
+  let corners = 0;
+  for (const { geometry } of pieces) corners += geometry.attributes.position!.count;
+  if (corners < HEAVY * 3) return [pieces.map((piece) => piece.geometry)];
+  const cells = new Map<string, THREE.BufferGeometry[]>();
+  for (const { geometry, x, z } of pieces) {
+    // Downtown falls into four areas around its middle.
+    const key = `${Math.floor(x / AREA)},${Math.floor(z / AREA)}`;
+    const cell = cells.get(key);
+    if (cell) cell.push(geometry);
+    else cells.set(key, [geometry]);
+  }
+  return [...cells.values()];
+}
 /** Where one shape goes, kept until its cell is built. */
 interface Placement {
   shape: THREE.BufferGeometry;
@@ -146,7 +174,7 @@ interface Cell {
  * fittings of hundreds of shops are never all in memory at once.
  */
 export class StaticBatch {
-  groups: Map<THREE.Material, THREE.BufferGeometry[]>;
+  groups: Map<THREE.Material, Piece[]>;
   readonly shadows = new Map<string, THREE.BufferGeometry[]>();
   readonly casters: ShadowCaster[] = [];
   private readonly cells = new Map<string, Cell>();
@@ -201,7 +229,7 @@ export class StaticBatch {
     }
     const copy = this.place(shape, material, x, y, z, sx, sy, sz, rotationY, rotationZ, keepUV);
     if (!this.groups.has(material)) this.groups.set(material, []);
-    this.groups.get(material)!.push(copy);
+    this.groups.get(material)!.push({ geometry: copy, x, z });
     if (!material.userData.noShadow && !material.transparent) {
       const caster = new THREE.BufferGeometry();
       caster.setAttribute('position', copy.getAttribute('position'));
@@ -234,16 +262,18 @@ export class StaticBatch {
   }
   build(scene: THREE.Scene) {
     this.scene = scene;
-    for (const [material, geometries] of this.groups) {
-      const merged = mergeGeometries(geometries);
-      if (!merged) throw new Error(`Could not merge static geometry for material ${material.id}.`);
-      const mesh = new THREE.Mesh(release(merged), material);
-      mesh.castShadow = false;
-      mesh.receiveShadow = true;
-      mesh.matrixAutoUpdate = false;
-      scene.add(mesh);
-      geometries.forEach((geometry) => geometry.dispose());
-    }
+    for (const [material, pieces] of this.groups)
+      for (const geometries of areas(pieces)) {
+        const merged = mergeGeometries(geometries);
+        if (!merged)
+          throw new Error(`Could not merge static geometry for material ${material.id}.`);
+        const mesh = new THREE.Mesh(release(merged), material);
+        mesh.castShadow = false;
+        mesh.receiveShadow = true;
+        mesh.matrixAutoUpdate = false;
+        scene.add(mesh);
+        geometries.forEach((geometry) => geometry.dispose());
+      }
     for (const [key, geometries] of this.shadows) {
       const merged = mergeGeometries(geometries);
       if (!merged) continue;

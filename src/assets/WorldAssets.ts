@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import type { Position2D } from '../core/types.js';
+import { simpler, view } from '../rendering/Simpler.js';
 
 const base = `${import.meta.env?.BASE_URL ?? '/'}assets/cc0/`;
 
@@ -177,12 +178,31 @@ const FURNITURE_CELL = 70;
  */
 const FURNITURE_RANGE = 85;
 
+/** Beyond this from a cell's edge its furniture is drawn plainer. */
+const FURNITURE_PLAIN = 16;
+/** How coarse it is then, in meters. */
+const PLAIN_CELL = 0.035;
+/** Small things that stand indoors or against a wall, where their shadows do not show. */
+const SHADOWLESS: ReadonlySet<PropName> = new Set<PropName>([
+  'security_camera_01',
+  'CashRegister_01',
+  'classic_laptop',
+  'wall_clock',
+  'Television_01',
+  'hanging_picture_frame_01',
+  'Drill_01',
+  'WetFloorSign_01',
+]);
+
 /** One cell's furniture: all its instanced models, shown and hidden together. */
 interface FurnitureCell {
   x: number;
   z: number;
   half: number;
   root: THREE.Group;
+  /** Each model in full and as it is drawn from further off. */
+  models: { mesh: THREE.InstancedMesh; full: THREE.BufferGeometry; plain: THREE.BufferGeometry }[];
+  plain: boolean;
 }
 
 /**
@@ -216,6 +236,7 @@ export class PropPlacer {
       const [cx = 0, cz = 0] = key.split(',').map(Number);
       const root = new THREE.Group();
       root.name = `Furniture ${key}`;
+      const models: FurnitureCell['models'] = [];
       for (const [name, list] of byName) {
         const template = assets.props.get(name);
         if (!template) continue;
@@ -236,11 +257,17 @@ export class PropPlacer {
             );
             mesh.setMatrixAt(index, matrix);
           });
-          mesh.castShadow = mesh.receiveShadow = true;
+          mesh.castShadow = !SHADOWLESS.has(name);
+          mesh.receiveShadow = true;
           mesh.matrixAutoUpdate = false;
           mesh.computeBoundingSphere();
           mesh.name = `Prop • ${name}`;
           root.add(mesh);
+          models.push({
+            mesh,
+            full: part.geometry,
+            plain: simpler(part.geometry, PLAIN_CELL),
+          });
         }
       }
       if (!root.children.length) continue;
@@ -251,6 +278,8 @@ export class PropPlacer {
         z: (cz + 0.5) * FURNITURE_CELL,
         half: FURNITURE_CELL / 2,
         root,
+        models,
+        plain: false,
       });
     }
     if (this.focus) this.show(this.focus);
@@ -261,7 +290,12 @@ export class PropPlacer {
     for (const cell of this.cells) {
       const dx = Math.max(0, Math.abs(focus.x - cell.x) - cell.half),
         dz = Math.max(0, Math.abs(focus.z - cell.z) - cell.half);
-      cell.root.visible = Math.hypot(dx, dz) < FURNITURE_RANGE;
+      const distance = Math.hypot(dx, dz);
+      cell.root.visible = distance < FURNITURE_RANGE;
+      const plain = distance > FURNITURE_PLAIN * view.reach;
+      if (plain === cell.plain) continue;
+      cell.plain = plain;
+      for (const model of cell.models) model.mesh.geometry = plain ? model.plain : model.full;
     }
   }
 }

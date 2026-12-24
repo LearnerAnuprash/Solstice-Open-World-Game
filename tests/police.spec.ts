@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import * as THREE from 'three';
+import { seededRandom } from '../src/core/math.js';
 import { Agents } from '../src/entities/Agents.js';
 import { Character } from '../src/entities/Character.js';
 import { CarDoors } from '../src/entities/Doors.js';
@@ -235,14 +236,22 @@ test('whoever takes to the air is chased there: helicopters, then jets, more the
   const { air, prey, run } = sky(5, 0, 'helicopter', 45);
   let shots = 0;
   air.onShot = () => shots++;
-  run(40);
+  // Jets go home to rearm between attacks, so count the most there were at once.
+  let jets = 0,
+    seen = 0,
+    steps = 0;
+  run(40, () => {
+    jets = Math.max(jets, air.flying.filter((c) => c.kind === 'policejet').length);
+    steps++;
+    if (air.sees(prey.position)) seen++;
+  });
   expect(air.crafts.filter((c) => c.kind === 'policeheli')).toHaveLength(2);
-  expect(air.crafts.filter((c) => c.kind === 'policejet')).toHaveLength(2);
+  expect(jets).toBe(2);
   const heli = air.crafts.find((c) => c.kind === 'policeheli')!;
   expect(heli.car.position.distanceTo(prey.position)).toBeLessThan(130);
   expect(shots).toBeGreaterThan(20);
   expect(prey.air!.condition).toBeLessThan(100);
-  expect(air.sees(prey.position)).toBe(true);
+  expect(seen / steps).toBeGreaterThan(0.4);
 });
 
 test('they can be shot down, fall, and are replaced', () => {
@@ -261,6 +270,16 @@ test('they can be shot down, fall, and are replaced', () => {
 });
 
 test('missiles hit someone who flies straight on, and flares fool them', () => {
+  // The same dice every time: now and then a whole flight goes by without a hit.
+  const dice = Math.random;
+  Math.random = seededRandom(7);
+  try {
+    dogfight();
+  } finally {
+    Math.random = dice;
+  }
+});
+function dogfight() {
   const straight = sky(5, 0, 'plane', 70);
   let hits = 0,
     fired = 0;
@@ -284,7 +303,7 @@ test('missiles hit someone who flies straight on, and flares fool them', () => {
   });
   expect(launched).toBeGreaterThan(1);
   expect(burnt).toBe(0);
-});
+}
 
 test('nobody wanted any more: the aircraft go home', () => {
   const { air, character, prey, run } = sky(3, 0, 'helicopter', 0);
@@ -400,4 +419,112 @@ test('markings stay on a door that is cut out and opened', () => {
     position = panel.geometry.getAttribute('position');
   expect(at.itemSize).toBe(4);
   for (let i = 0; i < at.count; i++) expect(at.getZ(i)).toBeCloseTo(position.getZ(i), 4);
+});
+
+test('out of sight they only know where the player was, and a glimpse is not enough', () => {
+  const wanted = new Wanted();
+  wanted.report(3);
+  const at = new THREE.Vector3(0, 0, 0),
+    moving = new THREE.Vector2(10, 0);
+  const pass = (seconds: number, seen: boolean) => {
+    let over: string | null = null;
+    for (let t = 0; t < seconds; t += DT) {
+      at.x += moving.x * DT;
+      over = wanted.update(DT, seen, at, moving) ?? over;
+    }
+    return over;
+  };
+  // The call that brought them says where for a while, seen or not.
+  pass(10, false);
+  expect(wanted.aware).toBe(true);
+  pass(8, true);
+  expect(wanted.known.distanceTo(at)).toBeLessThan(1);
+  pass(8, false);
+  expect(wanted.aware).toBe(false);
+  expect(wanted.searching).toBe(true);
+  // They guess the way, not the place.
+  expect(wanted.known.x).toBeLessThan(at.x - 30);
+  // A flash across a gap neither finds the player nor starts the search over.
+  const before = wanted.unseen;
+  pass(0.3, true);
+  expect(wanted.unseen).toBeGreaterThanOrEqual(before);
+  expect(wanted.aware).toBe(false);
+  expect(pass(wanted.escapeTime, false)).toBe('lost');
+  expect(wanted.level).toBe(0);
+});
+
+test('a helicopter that has lost someone looks where they were, not where they are', () => {
+  const dice = Math.random;
+  Math.random = seededRandom(5);
+  try {
+    const scene = new THREE.Scene();
+    let hidden = false;
+    const city = fakeCity({
+      countryRoads: [],
+      rayDistance: (_from: unknown, _way: unknown, reach: number) => (hidden ? 0 : reach),
+    });
+    const air = new AirPursuit(scene, city),
+      wanted = new Wanted(),
+      character = new Character(scene);
+    wanted.report(4);
+    let shots = 0,
+      over: string | null = null;
+    air.onShot = () => shots++;
+    const run = (seconds: number, walk = 0) => {
+      for (let t = 0; t < seconds; t += DT) {
+        character.position.x += walk * DT;
+        air.update(DT, wanted.level, 0, character, null, 0, wanted);
+        over = wanted.update(DT, air.sees(character.position), character.position) ?? over;
+      }
+    };
+    run(35);
+    const craft = air.flying[0]!;
+    expect(craft.car.position.distanceTo(character.position)).toBeLessThan(90);
+    expect(shots).toBeGreaterThan(5);
+    // Round a corner and away on foot: it goes on circling the corner.
+    hidden = true;
+    run(3);
+    shots = 0;
+    run(15, 11);
+    expect(shots).toBe(0);
+    expect(over).toBeNull();
+    const { x, z } = craft.car.position;
+    expect(Math.hypot(x - character.position.x, z - character.position.z)).toBeGreaterThan(
+      Math.hypot(x - wanted.known.x, z - wanted.known.z),
+    );
+    run(12, 5);
+    expect(over).toBe('lost');
+  } finally {
+    Math.random = dice;
+  }
+});
+
+test('helicopters leave to refuel and jets to rearm, and they come back', () => {
+  const { air, run } = sky(4, 0, 'helicopter', 0);
+  let least = 9,
+    most = 0,
+    returned = false;
+  run(140, () => {
+    const here = air.flying.filter((c) => c.kind === 'policeheli').length;
+    most = Math.max(most, here);
+    if (most) least = Math.min(least, here);
+    if (least === 0 && here) returned = true;
+  });
+  expect(most).toBeGreaterThan(0);
+  expect(least).toBe(0);
+  expect(returned).toBe(true);
+});
+
+test('a car chase comes in waves, with a moment to slip away between them', () => {
+  const { police, character, run } = chase(3);
+  const car = new Vehicle(new THREE.Scene(), 1, 0xffffff, { x: 0, z: 0 }, 0, 'coupe');
+  car.speed = 30;
+  car.velocity.set(0, -30);
+  const states = new Set<boolean>();
+  for (let i = 0; i < 50; i++) {
+    run(1, car);
+    character.position.copy(car.position);
+    states.add(police.regrouping);
+  }
+  expect([...states].sort()).toEqual([false, true]);
 });

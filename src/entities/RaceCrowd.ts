@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { plainer } from '../rendering/Simpler.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { ReferenceAssets } from '../assets/ReferenceAssets.js';
 import { crowdAppearance } from '../core/Appearance.js';
@@ -146,6 +147,7 @@ export class RaceCrowd {
     const distance = Math.hypot(fan.x - p.x, fan.z - p.z);
     avatar.root.visible = distance < SHOWN;
     if (!avatar.root.visible) return;
+    avatar.setPlain(plainer(distance, avatar.isPlain));
     // Out of the way of a car coming off the road at them.
     const close = Math.min(...cars.map((c) => Math.hypot(c.x - fan.x, c.z - fan.z)), distance);
     const wanted = close < 6 ? 5 : 0;
