@@ -274,6 +274,12 @@ export class Vehicle {
   netId: string | null = null;
   /** Online: the car someone else is driving, moved by their updates, not by physics here. */
   remote = false;
+  /** Far enough off to be drawn by FarCars instead of its own model. */
+  simple = false;
+  /** The color it is seen in, whatever it was asked for. */
+  get paint() {
+    return this.kind === 'taxi' ? TAXI_YELLOW : this.paintColor;
+  }
   /** Paint color, exposed for network snapshots of the player's ride. */
   get color() {
     return this.paintColor;

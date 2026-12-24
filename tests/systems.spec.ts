@@ -586,9 +586,11 @@ test('police cruisers patrol in traffic, and one taken off its loop is no longer
   const patrols = traffic.patrols;
   expect(patrols.map((car) => car.id).sort((a, b) => a - b)).toEqual([...PATROL_CARS]);
   expect(patrols.every((car) => car.kind === 'police')).toBe(true);
-  expect(traffic.vehicles.filter((car) => car.kind === 'police' && !car.parked)).toHaveLength(3);
+  expect(traffic.vehicles.filter((car) => car.kind === 'police' && !car.parked)).toHaveLength(
+    PATROL_CARS.length,
+  );
   patrols[0].controlled = true;
-  expect(traffic.patrols).toHaveLength(2);
+  expect(traffic.patrols).toHaveLength(PATROL_CARS.length - 1);
 });
 
 import { Vegetation } from '../src/world/Vegetation.js';

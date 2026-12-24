@@ -59,7 +59,8 @@ test('drive, walk, re-enter, map, clock and pause work without runtime errors or
   });
   await loadGame(page);
   const initial = await state(page);
-  expect(initial.cars).toBe(54);
+  // The city's own, and whichever of those at the kerb are near.
+  expect(initial.cars).toBeGreaterThanOrEqual(114);
   expect(initial.referenceAssetsReady).toBe(true);
   expect(initial.animationClips).toBe(43);
   expect(initial.creatures).toBe(16);
@@ -67,7 +68,7 @@ test('drive, walk, re-enter, map, clock and pause work without runtime errors or
   expect(initial.referenceVehicles).toBeGreaterThanOrEqual(8);
   expect(initial.vehicleTypes).toHaveLength(19);
   expect(initial.landmarks.filter((l) => l.kind === 'hospital')).toHaveLength(2);
-  expect(initial.pedestrians).toBe(112);
+  expect(initial.pedestrians).toBe(480);
   expect(initial.buildings).toBeGreaterThan(244);
   await page.keyboard.down('w');
   await expect.poll(async () => (await state(page)).speed).toBeGreaterThan(8);

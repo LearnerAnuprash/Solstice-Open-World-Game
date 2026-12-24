@@ -162,7 +162,8 @@ export class ReferenceCrowd {
         ? { ...movePose(swing.move, swing.time), body: swing.move.body || walker.pace < 0.3 }
         : undefined,
       flinch: walker.flinch ?? undefined,
-      clip: walker.talking ? 'Idle_Talking_Loop' : undefined,
+      clip:
+        walker.talking || (walker.chatty && walker.pace < 0.2) ? 'Idle_Talking_Loop' : undefined,
     });
   }
   /**

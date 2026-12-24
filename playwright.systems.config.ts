@@ -15,6 +15,7 @@ export default defineConfig({
     'plane.spec.ts',
     'police.spec.ts',
     'paving.spec.ts',
+    'kerb.spec.ts',
     'tank.spec.ts',
     'taxi.spec.ts',
     'duel.spec.ts',
