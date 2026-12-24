@@ -896,7 +896,7 @@ function pizzaSlice() {
 }
 
 /** Thin dark frames sized to the eyes, in the bind pose. */
-function glasses(eyes: THREE.Box3 | null) {
+export function glasses(eyes: THREE.Box3 | null) {
   const frame = new THREE.MeshStandardMaterial({ color: 0x1b1b1f, roughness: 0.4, metalness: 0.5 });
   const lens = new THREE.MeshStandardMaterial({
     color: 0xcfe6ff,

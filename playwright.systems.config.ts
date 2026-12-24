@@ -15,6 +15,8 @@ export default defineConfig({
     'plane.spec.ts',
     'police.spec.ts',
     'tank.spec.ts',
+    'taxi.spec.ts',
+    'duel.spec.ts',
     'missions.spec.ts',
   ],
   workers: 1,

@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import { Waymark } from '../world/Waymark.js';
+import type { PictogramName } from '../ui/Pictograms.js';
 import {
   truckAt,
   type CoopState,
@@ -15,6 +17,8 @@ import type { Blip } from '../ui/Minimap.js';
 import type { Position2D } from '../core/types.js';
 import { missionPay } from '../core/format.js';
 import type { Prompt } from './Heists.js';
+import type { Offer } from '../ui/MissionCard.js';
+import { chainBonus, payShare, startable } from '../../shared/teams.js';
 import type { Wanted } from './Police.js';
 import { WEAPONS, type Arsenal } from './Weapons.js';
 
@@ -32,6 +36,7 @@ export interface CrewWorld {
   readonly holding: boolean;
   readonly stage: MissionScene;
   readonly arsenal: Arsenal;
+  readonly camera: THREE.PerspectiveCamera;
   /** A voice on the radio. */
   radio(who: string, text: string): void;
   dress(vehicle: Vehicle): void;
@@ -41,22 +46,26 @@ export interface CrewWorld {
 export const CREW_COLOR = '#ff9f43';
 const START_REACH = 12;
 
-/** A tall beam of light that marks a place from far away. */
-export function beam(color: number, radius: number, opacity: number) {
-  const mesh = new THREE.Mesh(
-    new THREE.CylinderGeometry(radius, radius, 90, 24, 1, true),
-    new THREE.MeshBasicMaterial({
-      color,
-      transparent: true,
-      opacity,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-      blending: THREE.AdditiveBlending,
-    }),
-  );
-  mesh.renderOrder = 5;
-  return mesh;
-}
+/** The picture on each mission's marker and card. */
+const ICONS: Record<string, PictogramName> = {
+  getaway: 'bank',
+  armored: 'truck',
+  siege: 'skull',
+  turf: 'gunshop',
+  race: 'flag',
+  duel: 'swords',
+  wheels: 'plane',
+  radar: 'plane',
+  blackbox: 'peak',
+  skyfall: 'plane',
+  lights: 'bank',
+  thunder: 'truck',
+  volatile: 'flask',
+  antidote: 'flask',
+  professor: 'flask',
+  speech: 'gunshop',
+};
+export const missionIcon = (id: string): PictogramName => ICONS[id] ?? 'crew';
 
 /** The mission whose marker is nearest, of those in reach: some have theirs side by side. */
 export function startAt<M extends { start: Position2D }>(missions: readonly M[], p: Position2D) {
@@ -73,10 +82,12 @@ export function startAt<M extends { start: Position2D }>(missions: readonly M[],
  * bank's guards and the Purple Kings are the server's too (see Gunmen).
  */
 export class CrewPlay {
-  private readonly starts = new Map<string, THREE.Mesh>();
+  private readonly starts = new Map<string, Waymark>();
   private truck: Vehicle | null = null;
   private readonly loot: THREE.Mesh;
   private alarmed = '';
+  /** A mission has lent the player a weapon. */
+  private loaned = false;
   private time = 0;
   constructor(private readonly world: CrewWorld) {
     this.loot = new THREE.Mesh(
@@ -125,23 +136,71 @@ export class CrewPlay {
     const p = this.world.focus;
     return startAt(this.net.missions, p);
   }
-  prompt(driving = false): Prompt | null {
+  prompt(): Prompt | null {
     const job = this.job;
     if (job) return { text: `Hold E · ${job.label ?? 'Work'}`, progress: this.net.coop?.bar };
-    const mission = this.startHere();
+    return null;
+  }
+  /** The mission whose marker the player stands at, with what it takes to start it. */
+  offer(driving = false): Offer | null {
+    const mission = this.job ? null : this.startHere();
     // Only a race is started from the driver's seat.
     if (!mission || (driving && !mission.race)) return null;
-    const members = this.net.crew?.members.length ?? 1;
-    if (members < mission.crew)
-      return {
-        text:
-          mission.crew > 2
-            ? `${mission.title} takes a crew of ${mission.crew} · you are ${members} · invite players from the list (P)`
-            : `${mission.title} is a crew mission · invite a player from the list (P)`,
-      };
+    const { crew, self } = this.net;
+    const members = crew?.members ?? [];
+    const team = crew?.team ?? null;
+    const mine = members.find((m) => m.id === self?.id)?.tour ?? [];
+    const share = team ? payShare(mission, mine, team.chain) : 1;
+    const size = Math.max(1, members.length);
+    let need: string | null = null,
+      key = driving ? 'Y' : 'E',
+      action = mission.duel ? 'Step into the ring' : 'Start the mission';
+    if (size < mission.crew) {
+      const more = mission.crew - size;
+      need = `Takes a team of ${mission.crew}: ${more} more to go`;
+      [key, action] = ['P', 'Invite players'];
+    } else if (!team) {
+      need =
+        crew?.leader === self?.id
+          ? 'Your team needs a name first'
+          : 'Your crew’s leader registers the team first';
+      [key, action] = ['J', 'Register your team'];
+    } else if (
+      !startable(
+        mission,
+        members.map((m) => m.tour),
+      )
+    ) {
+      need = 'Done this round: it opens again after the others';
+      [key, action] = ['J', 'See what is left'];
+    }
+    const chain = team && !mission.race && !mission.duel ? chainBonus(team.chain) : 0;
     return {
-      key: driving ? 'Y' : 'E',
-      text: `Start ${mission.title} with your crew · ${missionPay(mission)}`,
+      id: mission.id,
+      title: mission.title,
+      tagline: mission.tagline,
+      place: mission.place,
+      icon: missionIcon(mission.id),
+      pay: missionPay({ ...mission, reward: Math.round(mission.reward * share) }),
+      payNote:
+        share < 1
+          ? 'Quarter pay: you have done this one'
+          : chain
+            ? `+${Math.round(chain * 100)}% for ${team!.chain} in a row`
+            : '',
+      xp: Math.round(mission.xp * Math.min(1, share)),
+      minutes: mission.minutes,
+      crew: mission.crew,
+      members: (members.length ? members : self ? [self] : []).map((m) => {
+        const at = m.id === self?.id ? this.world.focus : this.net.positionOf(m.id);
+        return {
+          name: m.name,
+          here: !!at && Math.hypot(at.x - mission.start.x, at.z - mission.start.z) < 60,
+        };
+      }),
+      need,
+      key,
+      action,
     };
   }
   /** E at a start marker (Y from the car, for a race) starts it for the whole crew. */
@@ -160,15 +219,22 @@ export class CrewPlay {
     const showStarts = net.online && this.inCrew && !coop;
     for (const mission of net.missions) {
       let marker = this.starts.get(mission.id);
-      if (!marker) {
-        marker = beam(0xff9f43, 2.2, 0.32);
-        this.world.scene.add(marker);
-        this.starts.set(mission.id, marker);
-      }
+      if (!marker) this.starts.set(mission.id, (marker = new Waymark(this.world.scene)));
       const { x, z } = mission.start;
-      marker.visible =
-        showStarts && Math.hypot(x - this.world.focus.x, z - this.world.focus.z) < 900;
-      if (marker.visible) marker.position.set(x, this.world.city.groundAt(x, z, 50) + 44, z);
+      const near = Math.hypot(x - this.world.focus.x, z - this.world.focus.z) < 900;
+      if (!showStarts || !near) marker.hide();
+      else
+        marker.show(
+          { x, y: this.world.city.groundAt(x, z, 50), z },
+          {
+            icon: missionIcon(mission.id),
+            color: CREW_COLOR,
+            title: mission.title,
+            detail: `${mission.crew}+ players · ${missionPay(mission)}`,
+            radius: 3.5,
+          },
+        );
+      marker.update(dt, this.world.camera);
     }
     // A phase that trips the alarm brings the police, once.
     if (coop?.alarm) {
@@ -181,9 +247,14 @@ export class CrewPlay {
     }
     if (!coop) this.alarmed = '';
     const { arsenal } = this.world;
-    if (coop?.lend === undefined) arsenal.giveBack();
-    else if (arsenal.lend(coop.lend))
+    if (coop?.lend === undefined) {
+      // Only what a mission lent: the ring's sword is `DuelDay`'s to take back.
+      if (this.loaned) arsenal.giveBack();
+      this.loaned = false;
+    } else if (arsenal.lend(coop.lend)) {
+      this.loaned = true;
       this.world.toast(`${WEAPONS[coop.lend].name} on loan · yours until the job is done`);
+    }
     const line = coop?.radio;
     if (line && line.id !== this.heard) this.world.radio(line.who, line.text);
     this.heard = line?.id ?? '';
@@ -327,10 +398,11 @@ export class CrewPlay {
   }
   /** Leaving the world: take the mission's things away. */
   clear() {
-    for (const marker of this.starts.values()) marker.visible = false;
+    for (const marker of this.starts.values()) marker.hide();
     this.world.monsters.siege = null;
     this.world.stage.clear();
     this.world.arsenal.giveBack();
+    this.loaned = false;
     this.heard = '';
     this.loot.visible = false;
     if (this.truck) {

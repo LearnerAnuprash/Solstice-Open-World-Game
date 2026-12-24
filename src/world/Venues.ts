@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { City } from './City.js';
 import { InteriorBuilder, type Rect } from './Interiors.js';
 import { PRISM } from './Architecture.js';
+import { fitClothes, fitGunShop, fitGunStall, fitStore, type ArmsSpot } from './ShopFloors.js';
 import type { Position2D, Solid, Bounds } from '../core/types.js';
 
 export interface Point3 {
@@ -37,6 +38,8 @@ export interface Venue {
     keypad: Point3;
   };
   roof?: Point3;
+  /** Guns laid out for sale. */
+  arms?: ArmsSpot[];
   /** Mannequins in a clothes shop. */
   displays?: Display[];
   /** Dr. Krosto's lab. */
@@ -44,18 +47,8 @@ export interface Venue {
 }
 
 const BOX = new THREE.BoxGeometry(1, 1, 1);
-/** A 6.4 m run of shelf goods with the product label repeating every 1.2 m. */
-const goods = (() => {
-  const geometry = new THREE.BoxGeometry(0.42, 0.34, 6.4);
-  const uv = geometry.attributes.uv;
-  for (let i = 0; i < uv.count; i++) {
-    const face = Math.floor(i / 4);
-    if (face < 2) uv.setX(i, (uv.getX(i) * 6.4) / 1.2);
-  }
-  geometry.userData.keepUV = true;
-  return geometry;
-})();
-
+/** Shop floors lie just over the pavement their block is drawn on, or it would hide them. */
+const SHOP_FLOOR = 0.29;
 /** Neoclassical bank: portico, marble hall, teller line and a drillable vault. */
 export function buildBank(city: City, cx: number, cz: number): Venue {
   const b = new InteriorBuilder(city),
@@ -408,7 +401,7 @@ export function buildBank(city: City, cx: number, cz: number): Venue {
 export function buildStore(city: City, cx: number, cz: number, name: string, id: string): Venue {
   const b = new InteriorBuilder(city),
     m = city.materials;
-  const floor = 0.12,
+  const floor = SHOP_FLOOR,
     ceiling = 4.2,
     top = 5.4;
   const area = { minX: cx - 10, maxX: cx + 10, minZ: cz - 7, maxZ: cz + 7 };
@@ -475,51 +468,12 @@ export function buildStore(city: City, cx: number, cz: number, name: string, id:
     angle: Math.PI,
     height: 0.38,
   });
-  city.furniture.add({
-    name: 'utility_box_01',
-    x: cx - 0.4,
-    y: floor,
-    z: cz + 6.2,
-    angle: Math.PI,
-    height: 1.1,
-  });
-  // Aisles of gondola shelving stocked with goods.
-  for (const x of [-7.5, -4.5, -1.5]) {
-    const sx = cx + x;
-    b.block(sx - 0.5, sx + 0.5, floor, floor + 0.15, cz - 5, cz + 1.4, m.metal);
-    b.block(sx - 0.04, sx + 0.04, floor, floor + 1.9, cz - 5, cz + 1.4, m.metal);
-    for (const shelfY of [0.15, 0.7, 1.25]) {
-      city.batch.add(BOX, m.metal, sx, floor + shelfY + 0.02, cz - 1.8, 0.95, 0.04, 6.4);
-      for (const side of [-1, 1])
-        city.batch.add(
-          goods,
-          m.products,
-          sx + side * 0.25,
-          floor + shelfY + 0.19,
-          cz - 1.8,
-          1,
-          1,
-          1,
-        );
-    }
-  }
-  // Glowing drinks coolers along the back wall.
-  b.block(area.minX + 0.4, cx + 4, floor, floor + 2.3, area.minZ + 0.3, area.minZ + 1.2, m.metal);
-  city.batch.add(
-    BOX,
-    m.cooler,
-    (area.minX + 0.4 + cx + 4) / 2,
-    floor + 1.2,
-    area.minZ + 1.22,
-    cx + 3.4 - area.minX,
-    1.9,
-    0.04,
-  );
+  fitStore(city, area, cx, cz, floor, id);
   city.furniture.add({
     name: 'WetFloorSign_01',
-    x: cx + 6,
+    x: cx + 6.9,
     y: floor,
-    z: cz - 3,
+    z: cz + 1.6,
     angle: 0.8,
     height: 0.65,
   });
@@ -530,22 +484,6 @@ export function buildStore(city: City, cx: number, cz: number, name: string, id:
     z: area.minZ + 0.5,
     angle: -Math.PI * 0.25,
     width: 0.45,
-  });
-  city.furniture.add({
-    name: 'wooden_crate_01',
-    x: cx + 8.3,
-    y: floor,
-    z: cz - 5.6,
-    angle: 0.2,
-    width: 0.9,
-  });
-  city.furniture.add({
-    name: 'Barrel_01',
-    x: cx + 8.6,
-    y: floor,
-    z: cz - 4.1,
-    angle: 0,
-    height: 0.95,
   });
   b.room(area, floor, ceiling);
   city.buildings.push({
@@ -580,7 +518,7 @@ export function buildStore(city: City, cx: number, cz: number, name: string, id:
 export function buildGunShop(city: City, cx: number, cz: number, name: string, id: string): Venue {
   const b = new InteriorBuilder(city),
     m = city.materials;
-  const floor = 0.12,
+  const floor = SHOP_FLOOR,
     ceiling = 3.9,
     top = 4.9;
   const area = { minX: cx - 6, maxX: cx + 6, minZ: cz - 5.5, maxZ: cz + 5.5 };
@@ -625,38 +563,7 @@ export function buildGunShop(city: City, cx: number, cz: number, name: string, i
   for (const x of [-3, 3]) b.light(cx + x, ceiling, cz, 0.45, 7, m.lightPanel);
   // The glass counter, and the gunsmith's side of it.
   const counterZ = cz - 1.6;
-  b.block(cx - 4.2, cx + 4.2, floor, floor + 1.02, counterZ - 0.4, counterZ + 0.4, m.dark);
-  b.block(
-    cx - 4.25,
-    cx + 4.25,
-    floor + 1.02,
-    floor + 1.08,
-    counterZ - 0.45,
-    counterZ + 0.45,
-    m.glass,
-    false,
-  );
-  // The gun wall: a dark board with rifles and pistols racked on it.
-  const wallZ = area.minZ + 0.3;
-  city.batch.add(BOX, m.wood, cx, floor + 2.1, wallZ, 10.4, 2.8, 0.08);
-  for (const [row, y] of [0.75, 1.55, 2.35].entries())
-    for (let k = -4; k <= 4; k += row === 2 ? 1.6 : 2) {
-      const x = cx + k + (row === 1 ? 0.5 : 0);
-      if (x > area.maxX - 1.2) continue;
-      const length = row === 2 ? 0.55 : 1.25;
-      city.batch.add(BOX, m.dark, x, floor + y + 0.6, wallZ + 0.08, length, 0.09, 0.06);
-      city.batch.add(
-        BOX,
-        m.dark,
-        x + length * 0.38,
-        floor + y + 0.5,
-        wallZ + 0.08,
-        0.28,
-        0.22,
-        0.06,
-      );
-      city.batch.add(BOX, m.metal, x, floor + y + 0.38, wallZ + 0.06, length + 0.2, 0.04, 0.12);
-    }
+  const arms = fitGunShop(city, area, cx, cz, floor, counterZ, id);
   city.furniture.add({
     name: 'security_camera_01',
     x: area.maxX - 0.5,
@@ -664,14 +571,6 @@ export function buildGunShop(city: City, cx: number, cz: number, name: string, i
     z: area.minZ + 0.5,
     angle: -Math.PI * 0.25,
     width: 0.45,
-  });
-  city.furniture.add({
-    name: 'wooden_crate_01',
-    x: area.minX + 0.9,
-    y: floor,
-    z: cz + 3.6,
-    angle: 0.2,
-    width: 0.9,
   });
   b.room(area, floor, ceiling);
   city.buildings.push({
@@ -694,6 +593,7 @@ export function buildGunShop(city: City, cx: number, cz: number, name: string, i
     door: { x: cx, y: floor, z: area.maxZ + 0.8 },
     interior: { ...area, floor, ceiling },
     staff: [{ role: 'clerk', x: cx, y: floor, z: counterZ - 1.2, angle: Math.PI, armed: true }],
+    arms,
     counter: { x: cx, y: floor, z: counterZ + 1.1 },
   };
 }
@@ -773,10 +673,7 @@ export function buildGunStall(
   // A rack of long guns behind the gunsmith.
   const rack = at(0, -1.75);
   city.batch.add(BOX, m.wood, rack.x, y + 1.2, rack.z, 2.6, 1.6, 0.08, rotation);
-  for (let k = -1; k <= 1; k += 0.5) {
-    const gun = at(k, -1.68);
-    city.batch.add(BOX, m.dark, gun.x, y + 1.25, gun.z, 0.07, 1.15, 0.05, rotation);
-  }
+  const arms = fitGunStall(city, y, at, rotation, id);
   const sign = at(0, 1.32);
   city.addSign(name, '#ffd08a', sign.x, y + 3.25, sign.z, 3.2, 0.55, rotation);
   const stand = at(0, 1.9);
@@ -796,6 +693,7 @@ export function buildGunStall(
       ceiling: y + 3,
     },
     staff: [{ role: 'clerk', ...at(0, -0.9), y, angle: rotation + Math.PI, armed: true }],
+    arms,
     counter: { ...at(0, 1.9), y },
   };
 }
@@ -846,7 +744,7 @@ export function buildClothesShop(
 ): Venue {
   const b = new InteriorBuilder(city),
     m = city.materials;
-  const floor = 0.12,
+  const floor = SHOP_FLOOR,
     ceiling = 4.1,
     top = 5.1;
   const area = { minX: cx - 8, maxX: cx + 8, minZ: cz - 6, maxZ: cz + 6 };
@@ -889,61 +787,8 @@ export function buildClothesShop(
   );
   for (const x of [-4.5, 0, 4.5])
     for (const z of [-2.5, 2]) b.light(cx + x, ceiling, cz + z, 2.2, 0.5, m.lightPanel);
-  // Rails of clothes along both side walls: a chrome bar and garments hung from it.
-  const garments = [0xd8cba8, 0x3b5f8a, 0x23232a, 0x5c6b3a, 0xb89a6a, 0xc8a24a, 0xf1f2ee];
-  const cloth = garments.map((color) => new THREE.MeshStandardMaterial({ color, roughness: 0.92 }));
-  for (const side of [-1, 1]) {
-    const x = cx + side * 7.35;
-    for (const [from, to] of [
-      [-4.6, -0.6],
-      [0.2, 3.0],
-    ]) {
-      city.batch.add(BOX, m.chrome, x, floor + 1.72, cz + (from + to) / 2, 0.05, 0.05, to - from);
-      for (const end of [from, to])
-        city.batch.add(BOX, m.chrome, x - side * 0.25, floor + 0.86, cz + end, 0.04, 1.72, 0.04);
-      city.colliders.push({
-        minX: x - 0.3,
-        maxX: x + 0.3,
-        minZ: cz + from,
-        maxZ: cz + to,
-        minY: 0,
-        maxY: floor + 1.8,
-      });
-      for (let z = from + 0.2, k = 0; z < to - 0.1; z += 0.27, k++) {
-        const long = (k * 7 + Math.round(z * 10)) % 3 === 0;
-        city.batch.add(
-          BOX,
-          cloth[(k + (side > 0 ? 3 : 0)) % cloth.length],
-          x,
-          floor + (long ? 1.05 : 1.25),
-          cz + z,
-          0.5,
-          long ? 1.25 : 0.85,
-          0.07,
-        );
-      }
-    }
-  }
-  // Two fitting rooms at the back left: walls and curtains.
-  for (const k of [0, 1]) {
-    const x0 = area.minX + 0.2 + k * 1.7;
-    b.block(x0 + 1.55, x0 + 1.65, floor, floor + 2.4, area.minZ + 0.2, area.minZ + 1.9, m.white);
-    city.batch.add(BOX, m.awning, x0 + 0.8, floor + 1.3, area.minZ + 1.9, 1.5, 2.2, 0.04);
-  }
-  // The counter and a tall mirror behind it.
   const counterZ = cz - 3.2;
-  b.block(cx + 1, cx + 5.2, floor, floor + 1.0, counterZ - 0.4, counterZ + 0.4, m.wood);
-  b.block(
-    cx + 0.95,
-    cx + 5.25,
-    floor + 1.0,
-    floor + 1.05,
-    counterZ - 0.45,
-    counterZ + 0.45,
-    m.marble,
-    false,
-  );
-  city.batch.add(BOX, m.chrome, cx + 3.1, floor + 1.9, area.minZ + 0.2, 3.4, 2.4, 0.05);
+  fitClothes(city, area, cx, cz, floor, ceiling, counterZ, id);
   // Round platforms for the mannequins on the floor.
   const plinth = new THREE.CylinderGeometry(0.55, 0.6, 0.22, 24);
   const floorSpots = [
@@ -1119,7 +964,7 @@ function whiteboard() {
 export function buildLab(city: City, cx: number, cz: number, name: string, id: string): Venue {
   const b = new InteriorBuilder(city),
     m = city.materials;
-  const floor = 0.12,
+  const floor = SHOP_FLOOR,
     ceiling = 4.3,
     top = 5.3;
   const area = { minX: cx - 10, maxX: cx + 10, minZ: cz - 7, maxZ: cz + 7 };

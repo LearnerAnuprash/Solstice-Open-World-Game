@@ -85,7 +85,8 @@ function paintMask(texture, mask) {
   g.drawImage(image, 0, 0);
   const data = g.getImageData(0, 0, canvas.width, canvas.height);
   const px = data.data;
-  const body = new THREE.Color(mask.color);
+  // Three.js keeps colors in linear light; the canvas's pixels are sRGB, like the hex code.
+  const body = new THREE.Color(mask.color).convertLinearToSRGB();
   const [br, bg, bb] = [body.r * 255, body.g * 255, body.b * 255];
   const lb = 0.299 * br + 0.587 * bg + 0.114 * bb;
   const sum = br + bg + bb;

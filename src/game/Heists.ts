@@ -1,3 +1,5 @@
+import { GUNSMITH, apron } from '../entities/Workwear.js';
+import { UNIFORMS } from '../../shared/outfits.js';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { Venue } from '../world/Venues.js';
@@ -199,6 +201,12 @@ export class Heists {
                     ? 'COOK'
                     : spot.role.toUpperCase(),
             ...(spot.armed ? { armed: true } : {}),
+            ...(venue.kind === 'gunshop' && {
+              appearance: GUNSMITH,
+              outfit: UNIFORMS.gunsmith,
+              fitted: apron,
+            }),
+            ...(venue.kind === 'clothes' && { outfit: UNIFORMS.tailor }),
           });
           this.hired(venue, agent);
           return agent;

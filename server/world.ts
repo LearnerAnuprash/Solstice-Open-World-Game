@@ -3,7 +3,16 @@
 import { randomBytes } from 'node:crypto';
 import type { Socket } from './websocket.ts';
 import type { Store, ProfileRow } from './db.ts';
-import { BANK_GROUP, CoopMission, MISSIONS, PLACES, missionCards, type Member } from './coop.ts';
+import {
+  BANK_GROUP,
+  CoopMission,
+  MISSIONS,
+  PLACES,
+  missionCards,
+  type Job,
+  type Member,
+} from './coop.ts';
+import { ROUND_BONUS, isContest, payShare, roundDone, startable } from '../shared/teams.ts';
 import { GunmenSim, type Gunman, type Mark, type Spot } from './gunmen.ts';
 import { CreatureSim, TrafficSim, type Siege, type Walker } from './npcs.ts';
 import { HOME_PRICE, SUBURB, homeById } from '../shared/homes.ts';
@@ -59,6 +68,8 @@ export class Player {
   state: PlayerState;
   voice = false;
   passive = false;
+  /** The missions behind them in their current round (see shared/teams.ts). */
+  tour: string[] = [];
   crew: Crew | null = null;
   readonly invites = new Map<string, number>();
   readonly voicePeers = new Set<string>();
@@ -91,7 +102,8 @@ export class Player {
   appearance: Appearance;
   progress: Progress;
   savedAt: number | null;
-  readonly socket: Socket;
+  /** Replaced when they come back after losing the connection. */
+  socket: Socket;
   constructor(
     userId: number,
     name: string,
@@ -140,6 +152,7 @@ export class Player {
       z: this.state.z,
       speed: Math.abs(this.state.speed),
       wanted: this.state.wanted,
+      health: this.state.health,
       driving: this.state.vehicle?.id ?? null,
       riding: this.state.ride ?? null,
       dead: this.state.dead,
@@ -168,9 +181,8 @@ const publicCar = ({ owner: _owner, touched: _touched, roller: _roller, ...car }
  * everyone is paid. If anyone goes down first, it is gone for all of them.
  */
 interface Pot {
-  members: Player[];
-  cash: number;
-  xp: number;
+  /** Everyone in on it, and the cash and xp each is owed. */
+  due: Map<Player, [cash: number, xp: number]>;
   reason: string;
   /** The members the pot has been announced to. */
   told: boolean;
@@ -187,6 +199,10 @@ class Crew {
   readonly id = randomBytes(6).toString('base64url');
   readonly members: Player[] = [];
   mission: CoopMission | null = null;
+  /** Registered: missions are only for teams. */
+  team: CrewInfo['team'] = null;
+  /** What each member is paid of the mission under way, as a share of its worth. */
+  readonly shares = new Map<string, number>();
   lastBroadcast = 0;
   leader: Player;
   constructor(leader: Player) {
@@ -197,7 +213,8 @@ class Crew {
     return {
       id: this.id,
       leader: this.leader.id,
-      members: this.members.map((m) => ({ id: m.id, name: m.name })),
+      members: this.members.map((m) => ({ id: m.id, name: m.name, tour: m.tour })),
+      team: this.team,
     };
   }
 }
@@ -212,7 +229,14 @@ function within(times: number[], max: number, window: number, now: number) {
 }
 
 /** Milliseconds without any message or pong before a connection is dropped. */
-export const KEEPALIVE_TIMEOUT = 30_000;
+export const KEEPALIVE_TIMEOUT = 40_000;
+/**
+ * How long a player whose connection dropped keeps their place (ms): their crew, their
+ * mission, their seat and their id are all there when they are back within it.
+ */
+export const LINGER = 30_000;
+/** What a client says when it gives up on a silent connection to open another at once. */
+export const STALE = 4010;
 
 const distance = (a: PlayerState, b: PlayerState) => Math.hypot(a.x - b.x, a.z - b.z);
 const inSafeZone = (state: PlayerState) =>
@@ -302,6 +326,23 @@ export class World {
     // Everyone starts on Ocean Drive, on foot beside the car there.
     player.state = { ...player.state, x: SPAWN.x - 3, z: SPAWN.z, y: 0, angle: SPAWN.angle };
     this.players.set(player.id, player);
+    this.welcome(player);
+    this.broadcast({ type: 'join', player: player.info() }, player);
+    this.system(`${player.name} arrived in Bay City.`);
+  }
+  /** Back on a new connection, where they left off: nobody else saw them go. */
+  resume(player: Player) {
+    this.welcome(player);
+    // Their voice links died with the old connection: everyone near makes new ones.
+    player.voicePeers.clear();
+    for (const other of this.players.values()) other.voicePeers.delete(player.id);
+    const { crew } = player;
+    player.send({ type: 'crew', crew: crew?.info() ?? null });
+    player.send({ type: 'coop', mission: crew?.mission?.state(Date.now(), player.id) ?? null });
+    if (player.held)
+      player.send({ type: 'held', cash: player.held.cash, reason: player.held.reason });
+  }
+  private welcome(player: Player) {
     player.send({
       type: 'welcome',
       v: PROTOCOL_VERSION,
@@ -323,8 +364,6 @@ export class World {
       drops: [...this.drops.values()].map(({ at: _at, ...drop }) => drop),
       staff: [...this.staff.keys()],
     });
-    this.broadcast({ type: 'join', player: player.info() }, player);
-    this.system(`${player.name} arrived in Bay City.`);
   }
   leave(player: Player) {
     if (!this.players.delete(player.id)) return;
@@ -338,7 +377,7 @@ export class World {
     }
     this.leaveCrew(player, false);
     // Whoever leaves gives up their cut; the others' money still depends on the others.
-    for (const pot of this.pots) pot.members = pot.members.filter((m) => m !== player);
+    for (const pot of this.pots) pot.due.delete(player);
     for (const other of this.players.values()) {
       other.invites.delete(player.id);
       other.voicePeers.delete(player.id);
@@ -353,7 +392,7 @@ export class World {
       player.messageWindow = now;
       player.messages = 0;
     }
-    if (++player.messages > 60) return true; // Over budget: ignore quietly.
+    if (++player.messages > 120) return true; // Over budget: ignore quietly.
     let raw: unknown;
     try {
       raw = JSON.parse(text);
@@ -362,7 +401,12 @@ export class World {
     }
     const message = parseClientMessage(raw);
     if (!message) return true;
-    this.handle(player, message, now);
+    // One player's message going wrong is no reason for the rest to lose the world.
+    try {
+      this.handle(player, message, now);
+    } catch (error) {
+      console.error(`${message.type} from a player failed:`, error);
+    }
     return true;
   }
   private handle(player: Player, m: ClientMessage, now: number) {
@@ -436,10 +480,24 @@ export class World {
         return;
       case 'hit': {
         const target = this.players.get(m.target);
-        if (!target || target === player || player.passive || target.passive) return;
+        if (!target || target === player) return;
+        // In the ring only the fighters matter to each other, whatever their settings.
+        const bout = player.crew?.mission?.duel ?? target.crew?.mission?.duel;
+        if (bout && (bout.has(player.id) || bout.has(target.id))) {
+          const damage = bout.blow(player.id, target.id, m.damage, this.clock(now));
+          if (damage === null || distance(target.state, player.state) > 8) return;
+          return target.send({ type: 'hit', id: player.id, damage });
+        }
+        if (player.passive || target.passive) return;
         if (inSafeZone(target.state) || inSafeZone(player.state)) return;
         if (distance(target.state, player.state) > 260) return;
         target.send({ type: 'hit', id: player.id, damage: m.damage });
+        return;
+      }
+      case 'parry': {
+        const target = this.players.get(m.target);
+        if (!target || target === player || distance(target.state, player.state) > 8) return;
+        target.send({ type: 'parry', id: player.id });
         return;
       }
       case 'emote':
@@ -493,6 +551,8 @@ export class World {
       }
       case 'crew-leave':
         return this.leaveCrew(player, true);
+      case 'team-register':
+        return this.registerTeam(player, m.name);
       case 'crew-start': {
         const job = MISSIONS.find((mission) => mission.id === m.mission);
         if (!job) return;
@@ -505,6 +565,21 @@ export class World {
                 ? `${job.title} takes a crew of ${job.crew} or more: you are ${crew?.members.length ?? 1}. Invite players from the list (P).`
                 : 'Crew missions need a crew of two or more. Invite someone from the player list (P).',
           });
+        if (!crew.team)
+          return player.send({
+            type: 'notice',
+            text: 'Register your team first: press J and give it a name.',
+          });
+        if (
+          !startable(
+            job,
+            crew.members.map((m) => m.tour),
+          )
+        )
+          return player.send({
+            type: 'notice',
+            text: `${crew.team.name} has done ${job.title} this round. It opens again once the other missions are done.`,
+          });
         if (crew.mission)
           return player.send({ type: 'notice', text: 'Your crew is already on a mission.' });
         if (Math.hypot(player.state.x - job.start.x, player.state.z - job.start.z) > 15)
@@ -513,7 +588,7 @@ export class World {
             text: `Go to the ${job.title} marker to start it.`,
           });
         // One vault, one lot and one grid: two crews cannot have them at once.
-        if (['getaway', 'turf', 'race', 'script'].includes(job.kind))
+        if (['getaway', 'turf', 'race', 'duel', 'script'].includes(job.kind))
           for (const other of this.players.values())
             if (other.crew && other.crew !== crew && other.crew.mission?.job === job)
               return player.send({
@@ -525,6 +600,8 @@ export class World {
             type: 'notice',
             text: 'The vault is still open from the last job. Clear everyone out of the bank first.',
           });
+        crew.shares.clear();
+        for (const m of crew.members) crew.shares.set(m.id, payShare(job, m.tour, crew.team.chain));
         crew.mission = new CoopMission(job.id, this.missionWorld(crew), now);
         for (const member of crew.members)
           member.send({
@@ -778,7 +855,7 @@ export class World {
         const winner = crew.members.find((m) => m.id === id);
         if (!winner) return;
         winner.progress.stats.races++;
-        this.reward(winner, cash, xp, reason);
+        this.reward(winner, ...this.due(crew, winner, { cash, xp }), reason);
       },
     };
   }
@@ -1191,32 +1268,39 @@ export class World {
         for (const member of crew.members) {
           member.send({ type: 'coop', mission: null });
           member.send(
-            result.race
-              ? { type: 'race-result', title: mission.job.title, ...result.race }
-              : {
-                  type: 'coop-result',
-                  title: mission.job.title,
-                  passed: result.passed,
-                  detail: result.detail,
-                },
+            result.duel
+              ? { type: 'duel-result', title: mission.job.title, ...result.duel }
+              : result.race
+                ? { type: 'race-result', title: mission.job.title, ...result.race }
+                : {
+                    type: 'coop-result',
+                    title: mission.job.title,
+                    passed: result.passed,
+                    detail: result.detail,
+                  },
           );
           const pay = result.pay.get(member.id);
           if (!pay) continue;
           member.progress.stats.coop++;
-          if (!mission.job.pot) this.reward(member, pay.cash, pay.xp, mission.job.title);
+          if (!mission.job.pot)
+            this.reward(member, ...this.due(crew, member, pay), mission.job.title);
         }
         // The bank's money is one pot: nobody is paid until everyone has got away.
         if (result.passed && mission.job.pot) {
           this.pots.push({
-            members: [...crew.members],
-            cash: mission.job.reward,
-            xp: mission.job.xp,
+            due: new Map(
+              crew.members.map((m) => [
+                m,
+                this.due(crew, m, { cash: mission.job.reward, xp: mission.job.xp }),
+              ]),
+            ),
             reason: mission.job.title,
             told: false,
           });
           this.settlePots();
         }
-        if (result.race) this.system(`${mission.job.title}: ${result.detail}`);
+        this.tally(crew, mission.job, result.passed);
+        if (result.race || result.duel) this.system(`${mission.job.title}: ${result.detail}`);
         else if (result.passed)
           this.system(
             `${crew.members.map((m) => m.name).join(', ')} completed ${mission.job.title}.`,
@@ -1230,18 +1314,63 @@ export class World {
     this.healPeds(now);
     this.updateVoice();
   }
+  /** A member's own pay: more for a team on a run, less for doing the same job again. */
+  private due(crew: Crew, member: Player, pay: { cash: number; xp: number }): [number, number] {
+    const share = crew.shares.get(member.id) ?? 1;
+    return [Math.round((pay.cash * share) / 10) * 10, Math.round(pay.xp * Math.min(1, share))];
+  }
+  /** The leader names the crew: from then on it is a team, and missions are open to it. */
+  private registerTeam(player: Player, name: string) {
+    const { crew } = player;
+    if (!crew || crew.members.length < 2 || crew.leader !== player || crew.mission) return;
+    const team = this.store.team(name, [
+      player.userId,
+      ...crew.members.filter((m) => m !== player).map((m) => m.userId),
+    ]);
+    if (!team)
+      return player.send({
+        type: 'notice',
+        text: `“${name}” belongs to another team. Pick a different name.`,
+      });
+    crew.team = { name: team.name, done: team.done, chain: 0 };
+    this.sendCrew(crew);
+    for (const m of crew.members)
+      m.send({ type: 'notice', text: `You are now ${team.name}. Pick a mission with J.` });
+  }
+  /** After a mission: the team's run, and who has finished a round of them all. */
+  private tally(crew: Crew, job: Job, passed: boolean) {
+    const { team } = crew;
+    if (team && !isContest(job)) team.chain = passed ? team.chain + 1 : 0;
+    if (!passed) return this.sendCrew(crew);
+    if (team) {
+      team.done++;
+      this.store.teamPassed(team.name);
+    }
+    for (const member of crew.members) {
+      if (!member.tour.includes(job.id)) {
+        member.tour = [...member.tour, job.id];
+        this.store.toured(member.userId, job.id);
+      }
+      if (!roundDone(MISSIONS, crew.members.length, member.tour)) continue;
+      member.tour = [];
+      this.store.newTour(member.userId);
+      this.reward(member, ROUND_BONUS, 0, 'a full round of missions');
+    }
+    this.sendCrew(crew);
+  }
   /** Pay out, or write off, what crews are still running from the police with. */
   private settlePots() {
     for (const pot of [...this.pots]) {
-      const { members, cash, xp, reason } = pot;
+      const { due, reason } = pot;
+      const members = [...due.keys()];
       const down = members.find((m) => m.state.dead);
       if (!down && members.some((m) => m.state.wanted)) {
-        if (!pot.told) for (const m of members) m.send({ type: 'held', cash, reason });
+        if (!pot.told) for (const [m, [cash]] of due) m.send({ type: 'held', cash, reason });
         pot.told = true;
         continue;
       }
       this.pots.splice(this.pots.indexOf(pot), 1);
-      for (const member of members) {
+      for (const [member, [cash, xp]] of due) {
         if (pot.told) member.send({ type: 'held', cash: 0, reason });
         if (!down) {
           member.granted.cash += cash;
@@ -1293,6 +1422,8 @@ export class Hub {
   private readonly timer: NodeJS.Timeout;
   private readonly store: Store;
   private readonly ice: IceProvider;
+  /** Players whose connection dropped, and when their place is given up. */
+  private readonly lingering = new Map<Player, NodeJS.Timeout>();
   constructor(store: Store, ice: IceProvider) {
     this.store = store;
     this.ice = ice;
@@ -1304,10 +1435,10 @@ export class Hub {
       const now = Date.now();
       const dt = Math.min(0.25, (now - last) / 1000);
       last = now;
-      for (const world of this.worlds) world.simulate(dt, now);
+      this.each((world) => world.simulate(dt, now));
       if (++step % 5) return;
       // Every 500 ms: crew missions and voice neighbors.
-      for (const world of this.worlds) world.tick(now);
+      this.each((world) => world.tick(now));
       // Every 5 s: the shared clock that places pedestrians and the armored truck.
       if (beat % 10 === 0) for (const world of this.worlds) world.sendClock();
       // Keepalive: ping every 10 s and drop clients silent for 30 s. Players far from the
@@ -1315,17 +1446,32 @@ export class Hub {
       // off by one slow pong: a reconnect gives them a new id and loses crew and voice.
       if (++beat % 20) return;
       for (const player of this.online.values()) {
+        if (this.lingering.has(player)) continue;
         if (now - player.socket.lastSeen > KEEPALIVE_TIMEOUT) player.socket.terminate();
         else player.socket.ping();
       }
     }, 100);
     this.timer.unref();
   }
+  /** Run every world; one that fails a step is noted and carries on with the next. */
+  private each(step: (world: World) => void) {
+    for (const world of this.worlds)
+      try {
+        step(world);
+      } catch (error) {
+        console.error(`${world.name} failed a step:`, error);
+      }
+  }
   get count() {
     return this.online.size;
   }
+  /** The public worlds to choose from (every copy of Bay City counts as the one place). */
+  get choices() {
+    return [{ id: 'bay-city', name: 'Bay City', kind: 'public' as const, players: this.count }];
+  }
   stop() {
     clearInterval(this.timer);
+    for (const timer of this.lingering.values()) clearTimeout(timer);
     // Play time so far is kept before the sockets close (the store closes right after).
     const now = Date.now();
     for (const player of this.online.values()) {
@@ -1353,12 +1499,35 @@ export class Hub {
     const player = this.online.get(userId);
     if (!player) return false;
     player.send({ type: 'notice', text: 'This account has been blocked from Bay City.' });
-    player.socket.close(4003);
+    this.dismiss(player, 4003);
     return true;
   }
-  connect(socket: Socket, userId: number, profile: ProfileRow, country: string | null = null) {
+  connect(
+    socket: Socket,
+    userId: number,
+    profile: ProfileRow,
+    country: string | null = null,
+    resume: string | null = null,
+  ) {
+    const before = this.online.get(userId);
+    const place = before && this.worlds.find((w) => w.players.get(before.id) === before);
+    if (before && place && resume === before.id) {
+      // The same visit on a new connection: they were never gone.
+      clearTimeout(this.lingering.get(before));
+      this.lingering.delete(before);
+      const old = before.socket;
+      before.socket = socket;
+      old.onMessage = old.onClose = null;
+      old.close(STALE);
+      this.listen(before, place);
+      place.resume(before);
+      return before;
+    }
+    // Somebody whose line dropped and who starts afresh gives up their old place.
+    if (before && this.lingering.has(before)) this.depart(before);
     // One session per account: a new login replaces the old connection.
-    this.online.get(userId)?.socket.close(4000);
+    const other = this.online.get(userId);
+    if (other) this.dismiss(other, 4000);
     const player = new Player(
       userId,
       profile.name,
@@ -1367,6 +1536,7 @@ export class Hub {
       profile.saved_at,
       socket,
     );
+    player.tour = this.store.tour(userId);
     let world = this.worlds.find((w) => !w.full);
     if (!world) {
       world = new World(`Bay City ${this.worlds.length + 1}`, this.store, this.ice, () => {
@@ -1380,17 +1550,45 @@ export class Hub {
     if (this.online.size > this.peak.players)
       Object.assign(this.peak, { players: this.online.size, at: Date.now() });
     this.store.arrived(userId, country);
+    this.listen(player, home);
     home.join(player);
-    socket.onMessage = (text) => {
-      if (!home.receive(player, text)) socket.close(1003);
-    };
-    socket.onClose = () => {
-      home.leave(player);
-      if (!this.stopped) this.store.played(userId, (Date.now() - player.joinedAt) / 1000);
-      if (this.online.get(userId) === player) this.online.delete(userId);
-      const index = this.worlds.indexOf(home);
-      if (!home.players.size && index > 0) this.worlds.splice(index, 1);
-    };
     return player;
+  }
+  private listen(player: Player, home: World) {
+    const { socket } = player;
+    let dismissed = false;
+    socket.onMessage = (text) => {
+      if (home.receive(player, text)) return;
+      dismissed = true;
+      socket.close(1003);
+    };
+    socket.onClose = (code) => {
+      // Saying goodbye (leaving, closing the page) is leaving. A line that just dropped may
+      // be back in a moment, and their crew and seat wait for them.
+      const dropped = code === STALE || (code === null && !this.dismissed.delete(player));
+      if (!dropped || dismissed || this.stopped) return this.depart(player);
+      const timer = setTimeout(() => this.depart(player), LINGER);
+      timer.unref();
+      this.lingering.set(player, timer);
+    };
+  }
+  /** Those the server itself is showing out: they do not linger. */
+  private readonly dismissed = new Set<Player>();
+  private dismiss(player: Player, code: number) {
+    if (this.lingering.has(player)) return this.depart(player);
+    this.dismissed.add(player);
+    player.socket.close(code);
+  }
+  /** Out of the world for good. */
+  private depart(player: Player) {
+    clearTimeout(this.lingering.get(player));
+    this.lingering.delete(player);
+    const { userId } = player;
+    const home = this.worlds.find((w) => w.players.get(player.id) === player);
+    home?.leave(player);
+    if (!this.stopped) this.store.played(userId, (Date.now() - player.joinedAt) / 1000);
+    if (this.online.get(userId) === player) this.online.delete(userId);
+    const index = home ? this.worlds.indexOf(home) : -1;
+    if (home && !home.players.size && index > 0) this.worlds.splice(index, 1);
   }
 }

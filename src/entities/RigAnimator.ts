@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { ReferenceAssets } from '../assets/ReferenceAssets.js';
+import type { MovePose } from '../game/Melee.js';
 
 const upper = (name: string) =>
   /^(spine|neck|Head|clavicle|upperarm|lowerarm|hand|index|middle|ring|pinky|thumb)/.test(name);
@@ -110,7 +111,7 @@ export interface RigState {
    * A melee move or dodge, posed at a given time of its clip: the whole body, or from the
    * waist up while the legs keep walking (`body` false).
    */
-  move?: { clip: string; time: number; body: boolean; point?: boolean | undefined } | undefined;
+  move?: MovePose | undefined;
   /** The guard up against a blow: the blade raised across, or the fists by the face. */
   block?: boolean | undefined;
   /** In a fighting stance: a sword held ready, or fists up. */

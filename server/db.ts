@@ -153,6 +153,19 @@ export class Store {
         user_id INTEGER NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
         bought_at INTEGER NOT NULL
       );
+      -- Teams (see shared/teams.ts): a name belongs to whoever registered it first.
+      CREATE TABLE IF NOT EXISTS teams (
+        name TEXT PRIMARY KEY COLLATE NOCASE,
+        founder INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        done INTEGER NOT NULL DEFAULT 0,
+        founded_at INTEGER NOT NULL
+      );
+      -- The missions each player has behind them in their current round.
+      CREATE TABLE IF NOT EXISTS tours (
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        mission TEXT NOT NULL,
+        PRIMARY KEY (user_id, mission)
+      ) WITHOUT ROWID;
     `);
   }
   /**
@@ -314,6 +327,33 @@ export class Store {
   }
   deleteSession(tokenHash: string) {
     this.db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
+  }
+  /** The team of this name for a crew of these people; null when it belongs to others. */
+  team(name: string, crew: number[]) {
+    const find = this.db.prepare('SELECT name, founder, done FROM teams WHERE name = ?');
+    type Row = { name: string; founder: number; done: number };
+    const known = find.get(name) as Row | undefined;
+    if (known) return crew.includes(known.founder) ? known : null;
+    this.db
+      .prepare('INSERT INTO teams (name, founder, founded_at) VALUES (?, ?, ?)')
+      .run(name, crew[0]!, Date.now());
+    return find.get(name) as Row;
+  }
+  teamPassed(name: string) {
+    this.db.prepare('UPDATE teams SET done = done + 1 WHERE name = ?').run(name);
+  }
+  /** The missions this player has behind them in their current round. */
+  tour(userId: number) {
+    const rows = this.db.prepare('SELECT mission FROM tours WHERE user_id = ?').all(userId);
+    return (rows as { mission: string }[]).map((row) => row.mission);
+  }
+  toured(userId: number, mission: string) {
+    this.db
+      .prepare('INSERT OR IGNORE INTO tours (user_id, mission) VALUES (?, ?)')
+      .run(userId, mission);
+  }
+  newTour(userId: number) {
+    this.db.prepare('DELETE FROM tours WHERE user_id = ?').run(userId);
   }
   /** A browser opened the game for the first time. */
   countVisitor(now = Date.now()) {

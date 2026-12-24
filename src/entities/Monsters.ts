@@ -129,6 +129,17 @@ export class Monsters {
     }
     creature.position.y = terrainHeight(creature.position.x, creature.position.z);
   }
+  /** Its blow was parried: the creature at (x, z) reels. */
+  stagger(x: number, z: number) {
+    for (const creature of this.creatures) {
+      if (creature.health <= 0) continue;
+      if (Math.hypot(creature.position.x - x, creature.position.z - z) > 1) continue;
+      creature.windup = 0;
+      creature.cooldown = 2;
+      return true;
+    }
+    return false;
+  }
   hit(index: number, damage: number) {
     const creature = this.creatures[index];
     if (!creature || creature.health <= 0 || damage <= 0 || !Number.isFinite(damage)) return false;

@@ -29,7 +29,8 @@ export class Socket {
   /** When the client last sent anything, a pong included (ms since the epoch). */
   lastSeen = Date.now();
   onMessage: ((text: string) => void) | null = null;
-  onClose: (() => void) | null = null;
+  /** Told once when it ends; `code` is the client's own goodbye, null if the line just dropped. */
+  onClose: ((code: number | null) => void) | null = null;
   private readonly stream: Duplex;
   private readonly maxMessage: number;
   constructor(stream: Duplex, maxMessage: number) {
@@ -63,10 +64,10 @@ export class Socket {
     this.stream.destroy();
     this.finish();
   }
-  private finish() {
+  private finish(code: number | null = null) {
     if (this.closed) return;
     this.closed = true;
-    this.onClose?.();
+    this.onClose?.(code);
   }
   private receive(chunk: Buffer) {
     this.buffer = Buffer.concat([this.buffer, chunk]);
@@ -96,7 +97,11 @@ export class Socket {
       const payload = Buffer.from(this.buffer.subarray(offset + 4, offset + 4 + length));
       for (let i = 0; i < payload.length; i++) payload[i] ^= mask[i % 4];
       this.buffer = this.buffer.subarray(offset + 4 + length);
-      if (opcode === 0x8) return this.close();
+      if (opcode === 0x8) {
+        const code = payload.length >= 2 ? payload.readUInt16BE(0) : 1005;
+        if (this.open) this.stream.end(frame(payload.subarray(0, 2), 0x8));
+        return this.finish(code);
+      }
       if (opcode === 0x9) {
         if (this.open) this.stream.write(frame(payload, 0xa));
         continue;

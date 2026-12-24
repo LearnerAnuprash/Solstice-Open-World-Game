@@ -2,7 +2,7 @@ import { blank, type Footprint } from '../core/Footprint.js';
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { twoWheeled } from '../../shared/protocol.js';
+import { flies, twoWheeled } from '../../shared/protocol.js';
 import { clamp, damp, forward } from '../core/math.js';
 import type { Controls, Position2D } from '../core/types.js';
 import { terrainHeight } from '../world/Terrain.js';
@@ -12,7 +12,8 @@ import { BIKE_LIME, BikeRig, sportBikeModel } from './SportBike.js';
 import { applyLivery, LIVERY_PAINT, markedGeometry } from './Livery.js';
 import { policeBikeModel } from './PoliceBike.js';
 import type { Aircraft } from './Aircraft.js';
-import { helicopterModel } from './Helicopter.js';
+import { helicopterModel, policeHelicopterModel } from './Helicopter.js';
+import { JetRig, policeJetModel } from './PoliceJet.js';
 import { HelicopterFlight } from './HelicopterFlight.js';
 import { planeModel } from './Plane.js';
 import { PlaneFlight } from './PlaneFlight.js';
@@ -203,6 +204,8 @@ const CODED: Partial<Record<VehicleKind, () => THREE.Group>> = {
   helicopter: helicopterModel,
   plane: planeModel,
   panzer: tankModel,
+  policeheli: policeHelicopterModel,
+  policejet: policeJetModel,
 };
 
 /** Where the lights on the roof stand: out from the middle, over the roof, and along it. */
@@ -601,8 +604,9 @@ export class Vehicle {
     this.rider.visible = false;
     this.body.add(model);
     this.model = model;
-    if (this.kind === 'helicopter' || this.kind === 'plane') {
-      const Flight = this.kind === 'plane' ? PlaneFlight : HelicopterFlight;
+    if (flies(this.kind)) {
+      const Flight =
+        this.kind === 'plane' ? PlaneFlight : this.kind === 'policejet' ? JetRig : HelicopterFlight;
       this.air = new Flight(this, model);
       // Skids and wheels stand on the paving as drawn, a little over the ground.
       this.body.position.y = 0.08;
@@ -621,8 +625,42 @@ export class Vehicle {
   }
   /** Rolling on with nobody at the wheel, after its driver jumped out. */
   coasting = false;
+  /** How hard it last hit something (m/s into it), and whether it is rubbing along a wall. */
+  impact = 0;
+  scraping = false;
+  /**
+   * Pushed (x, z) out of a wall: at a shallow angle the car rubs along it, losing what
+   * speed it had into the wall and turning to follow it, rather than bouncing off. False
+   * when it hit too squarely for that.
+   */
+  private scrape(x: number, z: number) {
+    const push = Math.hypot(x, z),
+      pace = this.velocity.length();
+    if (push < 1e-6) return false;
+    const nx = x / push,
+      nz = z / push;
+    const into = -(this.velocity.x * nx + this.velocity.y * nz);
+    if (into <= 0.01) return true;
+    if (into > pace * 0.62 || into > 14) return false;
+    this.velocity.x += nx * into;
+    this.velocity.y += nz * into;
+    const way = forward(this.angle);
+    // Turned toward the wall's own direction, the way it is going.
+    const heading = Math.sign(this.speed) || 1;
+    const toward = way.x * heading * nx + way.z * heading * nz;
+    if (toward < 0) {
+      const side = way.x * nz - way.z * nx;
+      this.angle -= Math.sign(side || 1) * heading * Math.min(0.05, -toward * 0.16);
+    }
+    this.speed *= 1 - Math.min(0.3, (into / Math.max(pace, 1)) * 0.3);
+    this.impact = into;
+    this.scraping = true;
+    return true;
+  }
   update(dt: number, input: Controls, city: VehicleWorld): boolean {
     this.landingImpact = 0;
+    this.impact = 0;
+    this.scraping = false;
     this.collisionCooldown = Math.max(0, this.collisionCooldown - dt);
     this.previousPosition.copy(this.position);
     if (this.air) return this.air.fly(dt, input, city);
@@ -670,9 +708,16 @@ export class Vehicle {
     if (city.resolveFootprint) {
       // The car's exact rectangle against walls and props: it fits any gap it is narrower than.
       const shape = this.footprint(this.shape);
+      const { x, z } = shape;
+      shape.kept = 1;
       hit = city.resolveFootprint(shape, this.speed, this.angle, floor);
-      this.position.x = shape.x;
-      this.position.z = shape.z;
+      this.position.x += shape.x - x;
+      this.position.z += shape.z - z;
+      if (shape.kept < 1 && !this.armor) {
+        this.speed *= shape.kept;
+        this.velocity.multiplyScalar(shape.kept);
+      }
+      if (hit && this.scrape(shape.x - x, shape.z - z)) hit = false;
     } else hit = city.resolve(this.position, this.radius, this.speed, this.angle, floor);
     // Without footprints, resolve both ends so the nose and tail cannot enter walls.
     for (const side of city.resolveFootprint ? [] : [-1, 1]) {
@@ -689,6 +734,7 @@ export class Vehicle {
       }
     }
     if (hit) {
+      this.impact = Math.abs(this.speed);
       this.speed *= -0.28;
       this.velocity.multiplyScalar(-0.2);
     }

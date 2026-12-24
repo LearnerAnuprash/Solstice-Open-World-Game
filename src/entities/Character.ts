@@ -6,12 +6,12 @@ import type { ReferenceAssets } from '../assets/ReferenceAssets.js';
 import { normalizeAppearance, DEFAULT_APPEARANCE, type Appearance } from '../core/Appearance.js';
 import { Vitals } from '../game/Vitals.js';
 import { Arsenal } from '../game/Weapons.js';
-import { Melee, meleeWeapon, type MeleeMove } from '../game/Melee.js';
+import { MOVES, Melee, meleeWeapon, type MeleeMove, movePose } from '../game/Melee.js';
 import type { DamageKind, DamageSource } from '../game/Vitals.js';
 import { damp, angleDelta } from '../core/math.js';
 import { hangBody, Parachute } from './Parachute.js';
 import { FREEFALL, ROOM, Skydive } from './Skydive.js';
-import { Tumble, placeBody, thrownByCar, type TumblePose } from './Tumble.js';
+import { Tumble, placeBody, spillOut, thrownByCar, type TumblePose } from './Tumble.js';
 import { sceneClip } from '../../shared/protocol.js';
 import type { City } from '../world/City.js';
 import type { Input } from '../core/Input.js';
@@ -22,6 +22,12 @@ const shirt = new THREE.MeshStandardMaterial({ color: 0xc3e5cd, roughness: 0.85 
 const pants = new THREE.MeshStandardMaterial({ color: 0x273d4b, roughness: 0.85 });
 const hair = new THREE.MeshStandardMaterial({ color: 0x24272a });
 const shoe = new THREE.MeshStandardMaterial({ color: 0xe0e5dc });
+
+/** A dead player lies this long, then takes this long to dissolve (s). */
+export const REST = 3.4,
+  DISSOLVE = 2.4;
+/** On foot (m/s): a calm walk, flat out, with a gun up, and behind a raised guard. */
+const PACE = { walk: 2.5, sprint: 11, aiming: 2.2, guard: 2.2 } as const;
 
 /** Lightweight articulated character, shared design with the ambient crowd. */
 export class Character {
@@ -142,8 +148,14 @@ export class Character {
       if (Math.abs(angleDelta(this.angle, toward)) > 1.4) return amount;
     }
     const sword = this.arsenal.weapon.kind === 'sword';
+    // The guard went up to meet it: nothing gets through, and they are left open.
+    if (melee.parrying && from && !from.kick) {
+      melee.parried();
+      this.onParry?.(from, sword);
+      return 0;
+    }
     const stopped = amount * (sword ? 0.85 : 0.55);
-    const cost = stopped * 0.8;
+    const cost = stopped * (from?.kick ? 2.6 : 0.8);
     if (this.vitals.stamina < cost) {
       this.vitals.stamina = 0;
       melee.guarding = false;
@@ -166,20 +178,14 @@ export class Character {
     return true;
   }
   /**
-   * Out of a car moving at (vx, vz): over and over along the road, further and for longer
-   * the faster it was going.
+   * Out of a moving car's door: they roll over sideways, away from it, and get up beside
+   * where they let go. The car goes on without them. It costs a twentieth of their health,
+   * up to a tenth at top speed.
    */
-  bail(vx: number, vz: number) {
-    const speed = Math.hypot(vx, vz);
-    this.fall(
-      new Tumble({
-        vx: vx * 0.85,
-        vz: vz * 0.85,
-        lift: Math.min(4.2, 1.6 + speed * 0.09),
-        rolls: Math.min(5, 1 + Math.floor(speed / 6)),
-        lie: speed < 11 ? 0 : Math.min(3, (speed - 11) * 0.12),
-      }),
-    );
+  bail(heading: number, side: 1 | -1, speed: number) {
+    this.angle = heading;
+    this.fall(spillOut(heading, side));
+    this.vitals.bruise(0.05 + 0.05 * Math.min(1, Math.abs(speed) / 60));
   }
   private fall(tumble: Tumble) {
     this.tumble = tumble;
@@ -220,19 +226,24 @@ export class Character {
     const pose = tumble.pose(this.thrown);
     this.mesh.rotation.set(0, this.angle, 0);
     if (this.avatar) {
-      placeBody(this.avatar.root, 0, -0.28, 0, 0, pose.pitch, tumble.fallen);
+      placeBody(this.avatar.root, 0, -0.28, 0, 0, pose.pitch, tumble.fallen, pose.roll);
       this.avatar.pose(0, 0, false, 0, false, dt, {
         move: { clip: pose.clip, time: pose.time, body: true },
       });
     } else this.placeholder.rotation.x = (tumble.fallen * Math.PI) / 2;
-    this.acting = { clip: sceneClip(pose.clip), at: pose.time, pitch: pose.pitch };
+    this.acting = {
+      clip: sceneClip(pose.clip),
+      at: pose.time,
+      pitch: pose.pitch,
+      ...(pose.roll ? { roll: pose.roll } : {}),
+    };
     if (tumble.active) return;
     this.stand(ground);
   }
   /** How far the drawn body is above the ground its feet would be on. */
   private lifted = 0;
   /** Which way the last blow was going, for falling the right way. */
-  private lastBlow: { x: number; z: number } | null = null;
+  lastBlow: { x: number; z: number } | null = null;
   /** Back on their feet, wherever they are (up again, or at the hospital). */
   stand(ground = this.position.y - 0.3 - this.lifted) {
     this.tumble = null;
@@ -270,13 +281,41 @@ export class Character {
     );
   }
   /** Swing, punch or queue the next blow of the combo, with a melee weapon in hand. */
-  attack() {
-    const melee = this.melee;
-    if (this.vitals.dead || this.tumble || !this.grounded || !meleeWeapon(this.arsenal.weapon))
-      return;
-    const cost = melee.attack(this.arsenal.weapon, this.vitals.stamina);
+  attack(down = true, dt = 0) {
+    const { melee, vitals } = this;
+    const weapon = this.arsenal.weapon;
+    const pressed = down && !this.pressing;
+    this.pressing = down;
+    if (vitals.dead || this.tumble || this.dive || !meleeWeapon(weapon)) return;
+    let cost: number | null = 0;
+    if (!this.grounded) {
+      if (pressed) cost = melee.leap(weapon, vitals.stamina);
+    } else {
+      if (pressed) cost = melee.attack(weapon, vitals.stamina);
+      if (!cost) cost = melee.hold(down, dt, weapon, vitals.stamina);
+    }
+    this.spend(cost);
+  }
+  private pressing = false;
+  private spend(cost: number | null) {
     if (cost) this.vitals.stamina = Math.max(0, this.vitals.stamina - cost);
   }
+  /** A kick, whatever is in hand; running or in the air, a flying one. */
+  kick() {
+    const { melee, vitals } = this;
+    if (vitals.dead || this.tumble || this.dive || this.climbing) return;
+    const running = this.grounded && this.speed > 7;
+    if (!this.grounded && melee.busy) return;
+    const cost = melee.kick(vitals.stamina, running || !this.grounded);
+    if (cost && running) {
+      this.verticalSpeed = 4.4;
+      this.grounded = false;
+      this.leap = 0;
+    }
+    this.spend(cost);
+  }
+  /** Told when a guard raised in time turns a blow aside, and where it came from. */
+  onParry: ((from: DamageSource, sword: boolean) => void) | null = null;
   /** Dive and roll toward where the keys point (or ahead): a moment no blow can touch. */
   dodge(input: Input, cameraAngle: number) {
     if (this.vitals.dead || this.tumble || !this.grounded || this.climbing) return false;
@@ -338,8 +377,9 @@ export class Character {
         clip: this.acting.clip,
         at: Math.round(this.acting.at * 100) / 100,
         pitch: Math.round(this.acting.pitch * 100) / 100,
+        ...(this.acting.roll ? { roll: Math.round(this.acting.roll * 100) / 100 } : {}),
       };
-    const move = this.melee.snapshot();
+    const move = this.melee.snapshot(this.arsenal.weapon);
     if (move) state.move = { ...move, at: Math.round(move.at * 100) / 100 };
     if (this.melee.guarding) state.guard = true;
     if (this.stance) state.ready = true;
@@ -481,17 +521,25 @@ export class Character {
     // A blow commits the body until it lands; walking off afterwards ends its recovery.
     if (amount > 0) melee.release();
     const committed = melee.busy;
+    const winding = melee.charge !== null;
     const sprinting =
       input.boost &&
       !this.aiming &&
       !committed &&
+      !winding &&
       !melee.guarding &&
       amount > 0 &&
       !this.vitals.exhausted &&
       this.vitals.stamina > 0;
     // Swinging and guarding leave little breath to recover with.
-    this.vitals.update(dt, sprinting, committed || melee.guarding ? 4 : undefined);
-    const pace = this.aiming ? 3.2 : melee.guarding ? 2.6 : sprinting ? 11 : 6.5;
+    this.vitals.update(dt, sprinting, committed || winding || melee.guarding ? 4 : undefined);
+    const pace = this.aiming
+      ? PACE.aiming
+      : melee.guarding || winding
+        ? PACE.guard
+        : sprinting
+          ? PACE.sprint
+          : PACE.walk;
     this.speed = damp(this.speed, committed ? 0 : amount * pace, committed ? 14 : 10, dt);
     if (melee.rolling) {
       const { x, z } = melee.rollDirection;
@@ -546,7 +594,7 @@ export class Character {
     });
     // Guns and the view turn the body to the sight line; a blade turns as it swings.
     const facing = fighting
-      ? melee.guarding && !committed
+      ? (melee.guarding || winding) && !committed
       : input.firing || input.has('KeyF') || this.attackPose > 0;
     if ((this.aiming || this.firstPerson || facing) && !melee.rolling) this.angle = cameraAngle;
     this.mesh.rotation.y = this.angle;
@@ -561,6 +609,7 @@ export class Character {
     if (kind !== 'fists' || this.attackPose > 0) this.limbs[3].rotation.x = 1.2;
     if (kind === 'gun' || kind === 'rocket') this.limbs[1].rotation.x = 1.05;
     const move = melee.move;
+    const wound = this.arsenal.weapon.kind === 'sword' ? MOVES.raise : MOVES.coil;
     this.avatar?.pose(
       this.phase,
       this.speed,
@@ -577,8 +626,10 @@ export class Character {
         dead: this.vitals.dead,
         clip: this.emote && this.speed < 0.15 ? EMOTES[this.emote] : undefined,
         move: move
-          ? { clip: move.clip, time: melee.time, body: move.body, point: move.point }
-          : undefined,
+          ? movePose(move, melee.time)
+          : winding
+            ? movePose(wound, melee.charge ?? 0)
+            : undefined,
         stance: this.stance,
         block: melee.guarding,
         flinch: melee.flinch ?? undefined,

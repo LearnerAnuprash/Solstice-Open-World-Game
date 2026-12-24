@@ -1,3 +1,5 @@
+import type { TaxiMeter } from '../game/Taxi.js';
+import { CHARGE } from '../game/Melee.js';
 import type { Progression } from '../game/Progression.js';
 import type { Monsters } from '../entities/Monsters.js';
 import type { Position2D } from '../core/types.js';
@@ -147,7 +149,16 @@ export class HUD {
     ui.crosshair.classList.toggle('hidden', !(onFoot || tank) || dead || scoped);
     ui.crosshair.classList.toggle('aiming', character.aiming);
     ui.hitMarker.classList.toggle('hidden', combat.hitMarker <= 0 || !(onFoot || tank));
-    setText(ui.hitMarker, combat.lastHit);
+    if (combat.landed !== this.shownHits) {
+      this.shownHits = combat.landed;
+      const down = combat.lastHit !== 'HIT';
+      ui.hitMarker.className = `hit-marker${down ? ' down' : ''}${combat.critical ? ' critical' : ''}`;
+      // Start its little animation over for every hit.
+      void ui.hitMarker.offsetWidth;
+      ui.hitMarker.classList.add('struck');
+      // Only what a creature was worth is written out.
+      setText(element('hit-xp'), combat.lastHit.startsWith('+') ? combat.lastHit : '');
+    }
     ui.deathNotice.classList.toggle('hidden', !dead);
     setText(ui.respawn, `Back at the hospital in ${Math.ceil(respawn || 3)}`);
     this.weapons(arsenal);
@@ -225,6 +236,63 @@ export class HUD {
       }),
     );
     wanted.setAttribute('aria-label', `Wanted level ${level} of 5`);
+  }
+  /** The taxi's meter, while its light is on. */
+  taxi(meter: TaxiMeter | null) {
+    const box = element('taxi');
+    box.classList.toggle('hidden', !meter);
+    if (!meter) return;
+    setText(element('taxi-title'), meter.title);
+    setText(element('taxi-place'), meter.place);
+    setText(element('taxi-fare'), meter.fare ? dollars(meter.fare) : '–');
+    setText(element('taxi-streak'), meter.streak ? `${meter.streak} in a row` : '');
+    element('taxi-tip').classList.toggle('hidden', meter.tip === null);
+    if (meter.tip !== null) setStyle(element('taxi-tip-bar'), 'width', percent(meter.tip * 100));
+  }
+  private shownHits = 0;
+  private hurtTimer: ReturnType<typeof setTimeout> | undefined;
+  /**
+   * A blow taken: the edge of the view reddens, and an arc round the middle points to where
+   * it came from (`from`: radians to the left of the view, or null for nowhere).
+   */
+  hurt(from: number | null, strength: number) {
+    const box = element('hurt');
+    box.classList.remove('shown');
+    void box.offsetWidth;
+    box.style.setProperty('--hurt', String(0.35 + strength * 0.65));
+    const arc = element('hurt-arc');
+    arc.classList.toggle('hidden', from === null);
+    if (from !== null) arc.style.transform = `rotate(${(-from * 180) / Math.PI}deg)`;
+    box.classList.add('shown');
+    clearTimeout(this.hurtTimer);
+    this.hurtTimer = setTimeout(() => box.classList.remove('shown'), 900);
+  }
+  /** Winding up a held blow: how far along the bar (null when not), and whether to let go now. */
+  charge(charge: number | null, perfect: boolean) {
+    const box = element('charge');
+    box.classList.toggle('hidden', charge === null);
+    if (charge === null) return;
+    box.classList.toggle('perfect', perfect);
+    box.classList.toggle('late', charge > CHARGE.perfect[1]);
+    setStyle(element('charge-fill'), 'width', percent(Math.min(1, charge / CHARGE.full) * 100));
+  }
+  private flourishTimer: ReturnType<typeof setTimeout> | undefined;
+  /** One word for a moment that was earned: a critical, a parry. */
+  flourish(word: string) {
+    const label = element('flourish');
+    label.className = 'flourish';
+    setText(label, word);
+    void label.offsetWidth;
+    label.classList.add('shown');
+    clearTimeout(this.flourishTimer);
+    this.flourishTimer = setTimeout(() => (label.className = 'flourish hidden'), 750);
+  }
+  /** Someone in the air with a jet on their tail: being locked on to, or a missile coming. */
+  threat(threat: 'lock' | 'missile' | null) {
+    const box = element('air-threat');
+    box.classList.toggle('hidden', !threat);
+    box.classList.toggle('inbound', threat === 'missile');
+    setText(element('air-threat-text'), threat === 'missile' ? 'MISSILE' : 'LOCKING ON');
   }
   subtitle(name: string | null, text: string) {
     element('subtitle').classList.toggle('hidden', !text);

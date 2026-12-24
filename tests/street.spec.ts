@@ -2,6 +2,12 @@ import { test, expect } from '@playwright/test';
 import * as THREE from 'three';
 import { City } from '../src/world/City.js';
 import { Vehicle } from '../src/entities/Vehicle.js';
+import { StreetProps } from '../src/world/StreetProps.js';
+import { CollisionWorld } from '../src/world/CollisionWorld.js';
+import { Effects } from '../src/rendering/Effects.js';
+import { local, type Footprint } from '../src/core/Footprint.js';
+import type { Bounds } from '../src/core/types.js';
+import { withoutPainting } from './helpers/city.js';
 import { Pedestrians, type Foe } from '../src/entities/Pedestrians.js';
 import { Agents } from '../src/entities/Agents.js';
 import { Character } from '../src/entities/Character.js';
@@ -160,20 +166,33 @@ test('every car in traffic has a driver, who can be dragged out once and is repl
   expect(pocketsOf(officer, true).gun).toBe(true);
 });
 
-test('jumping out: a roll that hurts more the faster the car, which rolls on until it stops', () => {
+test('jumping out: a sideways roll beside where they let go, and the car rolls on until it stops', () => {
   const scene = new THREE.Scene(),
     city = street();
   const character = new Character(scene);
   character.position.set(0, 0.3, 0);
-  character.bail(0, -14);
+  // Out of the left door at 14 m/s, heading along −z.
+  character.bail(0, -1, 14);
+  expect(character.vitals.health).toBeLessThan(95.1);
+  expect(character.vitals.health).toBeGreaterThan(90);
+  let turned = 0;
   let time = 0;
   while (character.tumble && time < 10) {
     character.tumbleFrame(DT, city);
+    turned = Math.max(turned, Math.abs(character.acting?.roll ?? 0));
     time += DT;
   }
   expect(time).toBeGreaterThan(1);
-  expect(time).toBeLessThan(6);
-  expect(character.position.z).toBeLessThan(-4);
+  expect(time).toBeLessThan(2.4);
+  expect(turned).toBeGreaterThan(Math.PI * 3);
+  // To the side they got out on, and not an inch along the road.
+  expect(character.position.x).toBeLessThan(-1.8);
+  expect(character.position.x).toBeGreaterThan(-4);
+  expect(Math.abs(character.position.z)).toBeLessThan(0.1);
+  // Flat out it costs a tenth of what health there is, never more, and never kills.
+  character.vitals.health = 50;
+  character.bail(0, 1, 90);
+  expect(character.vitals.health).toBeCloseTo(45);
   // The empty car keeps its momentum and slows by itself.
   const car = new Vehicle(scene, 0, 0xffffff, { x: 0, z: 0 });
   car.speed = 14;
@@ -362,4 +381,121 @@ test('the server walks its gunmen round the same walls, and past the same cash, 
   // Nobody is posted inside a wall.
   for (const spot of [...PLACES.guards, ...PLACES.backup])
     expect(blocked(spot.x, spot.z, 0.9), `a guard at ${spot.x}, ${spot.z}`).toBe(false);
+});
+
+/** A car on flat ground in Bay City with nothing but `props` and `walls` around it. */
+function carAmong(props: StreetProps, walls: Bounds[] = [], speed = 0) {
+  const world = new CollisionWorld(walls);
+  const car = new Vehicle(new THREE.Scene(), 1, 0xffffff, { x: 0, z: 0 }, 0, 'sedan');
+  car.speed = speed;
+  car.velocity.set(0, -speed);
+  const city = {
+    resolve: () => false,
+    groundAt: () => 0,
+    resolveFootprint: (shape: Footprint, pace?: number, heading?: number) => {
+      const wall = world.resolveFootprint(shape);
+      return props.resolveFootprint(shape, pace, heading) || wall;
+    },
+  };
+  const go = (seconds: number, each: () => void = () => {}) => {
+    for (let i = 0; i < seconds * 60; i++) {
+      car.update(1 / 60, { throttle: 1, steer: 0, boost: false, brake: false }, city);
+      props.update(1 / 60);
+      each();
+    }
+  };
+  return { car, go };
+}
+
+test('a lamp post hit by a car is thrown clear, comes down and is never driven through', () => {
+  for (const offset of [-0.8, -0.3, 0, 0.3, 0.8]) {
+    const props = new StreetProps();
+    props.add('lamp', offset, -14);
+    props.build(new THREE.Scene());
+    const heard: string[] = [];
+    props.onNoise = (noise) => heard.push(noise.what);
+    const { car, go } = carAmong(props, [], 24);
+    const lamp = props.objects[0]!;
+    let deepest = 0;
+    go(4, () => {
+      if (!lamp.broken) return;
+      // The foot of the pole, wherever it has got to, is never inside the bodywork.
+      const at = local(car.footprint(), lamp);
+      const inside = Math.min(
+        car.halfWidth - Math.abs(at.side),
+        car.length / 2 - Math.abs(at.ahead),
+      );
+      deepest = Math.max(deepest, inside);
+    });
+    expect(lamp.broken).toBe(true);
+    expect(deepest, `offset ${offset}`).toBeLessThan(0.12);
+    expect(lamp.fall).toBeGreaterThan(1.4);
+    expect(heard[0]).toBe('hit');
+    expect(heard).toContain('land');
+    expect(car.speed, 'it costs the car some speed, not all of it').toBeGreaterThan(18);
+  }
+});
+
+test('what is knocked down is put back only when nobody is near', () => {
+  const props = new StreetProps();
+  props.add('lamp', 0, 0);
+  props.build(new THREE.Scene());
+  const lamp = props.objects[0]!;
+  props.resolveFootprint({ x: 0, z: 1, angle: 0, halfLength: 2, halfWidth: 1 }, 20, 0);
+  expect(lamp.broken).toBe(true);
+  for (let i = 0; i < 200; i++) props.update(1, { x: 10, z: 10 });
+  expect(lamp.broken).toBe(true);
+  props.update(1, { x: 400, z: 0 });
+  expect(lamp).toMatchObject({ broken: false, x: 0, z: 0, fall: 0 });
+});
+
+test('a car slips through any gap wider than itself, and rubs along a wall instead of bouncing', () => {
+  const wide = new Vehicle(new THREE.Scene(), 1, 0xffffff, { x: 0, z: 0 }, 0, 'sedan').halfWidth;
+  const gap = wide + 0.06;
+  const walls = [
+    { minX: -9, maxX: -gap, minZ: -60, maxZ: -20 },
+    { minX: gap, maxX: 9, minZ: -60, maxZ: -20 },
+  ];
+  const through = carAmong(new StreetProps(), walls, 15);
+  through.go(4);
+  expect(through.car.position.z).toBeLessThan(-60);
+  // Heading into a wall at a shallow angle, it keeps going along it.
+  const along = carAmong(new StreetProps(), [{ minX: -9, maxX: -2, minZ: -200, maxZ: 20 }], 18);
+  along.car.angle = 0.2;
+  along.car.velocity.set(-Math.sin(0.2) * 18, -Math.cos(0.2) * 18);
+  let slowest = 99;
+  along.go(3, () => (slowest = Math.min(slowest, along.car.speed)));
+  expect(slowest, 'never thrown back').toBeGreaterThan(12);
+  expect(along.car.position.z).toBeLessThan(-40);
+  // Square on, it still stops dead.
+  const into = carAmong(new StreetProps(), [{ minX: -9, maxX: 9, minZ: -30, maxZ: -20 }], 18);
+  let lowest = 99;
+  into.go(1.4, () => (lowest = Math.min(lowest, into.car.speed)));
+  expect(lowest).toBeLessThan(0);
+});
+
+test('hospitals and the school are solid only where they are drawn', () => {
+  let city!: City;
+  withoutPainting(() => {
+    city = new City(new THREE.Scene());
+  });
+  for (const place of city.landmarks.filter((l) => l.kind === 'hospital' || l.kind === 'school')) {
+    const front = place.z + 27;
+    for (const side of [-20, -7, 7, 20]) {
+      const spot = { x: place.x + side, z: front + 1.6 };
+      expect(city.resolve(spot, 0.4), `${place.name} porch at ${side}`).toBe(false);
+    }
+    expect(city.resolve({ x: place.x + 20, z: front - 0.5 }, 0.4), 'its wall').toBe(true);
+    expect(city.resolve({ ...place.entrance }, 0.4), 'its entrance').toBe(false);
+  }
+});
+
+test('a blast throws up fire, smoke and debris, and all of it is gone in time', () => {
+  const effects = new Effects(new THREE.Scene());
+  effects.ground = () => 0;
+  effects.explosion(new THREE.Vector3(0, 0.5, 0));
+  expect(effects.counts.particles).toBeGreaterThan(100);
+  expect(effects.counts.chunks).toBeGreaterThan(10);
+  for (let i = 0; i < 600; i++) effects.update(1 / 60, new THREE.Vector3(0, 2, 20));
+  expect(effects.counts).toEqual({ particles: 0, chunks: 0 });
 });

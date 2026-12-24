@@ -656,12 +656,17 @@ export function startServer(options: ServerOptions) {
       'Content-Length': stat.size,
     });
     if (request.method === 'HEAD') return response.end();
-    createReadStream(file).pipe(response);
+    createReadStream(file)
+      .on('error', () => response.destroy())
+      .pipe(response);
   }
 
   const server = createServer((request, response) => {
     securityHeaders(response);
-    const url = new URL(request.url ?? '/', 'http://localhost');
+    const url = addressed(request);
+    if (!url) return json(response, 400, { error: 'Bad request.' });
+    if (url.pathname === '/api/worlds' && request.method === 'GET')
+      return json(response, 200, { worlds: hub.choices });
     if (url.pathname === '/health') return json(response, 200, { ok: true, online: hub.count });
     // The admin pages: not linked from anywhere in the game.
     if (url.pathname === '/admin' || url.pathname.startsWith('/admin/'))
@@ -677,15 +682,22 @@ export function startServer(options: ServerOptions) {
   });
 
   server.on('upgrade', (request, stream) => {
-    const url = new URL(request.url ?? '/', 'http://localhost');
+    // Someone hanging up during the handshake is not a reason for the server to stop.
+    stream.on('error', () => stream.destroy());
+    const url = addressed(request);
+    if (!url) return reject(stream, 400, 'Bad Request');
     if (url.pathname !== '/ws') return reject(stream, 404, 'Not Found');
+    const world = url.searchParams.get('world');
+    if (world && !hub.choices.some((choice) => choice.id === world))
+      return reject(stream, 404, 'Not Found');
     if (!sameOrigin(request)) return reject(stream, 403, 'Forbidden');
     const user = sessionUser(request);
     if (!user) return reject(stream, 401, 'Unauthorized');
     const profile = store.profile(user.id);
     if (!profile) return reject(stream, 409, 'Conflict');
     const socket = accept(request, stream, 24 * 1024);
-    if (socket) hub.connect(socket, user.id, profile, viewerCountry(request));
+    if (socket)
+      hub.connect(socket, user.id, profile, viewerCountry(request), url.searchParams.get('resume'));
   });
 
   server.listen(options.port, options.host);
@@ -705,6 +717,19 @@ export function startServer(options: ServerOptions) {
         server.closeAllConnections();
       }),
   };
+}
+
+/**
+ * The address a request asks for; null when it is not one. Scanners send `//` and worse,
+ * and an exception out of the request handler would take the whole server, and everyone
+ * playing on it, down.
+ */
+function addressed(request: IncomingMessage) {
+  try {
+    return new URL(request.url ?? '/', 'http://localhost');
+  } catch {
+    return null;
+  }
 }
 
 function positive(value: string | undefined) {
@@ -763,6 +788,9 @@ if (import.meta.main) {
         : '\nSMTP is not set up: sign-in codes are printed here instead of emailed (see SMTP_HOST in .env.example).'),
   );
   const shutdown = () => void close().then(() => process.exit(0));
+  // Whatever slips through is written down; the players in the world stay in it.
+  process.on('uncaughtException', (error) => console.error('Uncaught:', error));
+  process.on('unhandledRejection', (reason) => console.error('Unhandled:', reason));
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
 }

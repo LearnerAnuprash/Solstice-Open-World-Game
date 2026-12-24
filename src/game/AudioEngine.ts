@@ -506,6 +506,60 @@ export class AudioEngine {
   rotor(sound: RotorSound | null) {
     this.helicopter?.update(sound);
   }
+  private roar: {
+    gain: GainNode;
+    tone: BiquadFilterNode;
+    whine: OscillatorNode;
+    hiss: GainNode;
+  } | null = null;
+  /**
+   * The nearest jet: a tearing roar, bright as it comes (`closing` near 1) and falling to a
+   * deep rumble the moment it has gone by (near −1).
+   */
+  jet({ near, closing }: { near: number; closing: number }) {
+    if (!this.context || !this.master) return;
+    const c = this.context,
+      now = c.currentTime;
+    if (!this.roar) {
+      if (near < 0.02) return;
+      const source = c.createBufferSource();
+      source.buffer = this.noise ??= this.makeNoise(c);
+      source.loop = true;
+      const tone = c.createBiquadFilter();
+      tone.type = 'lowpass';
+      tone.Q.value = 0.6;
+      const gain = c.createGain();
+      gain.gain.value = 0;
+      const whine = c.createOscillator();
+      whine.type = 'sawtooth';
+      const hiss = c.createGain();
+      hiss.gain.value = 0.02;
+      source.connect(tone);
+      whine.connect(hiss);
+      hiss.connect(tone);
+      tone.connect(gain);
+      gain.connect(this.master);
+      source.start();
+      whine.start();
+      this.roar = { gain, tone, whine, hiss };
+    }
+    const { gain, tone, whine } = this.roar;
+    gain.gain.setTargetAtTime(near * 1.5, now, 0.08);
+    tone.frequency.setTargetAtTime(380 + near * 1900 + Math.max(0, closing) * 1500, now, 0.1);
+    whine.frequency.setTargetAtTime(760 * (1 + closing * 0.32), now, 0.09);
+  }
+  /** A missile leaving its rail, `distance` meters away. */
+  missile(distance: number) {
+    const near = 1 / (1 + distance / 260);
+    this.burst(0, 0.12, 2400, 1.1 * near, { q: 0.6 });
+    this.burst(0.02, 1.5, 700, 1.3 * near, { q: 0.5, sweep: 0.35 });
+    for (let i = 0; i < 5; i++) setTimeout(() => this.tone(1480, 0.07, 0.08, 'square'), i * 110);
+  }
+  /** Flares thrown out: a string of pops and the hiss of them burning. */
+  flares() {
+    for (let i = 0; i < 6; i++) this.burst(i * 0.07, 0.09, 420 + i * 40, 0.8, { q: 1 });
+    this.burst(0.05, 1.4, 5200, 0.3, { q: 0.7, sweep: 0.6 });
+  }
   /** A tank's gun going off: the crack, the thump in the chest, and the roll of it. */
   cannon(distance: number) {
     const near = 1 / (1 + distance / 70);
@@ -513,6 +567,46 @@ export class AudioEngine {
     this.burst(late, 0.07, 3200, 1.9 * near * near, { q: 0.5 });
     this.burst(late, 0.5, 95, 3.6 * near, { q: 0.7, sweep: 0.45 });
     this.burst(late + 0.05, 1.6, 210, 0.9 * near, { q: 0.4, sweep: 0.4, type: 'lowpass' });
+  }
+  /** A gun taken off the wall and set down on the counter. */
+  gunPicked() {
+    this.burst(0, 0.05, 2600, 0.5, { q: 2 });
+    this.burst(0.07, 0.09, 700, 0.6, { q: 1.4 });
+  }
+  /** A magazine pushed home and the slide let go. */
+  loaded() {
+    this.burst(0.15, 0.05, 1500, 0.8, { q: 2 });
+    this.burst(0.21, 0.08, 520, 0.7, { q: 1.4 });
+    this.burst(0.55, 0.06, 2300, 0.8, { q: 2.2 });
+    this.burst(0.68, 0.07, 1200, 1, { q: 1.6 });
+  }
+  /** Hangers along a rail, and cloth. */
+  cloth() {
+    this.burst(0, 0.22, 3800, 0.22, { q: 0.6, sweep: 0.5 });
+    this.burst(0.02, 0.05, 5200, 0.14, { q: 4 });
+  }
+  /** A mission passed: a rising chord with a drum under it. */
+  fanfare() {
+    [392, 523, 659, 784].forEach((note, i) =>
+      setTimeout(() => {
+        this.tone(note, i === 3 ? 1.1 : 0.3, 0.075, 'triangle');
+        this.tone(note / 2, i === 3 ? 1.1 : 0.3, 0.05, 'triangle');
+      }, i * 130),
+    );
+    this.burst(0, 0.18, 110, 0.8, { q: 0.8, type: 'lowpass' });
+    this.burst(0.39, 0.5, 90, 1.1, { q: 0.8, type: 'lowpass' });
+  }
+  /** A mission lost: two notes, sinking. */
+  defeat() {
+    this.tone(247, 0.5, 0.08, 'triangle');
+    setTimeout(() => this.tone(185, 1, 0.08, 'triangle'), 340);
+    this.burst(0.34, 0.6, 70, 0.9, { q: 0.8, type: 'lowpass' });
+  }
+  /** A mission begins, or moves on a step: a low drum and a bright note over it. */
+  brief(begun: boolean) {
+    this.burst(0, 0.35, 85, begun ? 1.2 : 0.4, { q: 0.8, type: 'lowpass' });
+    this.tone(begun ? 330 : 587, 0.5, 0.06, 'triangle');
+    if (begun) setTimeout(() => this.tone(494, 0.9, 0.06, 'triangle'), 200);
   }
   /** A tank's sight settling on you. */
   lockOn() {
@@ -524,21 +618,60 @@ export class AudioEngine {
     this.burst(0.42, 0.22, 150, 1.3, { q: 0.7, type: 'lowpass' });
     this.burst(0.5, 0.7, 900, 0.25, { q: 0.8, sweep: 0.5 });
   }
-  /** Something big going up, `distance` meters away: a crack, a boom and falling debris. */
+  /**
+   * Something big going up, `distance` meters away, heard as late as sound takes to come:
+   * the crack of the shock wave (gone with distance), the boom, a sub-bass drop that is
+   * felt more than heard, the blast rolling off the buildings, and earth raining down.
+   */
   explosion(distance: number) {
-    const near = 1 / (1 + distance / 60);
-    const late = Math.min(1.5, distance / 340);
-    this.burst(late, 0.18, 1600, 1.6 * near * near, { q: 0.5, sweep: 0.3 });
-    this.burst(late, 1.1, 130, 3.2 * near, { q: 0.6, sweep: 0.35 });
-    this.burst(late + 0.12, 0.38, 420, 1.1 * near, { q: 0.4, type: 'lowpass' });
-    if (distance < 120)
-      for (let i = 0; i < 6; i++)
-        this.burst(
-          late + 0.35 + Math.random() * 0.9,
-          0.09,
-          1500 + Math.random() * 2600,
-          0.35 * near,
-        );
+    if (!this.enabled) return;
+    const near = 1 / (1 + distance / 65),
+      sharp = near * near;
+    const late = Math.min(1.8, distance / 340);
+    this.burst(late, 0.05, 4200, 2.6 * sharp, { q: 0.3, type: 'highpass' });
+    this.burst(late, 0.24, 900, 2.4 * sharp, { q: 0.4, sweep: 0.25 });
+    this.burst(late, 0.36, 170, 4.2 * near, { q: 0.6, sweep: 0.35, type: 'lowpass' });
+    this.burst(late + 0.02, 0.38, 80, 4.6 * near, { q: 0.8, sweep: 0.5, type: 'lowpass' });
+    this.drop(late, 92, 27, 1.1, 1.5 * near);
+    // Echoes off the streets around, each later, lower and longer.
+    for (let i = 1; i <= 5; i++)
+      this.burst(late + i * 0.19 + Math.random() * 0.08, 0.38, 340 / i + 60, (1.5 * near) / i, {
+        q: 0.4,
+        sweep: 0.5,
+        type: 'lowpass',
+      });
+    if (distance > 130) return;
+    for (let i = 0; i < 16; i++)
+      this.burst(
+        late + 0.5 + Math.random() ** 0.7 * 1.6,
+        0.05 + Math.random() * 0.06,
+        500 + Math.random() * 2600,
+        (0.12 + Math.random() * 0.3) * near,
+        { q: 2.5 },
+      );
+    // Deafened for a moment by one going off this close.
+    if (distance < 14) this.tone(3900, 2.2, 0.035);
+  }
+  /** A falling sine: the weight under a blast or a heavy blow. */
+  private drop(at: number, from: number, to: number, length: number, volume: number) {
+    if (!this.context || !this.master || !this.enabled) return;
+    const context = this.context,
+      start = context.currentTime + at;
+    const tone = context.createOscillator(),
+      gain = context.createGain();
+    tone.frequency.setValueAtTime(from, start);
+    tone.frequency.exponentialRampToValueAtTime(to, start + length * 0.7);
+    gain.gain.setValueAtTime(0.0001, start);
+    gain.gain.exponentialRampToValueAtTime(volume, start + 0.012);
+    gain.gain.exponentialRampToValueAtTime(0.0001, start + length);
+    tone.connect(gain);
+    gain.connect(this.master);
+    tone.start(start);
+    tone.stop(start + length + 0.05);
+    tone.onended = () => {
+      tone.disconnect();
+      gain.disconnect();
+    };
   }
   tone(frequency: number, duration: number, volume = 0.16, type: OscillatorType = 'sine') {
     if (!this.context || !this.master || !this.enabled) return;
@@ -610,6 +743,61 @@ export class AudioEngine {
       this.burst(0, 0.12, 160, 0.6, { q: 0.9, type: 'lowpass' });
       this.burst(0, 0.06, 900, 0.22, { q: 1.2 });
     }
+  }
+  /** The taxi: its light going on or off, a call coming in, a fare paid. */
+  meter(kind: 'on' | 'off' | 'hail' | 'paid') {
+    if (!this.enabled) return;
+    const notes = { on: [660, 880], off: [660, 494], hail: [1175, 1175, 1568], paid: [988, 1319] };
+    notes[kind].forEach((note, i) =>
+      setTimeout(() => this.tone(note, 0.16, 0.06, 'triangle'), i * 120),
+    );
+  }
+  /** The player's own blow landing: flesh or steel into flesh, up to 1.5 for a critical. */
+  blow(sword: boolean, weight: number) {
+    if (!this.enabled) return;
+    if (sword) this.slice(0.6 + weight * 0.4);
+    this.burst(0, 0.1 + weight * 0.08, 130 - weight * 25, 0.55 + weight * 0.35, {
+      q: 0.8,
+      sweep: 0.5,
+      type: 'lowpass',
+    });
+    this.burst(0, 0.05, 1500, 0.25 + weight * 0.12, { q: 1 });
+  }
+  /** A critical: the thud drops away under it and a bright edge rings on. */
+  critical() {
+    if (!this.enabled) return;
+    this.burst(0, 0.5, 62, 1.1, { q: 0.7, sweep: 0.4, type: 'lowpass' });
+    this.burst(0, 0.09, 3400, 0.4, { q: 2 });
+    this.tone(880, 0.35, 0.05, 'triangle');
+    this.tone(1320, 0.45, 0.04, 'triangle');
+  }
+  /** Drawing back for a held blow, over `seconds`. */
+  windUp(seconds: number) {
+    this.burst(0, seconds, 240, 0.16, { q: 2.2, sweep: 3.4 });
+  }
+  /** Now: let go. */
+  ready() {
+    this.tone(1760, 0.09, 0.07, 'triangle');
+  }
+  /** A blow turned clean aside: a long ring of steel, or a slap of forearms. */
+  parry(sword: boolean) {
+    if (!this.enabled) return;
+    this.impact(sword ? 'steel' : 'body');
+    if (!sword) return;
+    this.tone(2090, 0.7, 0.06, 'triangle');
+    this.tone(3140, 0.5, 0.03, 'sine');
+    this.burst(0, 0.5, 4600, 0.22, { q: 26 });
+  }
+  /** Hurt: a thump from inside and the breath going out. */
+  hurt(strength: number) {
+    if (!this.enabled) return;
+    this.burst(0, 0.16, 95, 0.5 + strength * 0.5, { q: 0.8, type: 'lowpass' });
+    this.burst(0.03, 0.18, 480, 0.12 + strength * 0.14, { q: 1.8, sweep: 0.6 });
+  }
+  /** A bullet telling on someone: a small dry tick, lower when they go down. */
+  tick(down: boolean) {
+    this.burst(0, 0.045, down ? 900 : 2300, 0.32, { q: 3 });
+    if (down) this.burst(0.05, 0.14, 210, 0.4, { q: 1, type: 'lowpass' });
   }
   /** A blade biting: a wet slice over a dull thud. */
   slice(volume = 1) {
@@ -707,7 +895,101 @@ export class AudioEngine {
     this.burst(0.02, 0.03, 1200, 0.12, { q: 5 });
   }
   collision() {
-    this.tone(65, 0.17, 0.35, 'triangle');
+    this.crash(7);
+  }
+  /**
+   * Struck metal ringing: a handful of partials that are not in tune with one another, the
+   * high ones dying first. A lamp post is a long tube, so it rings low and for a while.
+   */
+  private ring(at: number, base: number, length: number, volume: number, muffled = 1) {
+    if (!this.context || !this.master || !this.enabled || volume < 0.004) return;
+    const context = this.context,
+      start = context.currentTime + at;
+    const detune = 0.94 + Math.random() * 0.12;
+    for (const [ratio, level, decay] of [
+      [1, 1, 1],
+      [2.76, 0.62, 0.7],
+      [5.4, 0.42, 0.45],
+      [8.93, 0.24, 0.28],
+      [13.3, 0.13, 0.16],
+    ] as const) {
+      const tone = context.createOscillator(),
+        gain = context.createGain();
+      tone.frequency.value = base * ratio * detune;
+      const last = length * decay * muffled;
+      gain.gain.setValueAtTime(0.0001, start);
+      gain.gain.exponentialRampToValueAtTime(volume * level, start + 0.002);
+      gain.gain.exponentialRampToValueAtTime(0.0001, start + Math.max(0.03, last));
+      tone.connect(gain);
+      gain.connect(this.master);
+      tone.start(start);
+      tone.stop(start + last + 0.05);
+      tone.onended = () => {
+        tone.disconnect();
+        gain.disconnect();
+      };
+    }
+  }
+  /** Bodywork hitting something solid, `force` m/s: the thump, the crumple, and glass. */
+  crash(force: number) {
+    if (!this.enabled) return;
+    const f = Math.min(1, force / 26);
+    this.burst(0, 0.16 + f * 0.22, 95, 0.7 + f * 1.5, { q: 0.7, sweep: 0.5, type: 'lowpass' });
+    this.burst(0.005, 0.1 + f * 0.2, 620, 0.25 + f * 0.9, { q: 0.7, sweep: 0.45 });
+    this.ring(0.004, 210, 0.16 + f * 0.2, 0.05 + f * 0.1, 0.7);
+    if (f > 0.25)
+      for (let i = 0; i < 4 + f * 6; i++)
+        this.burst(0.05 + Math.random() * 0.3, 0.05, 900 + Math.random() * 2200, 0.3 * f, { q: 3 });
+    if (f > 0.45)
+      for (let i = 0; i < 9; i++)
+        this.burst(0.06 + Math.random() * 0.5, 0.05, 4200 + Math.random() * 4200, 0.16 * f, {
+          q: 11,
+        });
+  }
+  /** Metal dragged along a wall or the road. */
+  scrape(speed: number, volume = 1) {
+    if (!this.enabled) return;
+    const f = Math.min(1, speed / 24);
+    this.burst(0, 0.2, 1900 + Math.random() * 900, (0.07 + f * 0.16) * volume, { q: 2.2 });
+    this.burst(0, 0.18, 420, (0.06 + f * 0.12) * volume, { q: 1 });
+  }
+  /** A car running into street furniture: the bumper, then the post ringing from the blow. */
+  struck(pole: boolean, wood: boolean, force: number, volume = 1) {
+    if (!this.enabled) return;
+    const f = Math.min(1, force / 26);
+    this.burst(0, 0.2, 105, (0.8 + f) * volume, { q: 0.7, sweep: 0.5, type: 'lowpass' });
+    this.burst(0.003, 0.11, 1100, (0.3 + f * 0.5) * volume, { q: 0.8, sweep: 0.5 });
+    if (wood) {
+      for (let i = 0; i < 6; i++)
+        this.burst(0.01 + Math.random() * 0.16, 0.05, 500 + Math.random() * 900, 0.35 * volume, {
+          q: 2.5,
+        });
+      return;
+    }
+    this.ring(0.004, pole ? 152 : 265, pole ? 1.5 : 0.5, (0.09 + f * 0.12) * volume);
+    // The bolts at its foot letting go.
+    if (pole)
+      for (let i = 0; i < 3; i++) this.ring(0.03 + i * 0.05, 900 + i * 240, 0.12, 0.05 * volume);
+  }
+  /** Street furniture coming down on the road: a clang, a bounce, and glass if it was a lamp. */
+  clatter(pole: boolean, wood: boolean, force: number, volume = 1) {
+    if (!this.enabled) return;
+    const f = Math.min(1, force / 9);
+    this.burst(0, 0.18, 130, (0.35 + f * 0.8) * volume, { q: 0.8, type: 'lowpass' });
+    if (wood) {
+      this.burst(0, 0.09, 700, 0.5 * f * volume, { q: 1.6 });
+      return;
+    }
+    this.burst(0, 0.07, 2300, 0.35 * f * volume, { q: 1 });
+    this.ring(0, pole ? 118 : 240, pole ? 1.1 : 0.35, (0.06 + f * 0.15) * volume, 0.8);
+    if (pole && f > 0.5) {
+      this.ring(0.17, 131, 0.6, 0.06 * volume);
+      this.ring(0.3, 124, 0.4, 0.03 * volume);
+      for (let i = 0; i < 8; i++)
+        this.burst(0.01 + Math.random() * 0.4, 0.05, 4500 + Math.random() * 4000, 0.12 * volume, {
+          q: 12,
+        });
+    }
   }
   /** Where synthesized voices are mixed in, once audio has started. */
   voiceOutput() {
