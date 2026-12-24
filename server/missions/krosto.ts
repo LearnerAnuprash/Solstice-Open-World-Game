@@ -35,12 +35,6 @@ export const VOLATILE: ScriptedMission = {
         hold: 3,
         seconds: 420,
         late: 'The reaction went cold before the chemicals came.',
-        radio: say(
-          'Ah, my assistants! Did we agree on that? We agree now.',
-          'Four chemicals, four places, and my reaction is already warm.',
-          'Do not go together. It is a big city and a small flame.',
-          'The one from the airport is fuel additive. Do not sniff it.',
-        ),
         places: [
           { x: -443, z: 210, radius: 3, label: 'Hospital solvent', prop: 'crate' },
           { x: 210, z: 309, radius: 3, label: 'School lab acid', prop: 'crate' },
@@ -141,12 +135,6 @@ export const ANTIDOTE: ScriptedMission = {
         objective: "Get to Krosto's machine in Pine Hollow",
         seconds: 420,
         late: 'The spill reached the river before you did.',
-        radio: say(
-          'I want to begin by saying it was a very small bottle.',
-          'It fell in Pine Hollow. The creatures drank it. They liked it.',
-          'My machine is in the village already. It only needs company.',
-          'Bring guns. Not for the machine.',
-        ),
         places: [{ x: 1050, z: -927, radius: 14, label: "Krosto's machine", prop: 'machine' }],
       },
       {

@@ -841,6 +841,46 @@ describe('shared world', () => {
     await maya.next('notice', (m) => /crew of 3 or more/.test(m.text));
   });
 
+  /** Everyone has heard enough of the briefing. */
+  const skip = async (crew: Client[]) => {
+    await crew[0].next('coop', (m) => !!m.mission?.brief);
+    for (const c of crew) c.send({ type: 'brief-skip' });
+    await crew[0].next('coop', (m) => !!m.mission && !m.mission.brief);
+  };
+
+  test('a mission starts with the whole crew in its circle, and is given out first', async () => {
+    const start = { x: 1050, z: -880 };
+    const begin = () => maya.send({ type: 'crew-start', mission: 'siege' });
+    maya.move(start.x, start.z);
+    leo.move(start.x + 11, start.z);
+    await sleep(50);
+    begin();
+    await maya.next('notice', (m) => /has to be in the circle.*missing: Leo/.test(m.text));
+    await leo.next('notice', (m) => /Maya is ready to start/.test(m.text));
+    leo.move(start.x + 3, start.z, { dead: true });
+    await sleep(50);
+    begin();
+    await maya.next('notice', (m) => /missing: Leo/.test(m.text));
+    leo.move(start.x + 3, start.z);
+    await sleep(50);
+    for (const c of [maya, leo]) c.messages.length = 0;
+    begin();
+    const told = await leo.next('coop', (m) => !!m.mission?.brief);
+    assert.equal(told.mission!.phase, 0);
+    assert.ok(told.mission!.brief!.seconds > 10);
+    // One of them skipping it is not enough.
+    maya.send({ type: 'brief-skip' });
+    const waiting = await leo.next('coop', (m) => m.mission?.brief?.skipped.length === 1);
+    assert.equal(waiting.mission!.phase, 0);
+    await sleep(700);
+    assert.ok(!leo.messages.some((m) => m.type === 'coop' && m.mission && !m.mission.brief));
+    leo.send({ type: 'brief-skip' });
+    await leo.next('coop', (m) => m.mission?.phase === 1 && !m.mission.brief);
+    maya.send({ type: 'coop-quit' });
+    await maya.next('coop-result');
+    await leo.next('coop-result');
+  });
+
   test('three rob the bank: one vault, one drill and the same guards for everybody', async () => {
     const world = instance.hub.worlds[0];
     const idOf = (name: string) => [...world.players.values()].find((p) => p.name === name)!.id;
@@ -854,6 +894,7 @@ describe('shared world', () => {
     crew.forEach((c, i) => c.move(-210 + i * 3, -150));
     await sleep(50);
     maya.send({ type: 'crew-start', mission: 'getaway' });
+    await skip(crew);
     const drill = await leo.next('coop', (m) => m.mission?.phase === 1);
     assert.equal(drill.mission!.alarm, 3);
     for (const c of crew) await c.next('bank', (m) => m.bank.heist && m.bank.alarm);
@@ -963,6 +1004,7 @@ describe('shared world', () => {
     leo.move(303, 300);
     await sleep(50);
     maya.send({ type: 'crew-start', mission: 'turf' });
+    await skip(crew);
     await leo.next('coop', (m) => m.mission?.phase === 1);
     const rows = [];
     for (const c of crew) rows.push((await c.next('npcs', (m) => m.gunmen.length > 0)).gunmen);
@@ -1091,6 +1133,7 @@ describe('shared world', () => {
     leo.move(1052, -880);
     await new Promise((r) => setTimeout(r, 50));
     maya.send({ type: 'crew-start', mission: 'siege' });
+    await skip([maya, leo]);
     await leo.next('coop', (m) => m.mission?.id === 'siege' && m.mission.phase === 1);
     assert.ok(world.players.get(mayaId)!.crew!.mission);
     leo.move(1052, -880, { dead: true });
@@ -1108,6 +1151,7 @@ describe('shared world', () => {
     leo.move(RING.x + 12, RING.z);
     await sleep(50);
     maya.send({ type: 'crew-start', mission: 'duel' });
+    await skip([maya, leo]);
     const fight = await leo.next('coop', (m) => !!m.mission?.duel);
     assert.equal(fight.mission!.duel!.fighters.length, 2);
     // Before the start a blow does nothing.

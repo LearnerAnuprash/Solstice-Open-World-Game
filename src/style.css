@@ -2403,6 +2403,73 @@ body:has(.showroom:not(.hidden)) #hud > :not(#toast) {
   opacity: 0.35;
 }
 
+/* A mission being given out: film bars, and nothing else over the picture. */
+.cutscene {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  pointer-events: none;
+}
+.cutscene::before,
+.cutscene::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 11vh;
+  background: #000;
+  animation: cutscene-bar 0.5s ease both;
+}
+.cutscene::before {
+  top: 0;
+  transform-origin: top;
+}
+.cutscene::after {
+  bottom: 0;
+  transform-origin: bottom;
+}
+@keyframes cutscene-bar {
+  from {
+    transform: scaleY(0);
+  }
+}
+.cutscene p {
+  position: absolute;
+  z-index: 1;
+  margin: 0;
+  height: 11vh;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 14px;
+  letter-spacing: 0.08em;
+}
+.cutscene-head {
+  top: 0;
+  left: 32px;
+}
+.cutscene-head span,
+.cutscene-foot span {
+  opacity: 0.75;
+}
+.cutscene-foot {
+  bottom: 0;
+  right: 32px;
+}
+body.in-cutscene #hud > :not(.hud-story, .cutscene, .chat) {
+  visibility: hidden;
+}
+body.in-cutscene .hud-story > :not(.subtitle) {
+  display: none;
+}
+body.in-cutscene .hud-story {
+  z-index: 6;
+  bottom: calc(11vh + 14px);
+}
+body.in-cutscene .subtitle {
+  font-size: clamp(15px, 2.2vw, 24px);
+}
+
 /* Bottom center: subtitles and the objective. */
 .hud-story {
   position: absolute;

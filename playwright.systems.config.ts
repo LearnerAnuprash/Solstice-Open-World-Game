@@ -21,6 +21,7 @@ export default defineConfig({
     'taxi.spec.ts',
     'duel.spec.ts',
     'missions.spec.ts',
+    'briefings.spec.ts',
   ],
   workers: 1,
   reporter: 'list',

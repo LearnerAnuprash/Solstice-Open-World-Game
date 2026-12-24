@@ -20,6 +20,7 @@
     "server": "node --env-file-if-exists=.env server/index.ts",
     "start": "node --env-file-if-exists=.env server/index.ts",
     "dev:online": "node scripts/dev-online.mjs",
+    "voices": "node scripts/voices.mjs",
     "test:server": "node --test 'server/test/*.test.ts'",
     "deploy:infra": "node scripts/deploy-aws.mjs infra",
     "deploy": "node scripts/deploy-aws.mjs release",

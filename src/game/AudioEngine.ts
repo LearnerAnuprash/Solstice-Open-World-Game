@@ -318,6 +318,8 @@ export class AudioEngine {
   private helicopter: RotorVoice | null = null;
   private context: AudioContext | null = null;
   private master: GainNode | null = null;
+  /** What people say: heard with the engines switched off too. */
+  private speech: GainNode | null = null;
   private motor: OscillatorNode | null = null;
   private overtone: OscillatorNode | null = null;
   private motorGain: GainNode | null = null;
@@ -335,6 +337,9 @@ export class AudioEngine {
     this.master = context.createGain();
     this.master.gain.value = this.enabled ? 0.25 : 0;
     this.master.connect(context.destination);
+    this.speech = context.createGain();
+    this.speech.gain.value = 0.25;
+    this.speech.connect(context.destination);
     const filter = context.createBiquadFilter();
     filter.type = 'lowpass';
     filter.frequency.value = 420;
@@ -491,6 +496,7 @@ export class AudioEngine {
     const now = this.context.currentTime,
       s = Math.abs(speed);
     this.master.gain.setTargetAtTime(this.enabled && !paused ? 0.25 : 0, now, 0.1);
+    this.speech?.gain.setTargetAtTime(paused ? 0 : 0.25, now, 0.1);
     const rpm = 36 + (s % 12) * 5 + s * 0.3;
     this.motor.frequency.setTargetAtTime(rpm, now, 0.1);
     this.overtone.frequency.setTargetAtTime(rpm * 2.01, now, 0.1);
@@ -991,9 +997,9 @@ export class AudioEngine {
         });
     }
   }
-  /** Where synthesized voices are mixed in, once audio has started. */
+  /** Where voices are mixed in, once audio has started. */
   voiceOutput() {
-    return this.context && this.master ? { audio: this.context, out: this.master } : null;
+    return this.context && this.speech ? { audio: this.context, out: this.speech } : null;
   }
   private noise: AudioBuffer | null = null;
   /**
