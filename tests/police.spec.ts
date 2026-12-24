@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import * as THREE from 'three';
+import { seededRandom } from '../src/core/math.js';
 import { Agents } from '../src/entities/Agents.js';
 import { Character } from '../src/entities/Character.js';
 import { CarDoors } from '../src/entities/Doors.js';
@@ -261,6 +262,16 @@ test('they can be shot down, fall, and are replaced', () => {
 });
 
 test('missiles hit someone who flies straight on, and flares fool them', () => {
+  // The same dice every time: now and then a whole flight goes by without a hit.
+  const dice = Math.random;
+  Math.random = seededRandom(7);
+  try {
+    dogfight();
+  } finally {
+    Math.random = dice;
+  }
+});
+function dogfight() {
   const straight = sky(5, 0, 'plane', 70);
   let hits = 0,
     fired = 0;
@@ -284,7 +295,7 @@ test('missiles hit someone who flies straight on, and flares fool them', () => {
   });
   expect(launched).toBeGreaterThan(1);
   expect(burnt).toBe(0);
-});
+}
 
 test('nobody wanted any more: the aircraft go home', () => {
   const { air, character, prey, run } = sky(3, 0, 'helicopter', 0);

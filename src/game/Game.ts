@@ -27,13 +27,16 @@ import { GameRenderer } from '../rendering/GameRenderer.js';
 import { CAMERA_MODES, ChaseCamera } from '../rendering/ChaseCamera.js';
 import { Blood } from '../rendering/Blood.js';
 import { DrivingEffects } from '../rendering/DrivingEffects.js';
-import { FarCars, FULL_DETAIL } from '../rendering/FarCars.js';
+import { FarCars, FULL_DETAIL, FULL_LONGER, FULL_LONGER_DETAIL } from '../rendering/FarCars.js';
+import { view } from '../rendering/Simpler.js';
+import { sportBikeModel } from '../entities/SportBike.js';
+import type { VehicleKind } from '../entities/VehicleTypes.js';
 import { RoadGlow } from '../rendering/RoadGlow.js';
 import { KerbCars } from '../world/KerbCars.js';
 import { City } from '../world/City.js';
 import { Vehicle } from '../entities/Vehicle.js';
 import type { Aircraft } from '../entities/Aircraft.js';
-import { Avatar } from '../entities/Avatar.js';
+import { Avatar, preparePlainLooks } from '../entities/Avatar.js';
 import { seatOccupant, type SeatAim } from '../entities/Seats.js';
 import { releaseWeapon, weaponModel } from '../entities/WeaponModel.js';
 import { Character } from '../entities/Character.js';
@@ -1572,9 +1575,15 @@ export class Game {
     // Shaders and textures are prepared now, while loading, rather than mid-game the
     // first time each thing comes into view (which shows as a hitch).
     this.referenceAssets.clothes.warm(this.graphics.renderer);
+    preparePlainLooks(this.referenceAssets);
     const hide = this.crowd.reference?.revealForWarmup();
     const dry = this.blood.revealForWarmup();
-    this.farCars.prepare(this.referenceAssets.vehicles);
+    this.farCars.prepare(
+      new Map<VehicleKind, THREE.Object3D>([
+        ...this.referenceAssets.vehicles,
+        ['motorcycle', sportBikeModel()],
+      ]),
+    );
     this.cullVehicles();
     const dismiss = this.rehearse();
     await this.graphics.renderer.compileAsync(this.graphics.scene, this.graphics.camera);
@@ -4098,7 +4107,9 @@ export class Game {
     const sight = VEHICLE_SIGHT * VEHICLE_SIGHT;
     // Through a scope the far end of the street is near.
     const reach = Math.max(1, 0.7 / Math.tan((this.graphics.camera.fov * Math.PI) / 360));
-    const full = FULL_DETAIL * reach;
+    view.reach = reach;
+    view.x = eye.x;
+    view.z = eye.z;
     this.farCars.begin(this.graphics.night);
     for (const car of this.vehicles) {
       const dx = car.position.x - eye.x,
@@ -4109,8 +4120,10 @@ export class Game {
       const away = dx * dx + dz * dz;
       car.mesh.visible = mine || away < limit;
       // Past arm's length of the eye its baked shape will do; a little slack stops flicker.
+      const full = (FULL_LONGER.has(car.kind) ? FULL_LONGER_DETAIL : FULL_DETAIL) * reach;
       const near = car.simple ? full - 3 : full;
-      car.simple = !mine && away > near * near && this.farCars.draws(car.kind);
+      // Flashing lights are only on a cruiser's own model.
+      car.simple = !mine && !car.siren && away > near * near && this.farCars.draws(car.kind);
       if (!car.simple || !car.mesh.visible) continue;
       car.mesh.updateMatrix();
       if (this.farCars.add(car.kind, car.paint, car.mesh.matrix, Math.sqrt(away) / reach))
