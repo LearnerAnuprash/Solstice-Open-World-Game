@@ -60,7 +60,7 @@ test('drive, walk, re-enter, map, clock and pause work without runtime errors or
   await loadGame(page);
   const initial = await state(page);
   // The city's own, and whichever of those at the kerb are near.
-  expect(initial.cars).toBeGreaterThanOrEqual(114);
+  expect(initial.cars).toBeGreaterThanOrEqual(62);
   expect(initial.referenceAssetsReady).toBe(true);
   expect(initial.animationClips).toBe(43);
   expect(initial.creatures).toBe(16);

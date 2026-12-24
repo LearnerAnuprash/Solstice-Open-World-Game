@@ -37,9 +37,9 @@ export const NPC_RANGE = Object.freeze({
 
 // ----- traffic --------------------------------------------------------------------------
 
-export const TRAFFIC_CARS = 96;
+export const TRAFFIC_CARS = 44;
 /** Traffic cars that are police cruisers on patrol, by id: the police the streets can see. */
-export const PATROL_CARS: readonly number[] = [6, 18, 30, 48, 78];
+export const PATROL_CARS: readonly number[] = [6, 18, 30, 42];
 /** Numbers per angry pedestrian in a `brawl` message: index, x, z, angle, mode, attacks. */
 export const BRAWL_FIELDS = 6;
 /** Numbers per car in a traffic snapshot: id, x, z, angle, speed, route target. */

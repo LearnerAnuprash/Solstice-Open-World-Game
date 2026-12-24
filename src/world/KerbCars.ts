@@ -75,8 +75,8 @@ export function kerbPlan(city: City): KerbSpot[] {
     for (const upright of [true, false])
       for (const side of [-1, 1])
         for (let k = 0; k + 1 < ROADS.length; k++) {
-          // Some stretches are busy and some nearly empty.
-          const share = 0.12 + rng() * 0.5;
+          // A car here and there: most stretches have one or none.
+          const share = rng() * 0.07;
           for (let along = ROADS[k]! + 27; along <= ROADS[k + 1]! - 26; along += 6.6) {
             const id = KERB_CARS_FROM + slot++;
             const taken = rng() < share,
@@ -110,7 +110,7 @@ interface Street {
 }
 
 /**
- * Hundreds of cars parked at the kerb. Far off each is only a shape in FarCars; near the
+ * Cars parked at the kerb. Far off each is only a shape in FarCars; near the
  * player it becomes a real car that can be bumped, shot at and driven away.
  */
 export class KerbCars {

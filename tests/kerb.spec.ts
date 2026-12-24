@@ -19,7 +19,11 @@ test.beforeAll(() => {
 
 test('cars are parked along the streets, clear of lanes, crossings, walls and meeting points', () => {
   const spots = kerbPlan(city);
-  expect(spots.length).toBeGreaterThan(400);
+  // A few to find, never a street lined with them.
+  expect(spots.length).toBeGreaterThan(80);
+  expect(spots.length).toBeLessThan(160);
+  for (const spot of spots)
+    expect(spots.filter((s) => Math.hypot(s.x - spot.x, s.z - spot.z) < 60).length).toBeLessThan(9);
   expect(spots).toEqual(kerbPlan(city));
   expect(new Set(spots.map((s) => s.id)).size).toBe(spots.length);
   expect(Math.max(...spots.map((s) => s.id))).toBeLessThan(6000);
