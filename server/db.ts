@@ -153,6 +153,12 @@ export class Store {
         user_id INTEGER NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
         bought_at INTEGER NOT NULL
       );
+      -- Horses bought in the countryside (shared/horses.ts): one each.
+      CREATE TABLE IF NOT EXISTS horses (
+        horse TEXT PRIMARY KEY,
+        user_id INTEGER NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
+        bought_at INTEGER NOT NULL
+      );
       -- Teams (see shared/teams.ts): a name belongs to whoever registered it first.
       CREATE TABLE IF NOT EXISTS teams (
         name TEXT PRIMARY KEY COLLATE NOCASE,
@@ -462,18 +468,48 @@ export class Store {
     appearance: Appearance,
     now = Date.now(),
   ) {
+    return this.buyDeed('homes', 'lot', userId, lot, progress, appearance, now);
+  }
+  /** Every owned horse and its owner's player name. */
+  horses(): { horse: string; owner: string }[] {
+    return this.db
+      .prepare(
+        'SELECT horses.horse AS horse, profiles.name AS owner FROM horses JOIN profiles ON profiles.user_id = horses.user_id ORDER BY horses.horse',
+      )
+      .all()
+      .map((row) => ({ horse: String(row.horse), owner: String(row.owner) }));
+  }
+  /** The same for a horse. */
+  buyHorse(
+    userId: number,
+    horse: string,
+    progress: Progress,
+    appearance: Appearance,
+    now = Date.now(),
+  ) {
+    return this.buyDeed('horses', 'horse', userId, horse, progress, appearance, now);
+  }
+  private buyDeed(
+    table: 'homes' | 'horses',
+    key: 'lot' | 'horse',
+    userId: number,
+    id: string,
+    progress: Progress,
+    appearance: Appearance,
+    now: number,
+  ) {
     this.db.exec('BEGIN IMMEDIATE');
     try {
       const taken = this.db
-        .prepare('SELECT 1 FROM homes WHERE lot = ? OR user_id = ?')
-        .get(lot, userId);
+        .prepare(`SELECT 1 FROM ${table} WHERE ${key} = ? OR user_id = ?`)
+        .get(id, userId);
       if (taken) {
         this.db.exec('ROLLBACK');
         return null;
       }
       this.db
-        .prepare('INSERT INTO homes (lot, user_id, bought_at) VALUES (?, ?, ?)')
-        .run(lot, userId, now);
+        .prepare(`INSERT INTO ${table} (${key}, user_id, bought_at) VALUES (?, ?, ?)`)
+        .run(id, userId, now);
       const at = this.saveProgress(userId, progress, appearance);
       this.db.exec('COMMIT');
       return at;

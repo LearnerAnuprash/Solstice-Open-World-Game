@@ -3,13 +3,15 @@ import type { Action } from './types.js';
 
 /** Mouse look speeds for new players; both can be changed in Settings. */
 export const DEFAULT_SENSITIVITY = 0.55;
+/** How far down (radians) the view looks to begin with: the crosshair meets people, not the ground. */
+export const LEVEL_VIEW = 0.05;
 export const DEFAULT_AIM_SENSITIVITY = 0.6;
 
 /** Keyboard state, pointer-lock mouse look, drag fallback, and wheel weapon selection. */
 export class Input {
   readonly keys = new Set<string>();
   orbit = 0;
-  pitch = 0.22;
+  pitch = LEVEL_VIEW;
   zoom = 0;
   dragging = false;
   locked = false;
@@ -51,6 +53,8 @@ export class Input {
       Space: 'jump',
       KeyX: 'dodge',
       KeyZ: 'kick',
+      KeyB: 'sling',
+      KeyF: 'grab',
       KeyT: 'style',
       KeyY: 'accept',
       Digit1: 'weapon1',

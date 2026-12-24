@@ -3,6 +3,7 @@ import type { CrewMission } from '../../shared/protocol.ts';
 import type { Script } from '../stages.ts';
 import { BLACK_BOX, RADAR, SKYFALL, WHEELS } from './air.ts';
 import { LIGHTS_OUT, THUNDER } from './ground.ts';
+import { LONG_HUNT } from './hunt.ts';
 import { ANTIDOTE, PROFESSOR, VOLATILE } from './krosto.ts';
 import { LAST_SPEECH } from './speech.ts';
 
@@ -26,4 +27,5 @@ export const SCRIPTED: readonly ScriptedMission[] = [
   THUNDER,
   SKYFALL,
   LAST_SPEECH,
+  LONG_HUNT,
 ];

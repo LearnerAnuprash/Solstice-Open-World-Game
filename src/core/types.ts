@@ -64,6 +64,10 @@ export type Action =
   | 'jobs'
   | 'emote'
   | 'passenger'
+  /** B: the sword (or the bow) onto the back, and into the hand again. */
+  | 'sling'
+  /** F, with nothing that shoots in hand: take hold of someone, and throw them. */
+  | 'grab'
   /** Z: a kick. */
   | 'kick'
   /** T: the next way of using a sword, or in a taxi, fares on and off. */
@@ -103,6 +107,8 @@ export interface SaveData {
   outfits: string[];
   /** The house bought in Solstice Heights (a lot id in shared/homes.ts), solo. */
   home: string | null;
+  /** The horse bought in solo play (see shared/horses.ts). */
+  horse: string | null;
   playerName: string;
   netServer: string;
   netRoom: string;

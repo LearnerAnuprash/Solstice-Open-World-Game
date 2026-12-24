@@ -302,6 +302,19 @@ export const VEHICLE_TYPES = {
     width: 2,
     role: 'air',
   },
+  // Alive (Horse.ts): top speed is a gallop, acceleration how fast it gets there.
+  horse: {
+    name: 'HORSE',
+    model: null,
+    drive: 'FOUR LEGS',
+    speed: 19,
+    acceleration: 5.2,
+    handling: 1.1,
+    radius: 0.8,
+    length: 2.3,
+    width: 0.72,
+    role: 'horse',
+  },
   motorcycle: {
     name: 'KAZEYAMA KIRIKAZE',
     model: null,

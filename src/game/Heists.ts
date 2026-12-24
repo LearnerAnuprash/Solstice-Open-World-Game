@@ -71,9 +71,8 @@ interface BankState {
 const STORE_COOLDOWN = 240;
 const BANK_RESET = 600;
 export const SUPPLIES_PRICE = 200;
-/** A slice at Slice of the Bay, and how much health it gives back. */
+/** A slice at Slice of the Bay: it fills the stamina bar. */
 export const SLICE_PRICE = 12;
-export const SLICE_HEALTH = 40;
 /** How close to a gun shop counter the shop can be browsed (m). */
 export const COUNTER_REACH = 2.2;
 
@@ -276,7 +275,7 @@ export class Heists {
       if (Math.hypot(player.x - bed.x, player.z - bed.z) < 2.2 && Math.abs(player.y - bed.y) < 1.5)
         prompt = this.wanted.level
           ? { text: 'Lose the police before you can rest' }
-          : { text: 'Rest · restore health', key: 'E' };
+          : { text: 'Lie down for a while', key: 'E' };
     }
     return prompt;
   }
@@ -331,8 +330,8 @@ export class Heists {
     const counter = store.venue.counter;
     if (clerk.mode === 'idle' && Math.hypot(player.x - counter.x, player.z - counter.z) < 2)
       return store.venue.kind === 'pizzeria'
-        ? { text: `Buy a slice · +${SLICE_HEALTH} health · $${SLICE_PRICE}`, key: 'E' }
-        : { text: `Buy body armor & first aid · $${SUPPLIES_PRICE}`, key: 'E' };
+        ? { text: `Buy a slice · full stamina · $${SLICE_PRICE}`, key: 'E' }
+        : { text: `Buy body armor · $${SUPPLIES_PRICE}`, key: 'E' };
     return null;
   }
   private updateBank(

@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { angleDelta, clamp, damp } from '../core/math.js';
-import type { Input } from '../core/Input.js';
+import { LEVEL_VIEW, type Input } from '../core/Input.js';
 import type { Vehicle } from '../entities/Vehicle.js';
 import type { Character } from '../entities/Character.js';
 import type { City } from '../world/City.js';
@@ -217,7 +217,7 @@ export class ChaseCamera {
         this.initialized = true;
       } else {
         const far = this.mode === 1;
-        this.target.copy(character.position).add(new THREE.Vector3(0, 1.3, 0));
+        this.target.copy(character.position).add(new THREE.Vector3(0, 1.45, 0));
         this.desired
           .copy(this.target)
           .addScaledVector(
@@ -302,7 +302,7 @@ export class ChaseCamera {
       // the mouse free to look around until the car picks up speed again.
       vehicle.eye(this.camera.position, passenger);
       vehicle.body.getWorldQuaternion(this.bodyTurn);
-      const look = clamp((input.pitch - 0.22) * 0.9 + 0.06, -0.55, 0.75);
+      const look = clamp((input.pitch - LEVEL_VIEW) * 0.9 + 0.06, -0.55, 0.75);
       this.lookTurn.setFromEuler(this.euler.set(-look, input.orbit, 0));
       this.camera.quaternion.copy(this.bodyTurn).multiply(this.lookTurn);
       vehicle.updateCockpit(dt);
@@ -318,7 +318,7 @@ export class ChaseCamera {
     const height = air ? (far ? 5.6 : 4) : (far ? 3.0 : 1.75) + (van ? 1.1 : 0);
     this.desired.set(
       focus.x + Math.sin(viewAngle) * distance,
-      Math.max(0.65, focus.y + height + (input.pitch - 0.1) * distance * 0.8),
+      Math.max(0.65, focus.y + height + (input.pitch - LEVEL_VIEW + 0.12) * distance * 0.8),
       focus.z + Math.cos(viewAngle) * distance,
     );
     if (air) {

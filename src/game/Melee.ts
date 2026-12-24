@@ -50,7 +50,25 @@ export interface MeleeMove {
 }
 /** Poses made in code, from 0 to 1 through the move, the blow landing at `HIT_AT`. */
 export type ActName =
-  'frontkick' | 'roundhouse' | 'flykick' | 'hook' | 'uppercut' | 'chop' | 'spin' | 'coil' | 'raise';
+  | 'jab'
+  | 'cross'
+  | 'elbow'
+  | 'knee'
+  | 'frontkick'
+  | 'sidekick'
+  | 'roundhouse'
+  | 'spinkick'
+  | 'flykick'
+  | 'hook'
+  | 'uppercut'
+  | 'grab'
+  | 'clinch'
+  | 'toss'
+  | 'suplex'
+  | 'chop'
+  | 'spin'
+  | 'coil'
+  | 'raise';
 /** Where in a coded pose's own 0 to 1 the blow lands. */
 export const HIT_AT = 0.45;
 export type MoveName =
@@ -67,9 +85,17 @@ export type MoveName =
   | 'cross'
   | 'hook'
   | 'uppercut'
+  | 'elbow'
+  | 'knee'
   | 'frontkick'
+  | 'sidekick'
   | 'roundhouse'
+  | 'spinkick'
   | 'flykick'
+  | 'grab'
+  | 'clinch'
+  | 'toss'
+  | 'suplex'
   | 'coil'
   | 'raise'
   | 'roll';
@@ -131,6 +157,7 @@ export const MOVES: Record<MoveName, MeleeMove> = {
   jab: move({
     name: 'jab',
     clip: 'Punch_Jab',
+    act: 'jab',
     rate: 1.3,
     start: 0.08,
     hit: 0.2,
@@ -146,7 +173,8 @@ export const MOVES: Record<MoveName, MeleeMove> = {
   }),
   cross: move({
     name: 'cross',
-    clip: 'Punch_Cross',
+    clip: 'Punch_Jab',
+    act: 'cross',
     rate: 1.2,
     start: 0.08,
     hit: 0.25,
@@ -368,6 +396,165 @@ export const MOVES: Record<MoveName, MeleeMove> = {
     heavy: true,
     aerial: true,
   }),
+  // Stepping inside, the point of the elbow across the jaw.
+  elbow: move({
+    name: 'elbow',
+    clip: 'Punch_Jab',
+    act: 'elbow',
+    rate: 1,
+    start: 0,
+    hit: 0.2,
+    chain: 0.42,
+    end: 0.6,
+    damage: 1.8,
+    reach: -0.3,
+    arc: 0.6,
+    sweep: false,
+    stamina: 9,
+    lunge: 2.6,
+    body: true,
+    bare: true,
+    heavy: true,
+  }),
+  // Up into the ribs of somebody held by the collar.
+  knee: move({
+    name: 'knee',
+    clip: 'Punch_Jab',
+    act: 'knee',
+    rate: 1,
+    start: 0,
+    hit: 0.22,
+    chain: 0.4,
+    end: 0.56,
+    damage: 1.5,
+    reach: -0.3,
+    arc: 0.5,
+    sweep: false,
+    stamina: 8,
+    lunge: 0.4,
+    body: true,
+    bare: true,
+    heavy: true,
+  }),
+  // Turned side on, the heel driven through at the ribs: it carries people off their line.
+  sidekick: move({
+    name: 'sidekick',
+    clip: 'Punch_Jab',
+    act: 'sidekick',
+    rate: 1,
+    start: 0,
+    hit: 0.32,
+    chain: 0.58,
+    end: 0.8,
+    damage: 1.7,
+    reach: 0.55,
+    arc: 0.4,
+    sweep: false,
+    stamina: 13,
+    lunge: 2.8,
+    body: true,
+    bare: true,
+    heavy: true,
+  }),
+  // All the way round, the heel arriving last and hardest.
+  spinkick: move({
+    name: 'spinkick',
+    clip: 'Punch_Jab',
+    act: 'spinkick',
+    rate: 1,
+    start: 0,
+    hit: 0.44,
+    chain: 0.78,
+    end: 1.0,
+    damage: 2.6,
+    reach: 0.4,
+    arc: 1.0,
+    sweep: true,
+    stamina: 20,
+    lunge: 2.2,
+    body: true,
+    bare: true,
+    heavy: true,
+  }),
+  // Both hands for the collar. What it does to them is up to Grapple.
+  grab: move({
+    name: 'grab',
+    clip: 'Punch_Jab',
+    act: 'grab',
+    rate: 1,
+    start: 0,
+    hit: 0.18,
+    chain: 0.3,
+    end: 0.42,
+    damage: 0,
+    reach: 0,
+    arc: 0.5,
+    sweep: false,
+    stamina: 5,
+    lunge: 1.6,
+    body: true,
+    bare: true,
+  }),
+  // Holding them there.
+  clinch: move({
+    name: 'clinch',
+    clip: 'Punch_Jab',
+    act: 'clinch',
+    rate: 1,
+    start: 0,
+    hit: -1,
+    chain: 9,
+    end: 9,
+    damage: 0,
+    reach: 0,
+    arc: 0,
+    sweep: false,
+    stamina: 0,
+    lunge: 0,
+    body: false,
+    bare: true,
+    held: true,
+  }),
+  // Turned in under them and over the hip.
+  toss: move({
+    name: 'toss',
+    clip: 'Punch_Jab',
+    act: 'toss',
+    rate: 1,
+    start: 0,
+    hit: 0.42,
+    chain: 0.7,
+    end: 0.95,
+    damage: 2.2,
+    reach: 0,
+    arc: 0.5,
+    sweep: false,
+    stamina: 14,
+    lunge: 0,
+    body: true,
+    bare: true,
+    heavy: true,
+  }),
+  // Lifted, arched back, and dropped behind.
+  suplex: move({
+    name: 'suplex',
+    clip: 'Punch_Jab',
+    act: 'suplex',
+    rate: 1,
+    start: 0,
+    hit: 0.52,
+    chain: 0.85,
+    end: 1.15,
+    damage: 2.8,
+    reach: 0,
+    arc: 0.5,
+    sweep: false,
+    stamina: 20,
+    lunge: 0,
+    body: true,
+    bare: true,
+    heavy: true,
+  }),
   // Winding up for a critical: the fist drawn back, or the blade over the shoulder.
   coil: move({
     name: 'coil',
@@ -424,7 +611,17 @@ export const MOVES: Record<MoveName, MeleeMove> = {
   }),
 };
 export const MOVE_NAMES = Object.keys(MOVES) as MoveName[];
-const FIST_COMBO: MoveName[] = ['jab', 'cross', 'hook', 'uppercut'];
+/**
+ * Ways a run of punches can go. Each new run takes the next, so nobody can learn the one
+ * rhythm; a kick thrown into any of them goes on from there.
+ */
+const FIST_COMBOS: MoveName[][] = [
+  ['jab', 'cross', 'hook', 'uppercut'],
+  ['jab', 'jab', 'cross', 'elbow'],
+  ['cross', 'hook', 'elbow', 'uppercut'],
+];
+/** Kicks one after another: out in front, side on, round, and all the way round. */
+const KICK_COMBO: MoveName[] = ['frontkick', 'sidekick', 'roundhouse', 'spinkick'];
 /** Ways to use a sword: each its own chain of blows, pace and weight. */
 export interface SwordStyle {
   name: string;
@@ -493,6 +690,7 @@ export function meleeWeapon(weapon: Weapon) {
 /** What someone in a street fight throws as their `n`th blow, what it costs you, and the wait after. */
 export function brawlBlow(n: number) {
   if (n % 5 === 4) return { move: MOVES.frontkick, damage: 13, heavy: true, wait: 1.3 };
+  if (n % 7 === 5) return { move: MOVES.hook, damage: 12, heavy: true, wait: 1.2 };
   if (n % 3 === 0) return { move: MOVES.cross, damage: 11, heavy: true, wait: 1.15 };
   return { move: MOVES.jab, damage: 7, heavy: false, wait: 0.55 };
 }
@@ -513,6 +711,9 @@ export class Melee {
   critical = false;
   private rate = 1;
   private combo = 0;
+  /** Which run of punches this is, and how many kicks have followed one another. */
+  private run = -1;
+  private kicks = 0;
   private queued: 'blow' | 'kick' | null = null;
   /** Which of STYLES a sword is fought with. */
   style = 0;
@@ -632,10 +833,14 @@ export class Melee {
       this.queued = 'kick';
       return 0;
     }
-    const follows = !!this.move;
+    // A kick on the end of punches goes straight to the big ones.
+    const { move } = this;
+    if (!move) this.kicks = 0;
+    else if (!move.act?.endsWith('kick')) this.kicks = this.combo > 1 ? 2 : 1;
     this.drop();
     this.combo = 0;
-    return this.start(MOVES[flying ? 'flykick' : follows ? 'roundhouse' : 'frontkick'], stamina);
+    if (flying) return this.start(MOVES.flykick, stamina);
+    return this.start(MOVES[KICK_COMBO[this.kicks++ % KICK_COMBO.length]!], stamina);
   }
   /** Out of a jump: the blade comes down with the body, or a boot goes first. */
   leap(weapon: Weapon, stamina: number) {
@@ -668,7 +873,8 @@ export class Melee {
       return cost;
     }
     const style = STYLES[this.style]!;
-    const combo = sword ? style.combo : FIST_COMBO;
+    if (!sword && !this.combo) this.run = (this.run + 1) % FIST_COMBOS.length;
+    const combo = sword ? style.combo : FIST_COMBOS[this.run]!;
     const name = combo[this.combo % combo.length]!;
     this.combo = (this.combo + 1) % combo.length;
     const cost = this.start(MOVES[name], stamina);
@@ -854,3 +1060,5 @@ export function movePose(move: MeleeMove, time: number): MovePose {
       : HIT_AT + ((time - move.hit) / (move.end - move.hit)) * (1 - HIT_AT);
   return pose;
 }
+/** Moves on somebody held, or reaching for them: Grapple says what these do. */
+export const HOLDS: ReadonlySet<string> = new Set(['grab', 'clinch', 'knee', 'toss', 'suplex']);

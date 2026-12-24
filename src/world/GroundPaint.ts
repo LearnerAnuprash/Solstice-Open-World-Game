@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { BIOME_COLORS, SNOW_LINE, biomeAt, type Biome } from './Terrain.js';
+import { SNOW_LINE, biomeAt, type Biome } from './Terrain.js';
+import { landColor, patches } from './Land.js';
 
 const SNOW = new THREE.Color(0xeef2f6);
 
@@ -17,17 +18,20 @@ export function paintGround(geometry: THREE.BufferGeometry) {
   const positions = geometry.attributes.position,
     colors: number[] = [],
     splat: number[] = [];
-  const color = new THREE.Color();
+  const color = new THREE.Color(),
+    land = [0, 0, 0];
   for (let i = 0; i < positions.count; i++) {
     const x = positions.getX(i),
       z = positions.getZ(i);
-    color.setHex(BIOME_COLORS[biomeAt({ x, z })]);
-    color.multiplyScalar(0.94 + 0.06 * Math.sin(x * 0.04) * Math.cos(z * 0.03));
+    // Each kind of country fades into the next, in patches of lighter and darker growth.
+    landColor(x, z, land);
+    color.setRGB(land[0]! / 255, land[1]! / 255, land[2]! / 255, THREE.SRGBColorSpace);
+    color.multiplyScalar(0.84 + 0.26 * patches(x / 90, z / 90));
     colors.push(color.r, color.g, color.b);
     // Blend ground layers across biome borders by sampling the neighborhood.
     const weights = [0, 0, 0, 0];
-    for (const dx of [-24, 0, 24])
-      for (const dz of [-24, 0, 24]) weights[LAYER[biomeAt({ x: x + dx, z: z + dz })]] += 1;
+    for (const dx of [-60, 0, 60])
+      for (const dz of [-60, 0, 60]) weights[LAYER[biomeAt({ x: x + dx, z: z + dz })]] += 1;
     splat.push(...weights.map((w) => w / 9));
   }
   geometry.computeVertexNormals();

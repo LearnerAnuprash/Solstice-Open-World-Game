@@ -4,7 +4,7 @@ import { Taxi, TAXI_COLOR } from './Taxi.js';
 import { Waymark } from '../world/Waymark.js';
 import { DISSOLVE, REST } from '../entities/Character.js';
 import { SEA_LEVEL, ashore } from '../../shared/airport.js';
-import { terrainHeight } from '../world/Terrain.js';
+import { biomeAt, terrainHeight } from '../world/Terrain.js';
 import { pushCircle, separation } from '../core/Footprint.js';
 import { buildMedievalVillages } from '../world/MedievalVillage.js';
 import { dressScenery } from '../world/Scenery.js';
@@ -12,6 +12,8 @@ import { WildPlants } from '../world/Backcountry.js';
 import { Monsters } from '../entities/Monsters.js';
 import { Progression } from './Progression.js';
 import {
+  BOW,
+  firearm,
   SNIPER,
   WEAPONS,
   kitPrice,
@@ -54,6 +56,7 @@ import type { Settings } from '../ui/Settings.js';
 import { Armoury } from './Armoury.js';
 import { Showroom } from '../rendering/Showroom.js';
 import { DuelDay } from './DuelDay.js';
+import { Grapple } from './Grapple.js';
 import { MissionCard } from '../ui/MissionCard.js';
 import { nextUp } from '../ui/TeamBoard.js';
 import { painted, type LoadingStep } from '../ui/Loader.js';
@@ -68,7 +71,7 @@ import { AudioEngine, type RotorSound } from './AudioEngine.js';
 import type { PropNoise } from '../world/StreetProps.js';
 import { Combat, type HitKind } from './Combat.js';
 import { impactDamage } from './Vitals.js';
-import { CHARGE, STYLES, meleeWeapon, STRIKE, WHOOSH } from './Melee.js';
+import { CHARGE, HOLDS, STYLES, meleeWeapon, STRIKE, WHOOSH } from './Melee.js';
 import { Wanted, Police, searchRadius } from './Police.js';
 import { Boarding } from './Boarding.js';
 import { Coasting } from './Coasting.js';
@@ -77,8 +80,15 @@ import { MissionScene } from './MissionScene.js';
 import { DROPPED_ROUNDS, PISTOL, Pickups } from './Pickups.js';
 import { Shifts } from './Shifts.js';
 import { Wounds } from './Wounds.js';
-import { Heists, SLICE_HEALTH, type HeistContext, type Prompt, type SharedBank } from './Heists.js';
+import { Heists, type HeistContext, type Prompt, type SharedBank } from './Heists.js';
 import { HomeSales } from './HomeSales.js';
+import { Stable } from './Stable.js';
+import { HuntDay } from './HuntDay.js';
+import { CONTRACT, HUNT_START } from '../../shared/hunt.js';
+import { ANIMALS } from '../entities/Horse.js';
+import { Wildlife } from '../entities/Wildlife.js';
+import type { WildKind } from '../../shared/wildlife.js';
+import { HORSE_PRICE } from '../../shared/horses.js';
 import { HOME_PRICE } from '../../shared/homes.js';
 import { BRAWL_FIELDS, PATROL_CARS, TRAFFIC_CARS } from '../../shared/npcs.js';
 import { Voice, type VoiceMode } from './Voice.js';
@@ -291,6 +301,7 @@ export class Game {
   readonly missionCard = new MissionCard();
   /** Sword fights in the Tidewater Ring. */
   readonly duel: DuelDay;
+  private readonly grapple: Grapple;
   private roads: RoadGraph | null = null;
   private routeTimer = 0;
   private miniTimer = 0;
@@ -342,6 +353,9 @@ export class Game {
   private showroom: Showroom | null = null;
   /** The houses for sale in Solstice Heights. */
   readonly homes: HomeSales;
+  readonly stable: Stable;
+  private readonly hunt: HuntDay;
+  readonly wildlife: Wildlife;
   private lastDryFire = -Infinity;
   private prompt: Prompt | null = null;
   private lastShot = -Infinity;
@@ -472,6 +486,12 @@ export class Game {
       this.session ? (this.net.self?.name ?? '') : this.save.data.playerName,
     );
     this.wireHomes();
+    this.stable = new Stable(this.city, () =>
+      this.session ? (this.net.self?.name ?? '') : this.save.data.playerName,
+    );
+    this.wireStable();
+    this.wildlife = new Wildlife(this.graphics.scene, this.city);
+    this.wireWildlife();
     this.graphics.setQuality(this.save.data.quality);
     this.combat.effects.density = this.save.data.quality === 'low' ? 0.5 : 1;
     this.showTime(this.hour);
@@ -621,6 +641,50 @@ export class Game {
       },
       toast: (text) => this.hud.toast(text),
     });
+    this.hunt = new HuntDay({
+      scene: this.graphics.scene,
+      camera: this.graphics.camera,
+      character: this.character,
+      get solo() {
+        return !game.session;
+      },
+      get onFoot() {
+        return (
+          !game.vehicle &&
+          !game.riding &&
+          !game.boarding.active &&
+          !game.climb.active &&
+          !game.wanted.level &&
+          !game.character.vitals.dead
+        );
+      },
+      restock: (kind, at, coat) => this.wildlife.sim.restock(kind, at, coat),
+      begun: () => {
+        this.character.arsenal.equip(BOW);
+        this.audio.checkpoint();
+        this.hud.banner(
+          'THE LONG HUNT',
+          'Hold left click to draw the bow, let go to loose',
+          'good',
+        );
+      },
+      ended: (passed, detail) => {
+        if (passed) {
+          this.cash += CONTRACT.cash;
+          this.awardXP(CONTRACT.xp);
+          this.audio.cash();
+          this.saveSolo();
+        }
+        this.missionCard.outcome({
+          title: 'The Long Hunt',
+          icon: 'bow',
+          passed,
+          detail: passed ? `${detail} ${dollars(CONTRACT.cash)}` : detail,
+          team: '',
+          next: '',
+        });
+      },
+    });
     this.duel = new DuelDay({
       net: this.net,
       scene: this.graphics.scene,
@@ -650,6 +714,17 @@ export class Game {
       clash: (x, y, z, strong) =>
         this.combat.effects.sparks(this.spot.set(x, y, z), 0, 0, strong ? 22 : 9, 5),
     });
+    this.grapple = this.newGrapple();
+    this.combat.onArrow = (at, flesh) => {
+      if (at.distanceTo(this.focus) < 90) this.audio.arrow(flesh);
+      if (!flesh) {
+        this.combat.effects.dust(at, 1, 0.5);
+        return;
+      }
+      if (this.combat.headshot) this.audio.critical();
+      else this.audio.tick(this.combat.lastHit !== 'HIT');
+      this.camera.punch(this.combat.headshot ? 3 : 1);
+    };
     this.wireMap();
     this.wireOnline();
     this.prepareWelcome();
@@ -662,6 +737,42 @@ export class Game {
       element('error').classList.remove('hidden');
     });
   }
+  /** Taking hold of people and throwing them. */
+  private newGrapple() {
+    return new Grapple({
+      character: this.character,
+      crowd: this.crowd,
+      agents: this.agents,
+      city: this.city,
+      player: (reach, cone) =>
+        this.net.online
+          ? this.net.within(this.character.position, this.character.angle, reach, cone)
+          : null,
+      throwPlayer: (id, damage, x, z) => this.net.throwPlayer(id, damage, x, z),
+      struck: (held, heavy) => {
+        this.audio.blow(false, heavy ? 1.2 : 0.8);
+        this.camera.shake(heavy ? 0.55 : 0.3);
+        this.camera.punch(heavy ? 4 : 2);
+        this.character.melee.hitStop = heavy ? 0.1 : 0.06;
+        if (held.kind === 'walker') this.crime('pedestrian', held.walker.health <= 0);
+        else if (held.kind === 'agent')
+          this.crime('agent', (held.agent.mode as AgentMode) === 'dead', held.agent);
+      },
+      seized: () => {
+        this.audio.cloth();
+        this.camera.shake(0.15);
+        if (this.grabs++ < 2)
+          this.hud.toast(
+            'Got them · Click to knee · F to throw · S + F to throw behind · Z to kick',
+          );
+      },
+      escaped: () => {
+        this.audio.cloth();
+        this.hud.toast('They tore loose');
+      },
+    });
+  }
+  private grabs = 0;
   get scene() {
     return this.graphics.scene;
   }
@@ -679,6 +790,7 @@ export class Game {
   private netSnapshot(): PlayerState {
     const state: PlayerState = { ...this.character.snapshot(), wanted: this.wanted.level };
     if (this.duel.active) state.health = this.duel.health;
+    if (state.draw) state.aim = { yaw: 0, pitch: -this.input.pitch };
     const car = this.vehicle ?? this.riding;
     if (car) {
       state.x = car.position.x;
@@ -922,7 +1034,8 @@ export class Game {
     };
     this.net.ground = (x, z, y) => this.city.groundAt(x, z, y);
     // Online, the server drives the traffic and runs the creatures for everyone.
-    this.net.onNpcs = (traffic, creatures, gunmen) => {
+    this.net.onNpcs = (traffic, creatures, gunmen, wild) => {
+      this.wildlife?.report(wild);
       this.traffic.report(traffic);
       this.monsters.report(creatures);
       this.gunmen.report(gunmen);
@@ -941,6 +1054,7 @@ export class Game {
     };
     this.net.onCarAdded = (vehicle, info) => {
       this.addVehicle(vehicle);
+      this.claimWhistled(vehicle);
       // Our own copy of the same street car goes, so it is not there twice.
       if (info.source === undefined) return;
       if (info.source >= KERB_CARS_FROM) {
@@ -958,6 +1072,7 @@ export class Game {
       }
     };
     this.net.onCarRemoved = (vehicle) => {
+      this.stable.release(vehicle);
       if (vehicle === this.boarding.car) this.cancelBoarding();
       this.coasting.retake(vehicle);
       if (vehicle === this.riding) this.leaveRide(false);
@@ -995,6 +1110,7 @@ export class Game {
       this.addVehicle(copy);
     };
     this.net.onCarChanged = (car) => {
+      this.claimWhistled(car.vehicle);
       const self = this.net.self?.id;
       if (!self) return;
       if (car.info.driver && car.info.driver !== self) {
@@ -1016,12 +1132,26 @@ export class Game {
       }
       if (this.riding === car.vehicle && !car.info.passengers.includes(self)) this.leaveRide(false);
     };
+    this.net.onLoose = (from, way, draw) => {
+      const context = { crowd: this.crowd, city: this.city, monsters: this.monsters };
+      this.combat.loose(from, way, draw, 0, false, context);
+      if (from.distanceTo(this.focus) < 40) this.audio.bowstring();
+    };
     this.net.onShot = (from, to) => {
       this.combat.tracer(from, to);
       this.audio.gunshot(1 - Math.min(1, from.distanceTo(this.focus) / 140));
     };
-    this.net.onHit = (damage, from, melee) => {
+    this.net.onHit = (damage, from, melee, thrown) => {
       if (this.character.vitals.dead || this.vehicle?.armor) return;
+      if (thrown) {
+        // Taken hold of: no guard helps, and only on foot can they be thrown.
+        if (this.vehicle || this.riding || this.climb.active || this.boarding.active) return;
+        this.character.vitals.damage(damage, 'struck', from ?? undefined);
+        this.character.flung(thrown.x, thrown.z);
+        this.audio.impact('body');
+        this.camera.shake(0.6);
+        return;
+      }
       this.character.vitals.damage(damage, melee ? 'melee' : 'attack', from ?? undefined);
     };
     this.net.onParried = () => {
@@ -1561,7 +1691,9 @@ export class Game {
     await Promise.all([
       this.referenceAssets.load((_message, fraction) => report('models', fraction ?? 0)),
       this.worldAssets.load((done, total) => report('surfaces', total ? done / total : 1)),
+      ANIMALS.load(`${import.meta.env?.BASE_URL ?? '/'}assets/`),
     ]);
+    ANIMALS.prepare();
     report('models', 1);
     report('surfaces', 1);
     report('dressing', 0);
@@ -1593,7 +1725,10 @@ export class Game {
     report('dressing', 0.75);
     await painted();
     this.monsters.populate(this.referenceAssets);
-    for (const car of this.vehicles) this.referenceAssets.dressVehicle(car);
+    for (const car of this.vehicles) {
+      car.horse?.dress();
+      this.referenceAssets.dressVehicle(car);
+    }
     if (this.choosesLook)
       this.appearancePicker = new AppearancePicker(
         this.referenceAssets,
@@ -1822,13 +1957,17 @@ export class Game {
     else if (action === 'camera') {
       this.camera.cycle();
       this.hud.toast(CAMERA_MODES[this.camera.mode]);
-    } else if (action === 'horn' && this.vehicle) {
+    } else if (action === 'horn' && !this.vehicle) {
+      if (!this.riding && !this.boarding.active && !this.climb.active) this.whistle();
+    } else if (action === 'horn' && this.vehicle?.horse) this.audio.neigh(2);
+    else if (action === 'horn' && this.vehicle) {
       this.audio.horn();
       if (this.vehicle.emergencyLights.length) {
         this.vehicle.siren = !this.vehicle.siren;
         this.hud.toast(this.vehicle.siren ? 'Emergency lights on' : 'Emergency lights off');
       }
     } else if (action.startsWith('weapon') && !this.vehicle) {
+      this.grapple.release();
       if (action === 'weaponNext' || action === 'weaponPrevious')
         this.character.cycleWeapon(action === 'weaponNext' ? 1 : -1);
       else {
@@ -1841,7 +1980,25 @@ export class Game {
         this.character.equip(slot);
       }
     } else if (action === 'kick' && !this.vehicle && !this.riding) {
-      if (!this.climb.active && !this.boarding.active) this.character.kick();
+      if (this.grapple.active) this.grapple.shove();
+      else if (!this.climb.active && !this.boarding.active) this.character.kick();
+    } else if (action === 'grab') {
+      const { arsenal } = this.character;
+      if (this.vehicle || this.riding || this.climb.active || this.boarding.active) return;
+      if (!meleeWeapon(arsenal.weapon)) return;
+      if (arsenal.weapon.kind === 'sword')
+        return this.hud.toast('Put the sword on your back first · B');
+      this.grapple.press(this.input.throttle < 0);
+    } else if (action === 'sling') {
+      if (this.vehicle || this.riding || this.boarding.active || this.grapple.active) return;
+      const moved = this.character.sling();
+      if (moved) this.audio.sheathe(moved === 'hand');
+      else if (this.character.back === null && !this.character.melee.busy)
+        this.hud.toast('Nothing to put on your back · take out a sword or a bow first');
+    } else if (action === 'style' && (this.vehicle ?? this.nearby)?.horse && !this.riding) {
+      this.stable.buy((this.vehicle ?? this.nearby)!, this.elapsed, this.cash, (text) =>
+        this.hud.toast(text),
+      );
     } else if (action === 'style' && this.vehicle) {
       if (this.vehicle.kind !== 'taxi') return;
       if (this.net.coop) return this.hud.toast('Finish the job with your crew first');
@@ -1866,6 +2023,39 @@ export class Game {
       if (this.character.dodge(this.input, this.camera.angle + this.input.orbit)) this.audio.roll();
     }
   }
+  /** The trigger was already down last frame. */
+  private gripped = false;
+  private readonly bowHand = new THREE.Vector3();
+  /** The bow in hand: drawn while the button is held, loosed when it is let go. */
+  private archery(dt: number, trigger: boolean) {
+    const { character, combat } = this;
+    const before = character.draw;
+    const drawn = character.drawBow(dt, trigger);
+    if (!before && character.draw) this.audio.bowDraw();
+    const { arsenal } = character;
+    const room = arsenal.room(BOW);
+    const back = room ? combat.gatherArrows(character.position, room) : 0;
+    if (back) {
+      arsenal.addAmmo(BOW, back);
+      this.audio.pickup(false);
+      this.progressed();
+    }
+    if (drawn === null) return;
+    const context = { crowd: this.crowd, city: this.city, monsters: this.monsters };
+    const from = this.bowHand.set(
+      character.position.x - Math.sin(character.angle) * 0.35,
+      character.position.y + 1.22,
+      character.position.z - Math.cos(character.angle) * 0.35,
+    );
+    const way = combat.bowLine(from, this.graphics.camera, drawn, context);
+    // Half drawn, it does half the harm.
+    combat.loose(from, way, drawn, arsenal.weapon.damage * (0.3 + 0.7 * drawn), true, context);
+    this.audio.bowstring();
+    this.camera.shake(0.08);
+    // No bang: nobody hears it but whoever it hits.
+    this.lastShot = this.elapsed;
+    this.progressed();
+  }
   private wound = 0;
   /** The bar for a held blow, and the sound of winding it up. */
   private windUp() {
@@ -1889,7 +2079,8 @@ export class Game {
       else if (move.heavy) this.audio.swing(true);
       else this.audio.attack(weapon);
     }
-    if (!(events & STRIKE)) return;
+    // What happens to somebody held is up to Grapple.
+    if (!(events & STRIKE) || !move.damage || HOLDS.has(move.name)) return;
     const sword = weapon.kind === 'sword' && !move.bare;
     const { critical } = character.melee;
     this.wounds.cause = sword ? 'blade' : 'fist';
@@ -1933,7 +2124,7 @@ export class Game {
   private jump() {
     // Half out of the car already: they jump clear.
     if (this.boarding.leaving) this.boarding.finish();
-    if (this.boarding.active || this.character.tumble) return;
+    if (this.boarding.active || this.character.tumble || this.grapple.active) return;
     if (this.climb.active) {
       this.climb.jump(this.character, this.camera.angle + this.input.orbit);
       return;
@@ -2248,6 +2439,7 @@ export class Game {
     if (vehicle === this.boarding.car) this.cancelBoarding();
     this.coasting.retake(vehicle);
     const index = this.vehicles.indexOf(vehicle);
+    this.stable.release(vehicle);
     if (index >= 0) this.vehicles.splice(index, 1);
     vehicle.mesh.removeFromParent();
   }
@@ -2495,7 +2687,7 @@ export class Game {
       return;
     }
     if (!this.vehicle && this.crewPlay.interact()) return;
-    if (this.duel.interact()) return;
+    if (this.duel.interact() || this.hunt.interact()) return;
     if (
       !this.vehicle &&
       this.homes.interact(this.character.position, this.elapsed, this.cash, (text) =>
@@ -2514,15 +2706,15 @@ export class Game {
         context,
         () => this.rest(),
         () => {
-          this.character.vitals.health = 100;
           this.character.vitals.armor = 100;
-          this.hud.toast('Body armor on · Health restored');
+          this.hud.toast('Body armor on');
           this.audio.cash();
         },
         () => {
           const vitals = this.character.vitals;
-          vitals.health = Math.min(100, vitals.health + SLICE_HEALTH);
-          this.hud.toast(`A hot slice · +${SLICE_HEALTH} health`);
+          vitals.stamina = 100;
+          vitals.exhausted = false;
+          this.hud.toast('A hot slice · full of energy');
           this.audio.cash();
         },
         (venue) =>
@@ -2561,6 +2753,14 @@ export class Game {
         this.startClimb(tree, false);
         return;
       }
+      const pet = this.wildlife.pet(this.character.position);
+      if (pet) {
+        this.wildlife.stroke(pet);
+        if (pet.kind === 'cat') this.audio.purr();
+        else this.audio.bark(2);
+        this.input.clear();
+        return;
+      }
       if (!this.nearby) {
         if (this.prompt?.key !== 'E') this.hud.toast('Walk closer to a stopped car, then press E.');
         return;
@@ -2595,6 +2795,13 @@ export class Game {
    */
   private board(car: Vehicle) {
     if (this.wheelTaken(car)) return;
+    if (!this.stable.mayRide(car)) {
+      this.hud.toast(
+        `${car.name} is ${this.stable.prompt(car, this.elapsed)} · it will not have you`,
+      );
+      return;
+    }
+    this.stable.release(car);
     const patrol = this.traffic.patrols.includes(car);
     const driven = !car.parked && !car.netId && this.traffic.drivers.some((d) => d.vehicle === car);
     if (this.net.online && !car.netId) this.net.claim(car, null, this.sourceOf(car));
@@ -2664,6 +2871,13 @@ export class Game {
     this.input.orbit = 0;
     this.camera.glide();
     const riders = shared?.info.passengers.length ?? 0;
+    if (car.horse) {
+      this.audio.snort();
+      this.hud.toast(
+        `${car.name} · W on, Shift to gallop, Space to jump, S to pull up${this.net.online ? ' · room for one behind you' : ''}`,
+      );
+      return;
+    }
     this.hud.toast(
       riders
         ? `${car.name} · ${riders} riding with you`
@@ -2838,6 +3052,7 @@ export class Game {
         if (car.armor && gap(car) < 3.5)
           this.net.hitArmor(car.position.x, car.position.z, gap(car) < 1);
     if (mine) {
+      this.wildlife.blast(at, 260, 7);
       const down = this.airPolice.blast(at, 230);
       if (down.length) this.hurtCraft(() => true);
     }
@@ -2987,8 +3202,9 @@ export class Game {
     }
     this.findNearby();
     const car = this.nearby;
+    if (car) this.stable.release(car);
     if (!car) {
-      this.hud.toast('Walk up to a car, then press Q to ride along.');
+      this.hud.toast('Walk up to a car or a horse, then press Q to ride along.');
       return;
     }
     if (this.carFull(car)) return;
@@ -3031,11 +3247,14 @@ export class Game {
     this.camera.glide();
     this.input.clear();
     const driver = shared ? this.net.occupants(shared).driver : null;
-    this.hud.toast(
-      driver
-        ? `Riding with ${driver} · E or Q to get out`
-        : 'In the passenger seat · Whoever takes the wheel drives you · E or Q to get out',
-    );
+    if (car.horse && !driver)
+      this.hud.toast('Up behind the saddle · someone has to take the reins');
+    else
+      this.hud.toast(
+        driver
+          ? `Riding with ${driver} · E or Q to get out`
+          : 'In the passenger seat · Whoever takes the wheel drives you · E or Q to get out',
+      );
     this.nearby = null;
   }
   /** Out of the passenger seat, on the passenger's side. */
@@ -3086,12 +3305,30 @@ export class Game {
     this.camera.snap();
   }
   /** What E or Q does at the car nearby. */
+  private petPrompt() {
+    if (this.vehicle || this.riding || this.boarding.active) return null;
+    const pet = this.wildlife.pet(this.character.position);
+    return pet ? { key: 'E', text: `Stroke the ${pet.kind}` } : null;
+  }
+  private horsePrompt(horse: Vehicle): { key: string; text: string } {
+    const deal = this.stable.prompt(horse, this.elapsed);
+    const more = deal ? ` · ${deal}` : '';
+    const shared = this.net.online ? this.net.carOf(horse) : null;
+    if (shared?.info.driver)
+      return { key: 'Q', text: `Get up behind ${this.net.occupants(shared).driver}${more}` };
+    if (!this.stable.mayRide(horse)) return { key: 'Q', text: `${horse.name}${more}` };
+    return {
+      key: 'E',
+      text: `Mount ${horse.name}${this.net.online ? ' · Q ride behind' : ''}${more}`,
+    };
+  }
   private carPrompt(): { key: string; text: string } | null {
     const cab = this.vehicle;
     if (cab?.kind === 'taxi' && !this.taxi.on && !this.net.coop && Math.abs(cab.speed) < 3)
       return { key: 'T', text: 'Go on duty · carry fares for money' };
     const car = this.nearby;
     if (!car || this.vehicle || this.riding || this.boarding.active) return null;
+    if (car.horse) return this.horsePrompt(car);
     const driven = !car.parked && !car.netId && this.traffic.drivers.some((d) => d.vehicle === car);
     if (driven) return { key: 'E', text: `Pull the driver out of the ${car.name}` };
     if (!this.net.online) return { key: 'E', text: `Enter ${car.name}` };
@@ -3109,8 +3346,8 @@ export class Game {
     };
   }
   /**
-   * The safehouse bed: rest and heal. Solo the player sleeps until morning; online the
-   * clock is everyone's, so it runs on.
+   * A bed: it rests the legs, and heals nothing. Solo the player sleeps until morning;
+   * online the clock is everyone's, so it runs on.
    */
   /** The cabin's or the lookout's bed, if the player is at one. */
   private wildBed() {
@@ -3119,6 +3356,135 @@ export class Game {
       (site) =>
         Math.hypot(site.bed.x - p.x, site.bed.z - p.z) < 2.2 && Math.abs(site.bed.y - p.y) < 1.5,
     );
+  }
+  /** Animals: what they do to the player, and what the player gets for them. */
+  private wireWildlife() {
+    const { wildlife } = this;
+    this.combat.wild = wildlife;
+    wildlife.sounds = this.audio;
+    wildlife.onHit = (i, damage) => {
+      if (this.net.online) this.net.send({ type: 'wild-hit', i, damage });
+    };
+    const maul = (damage: number, from: THREE.Vector3, kind: WildKind) => {
+      const { character } = this;
+      if (character.vitals.dead || character.melee.rolling) return;
+      character.vitals.damage(damage, 'melee', from);
+      this.audio.impact('body');
+      this.camera.shake(0.6);
+      // A tusk throws whoever is on foot; a horse carries its rider clear.
+      if (kind === 'elephant' && !this.vehicle && !this.riding)
+        character.struck(
+          9,
+          (character.position.x - from.x) * 2.5,
+          (character.position.z - from.z) * 2.5,
+        );
+    };
+    wildlife.onMaul = maul;
+    this.net.onMauled = (i, damage) => {
+      const beast = wildlife.sim.beasts[i];
+      if (beast) maul(damage, new THREE.Vector3(beast.x, this.focus.y, beast.z), beast.kind);
+    };
+    wildlife.onFelled = (beast, cash, xp) => {
+      const { kind } = beast;
+      this.hunt.felled(beast);
+      this.cash += cash;
+      this.awardXP(xp);
+      this.hud.toast(
+        `+${dollars(cash)} · You brought down ${kind === 'elephant' ? 'an' : 'a'} ${kind}`,
+      );
+      this.audio.cash();
+      this.saveSolo();
+    };
+    wildlife.onBleed = (at, damage, from) =>
+      this.wounds.wound(at.x, at.y + 0.4, at.z, damage, at.x - from.x, at.z - from.z);
+  }
+  /** Horses: buying one, and coming to a whistle. */
+  private wireStable() {
+    const { stable } = this;
+    stable.onOwn = (horse, bought) => {
+      if (!horse || !bought) return;
+      this.hud.banner(horse.name.toUpperCase(), 'Your own horse · H whistles for it', 'good');
+      this.audio.neigh(2);
+    };
+    stable.onBuy = (horse) => {
+      if (this.session) {
+        this.net.send({ type: 'buy-horse', horse: horse.id });
+        return;
+      }
+      if (!this.spend(HORSE_PRICE)) return;
+      this.save.write({ horse: horse.id });
+      this.saveSolo();
+      stable.setOwners([{ horse: horse.id, owner: this.save.data.playerName }], true);
+    };
+    stable.onStep = (car) => this.net.online && this.net.roll(car);
+    this.net.onHorses = (owners, fresh) => stable.setOwners(owners, fresh);
+    if (!this.session && this.save.data.horse)
+      stable.setOwners([{ horse: this.save.data.horse, owner: this.save.data.playerName }]);
+  }
+  /** The server put this player's horse near them: bring it in from there. */
+  private claimWhistled(car: Vehicle) {
+    if (this.elapsed - this.whistled > 4 || !car.horse || car.coasting) return;
+    const info = this.net.carOf(car)?.info;
+    if (car.horse.spec !== this.stable.mine || !info || info.driver) return;
+    this.whistled = -Infinity;
+    this.bringHorse(car, info);
+  }
+  private myHorse() {
+    const { mine } = this.stable;
+    return mine ? (this.vehicles.find((car) => car.horse?.spec === mine) ?? null) : null;
+  }
+  /** The horse whistled for: once the server has it near, it is brought in. */
+  private whistled = -Infinity;
+  /** H on foot: call one's own horse. */
+  private whistle() {
+    const { mine } = this.stable;
+    this.audio.whistle();
+    if (!mine) {
+      this.hud.toast('Nobody comes. Buy a horse in the countryside and it will.');
+      return;
+    }
+    if (this.elapsed - this.whistled < 4 || !this.character.grounded) return;
+    const at = this.character.position;
+    if (this.city.roomAt(at.x, at.y - 0.3, at.z)) return this.hud.toast('It cannot come in here.');
+    const car = this.myHorse();
+    if (car && (car === this.boarding.car || distance2D(car.position, at) < 5)) return;
+    this.whistled = this.elapsed;
+    const spot = this.stable.setsOutFrom(car, at, this.camera.angle + this.input.orbit);
+    const y = this.city.groundAt(spot.x, spot.z, at.y + 2) + 0.05;
+    this.hud.toast(`${mine.name} is on the way.`);
+    if (this.net.online) this.net.send({ type: 'call-horse', pose: { ...spot, y } });
+    else if (car) this.bringHorse(car, { ...spot, y });
+  }
+  private bringHorse(car: Vehicle, from: { x: number; y: number; z: number; angle: number }) {
+    if (distance2D(car.position, from) > 1) car.teleport(from, from.angle);
+    this.stable.call(car);
+    setTimeout(() => this.audio.neigh(distance2D(car.position, this.focus)), 700);
+  }
+  /** Horses' legs, heads and hooves, once a frame, whoever is riding. */
+  private tendHorses(dt: number) {
+    const eye = this.graphics.camera.position;
+    for (const car of this.vehicles) {
+      const { horse } = car;
+      if (!horse || !car.mesh.visible) continue;
+      const near = distance2D(car.position, this.character.position);
+      // It looks round at whoever walks up to it.
+      horse.look =
+        near < 9 && !car.controlled && !this.vehicle
+          ? angleDelta(
+              car.angle,
+              Math.atan2(
+                car.position.x - this.character.position.x,
+                car.position.z - this.character.position.z,
+              ),
+            )
+          : null;
+      const distance = car.position.distanceTo(eye);
+      horse.update(dt, distance > 34);
+      if (horse.footfalls && distance < 70)
+        this.audio.hoof(distance, Math.abs(car.speed), biomeAt(car.position) === 'city');
+      if (horse.footfalls && distance < 60 && car.speed > 9 && Math.random() < 0.5)
+        this.combat.effects.dust(car.position, 1.5, 0.5);
+    }
   }
   /** Houses: buying one (solo here, online through the server), the map, resting. */
   private wireHomes() {
@@ -3150,15 +3516,16 @@ export class Game {
       homes.setOwners([{ lot: this.save.data.home, owner: this.save.data.playerName }]);
   }
   private rest() {
-    this.character.vitals.health = 100;
+    this.character.vitals.stamina = 100;
+    this.character.vitals.exhausted = false;
     if (this.session) {
-      this.hud.banner('RESTED', 'Health restored', 'good');
+      this.hud.banner('RESTED', 'You have your breath back', 'good');
       return;
     }
     this.hour = 7;
     this.saveSolo();
     this.showTime(this.hour, true);
-    this.hud.banner('RESTED', 'Health restored · You slept until 07:00', 'good');
+    this.hud.banner('RESTED', 'You slept until 07:00', 'good');
   }
   /** Out of their depth in the bay: the coast guard puts them, and their car, on dry land. */
   private rescue() {
@@ -3253,6 +3620,13 @@ export class Game {
         this.deathHandled = true;
         const fee = this.penalty(0.1, 500);
         if (fee) this.hud.toast(`Hospital bill · ${dollars(-fee)}`);
+        this.grapple.release();
+        // Whoever dies loses every weapon they bought. Swords are earned, and stay.
+        if (this.character.arsenal.loseAll()) {
+          this.hud.toast('Your weapons are gone · only swords stay with you');
+          this.character.equip(this.character.arsenal.slot);
+          this.progressed();
+        }
         this.net.broadcast('was wasted.');
       }
     }
@@ -3283,7 +3657,7 @@ export class Game {
       this.camera.angle = Math.PI;
       this.camera.snap();
       this.input.orbit = 0;
-      this.hud.toast('Discharged from Bay Medical · Health and stamina restored.');
+      this.hud.toast('Discharged from Bay Medical.');
       this.deathHospital = null;
       this.deathHandled = false;
       this.findNearby();
@@ -3565,22 +3939,29 @@ export class Game {
           !this.character.vitals.dead &&
           (this.input.firing || this.input.has('KeyF'));
         // On the ground, blades and fists fight in timed blows; up a tree, a plain jab.
-        const fighting = meleeWeapon(this.character.arsenal.weapon) && !this.climb.active;
-        if (fighting) {
+        const { weapon } = this.character.arsenal;
+        const fighting = meleeWeapon(weapon) && !this.climb.active;
+        const holding = this.grapple.active;
+        if (holding) {
           this.character.arsenal.update(dt, false);
-          this.character.attack(trigger, dt);
+          this.wounds.cause = 'fist';
+          if (trigger && !this.gripped) this.grapple.strike();
+          this.grapple.update(dt);
+          this.wounds.cause = 'bullet';
+        } else if (fighting) {
+          this.character.arsenal.update(dt, false);
+          // F takes hold of people here, so only the mouse strikes.
+          this.character.attack(trigger && this.input.firing, dt);
           this.windUp();
           this.melee();
-        } else if (this.character.arsenal.update(dt, trigger)) this.shoot();
+        } else if (weapon.kind === 'bow') this.archery(dt, trigger);
+        else if (this.character.arsenal.update(dt, trigger)) this.shoot();
+        this.gripped = trigger;
+        this.character.grappling = this.grapple.active;
         if (this.character.arsenal.dry) {
           this.character.arsenal.dry = false;
           this.dryFire(this.character.arsenal.weapon);
         }
-        const hospital = this.city.landmarks.find(
-          (l) => l.kind === 'hospital' && distance2D(l.entrance, this.character.position) < 7,
-        );
-        if (hospital && this.character.vitals.health < 100 && !this.character.vitals.dead)
-          this.character.vitals.health = Math.min(100, this.character.vitals.health + dt * 18);
         this.findNearby();
       }
       this.rescue();
@@ -3599,7 +3980,7 @@ export class Game {
         ? null
         : this.session
           ? this.crewPlay.prompt()
-          : (this.race.practice.prompt() ?? this.duel.prompt());
+          : (this.race.practice.prompt() ?? this.duel.prompt() ?? this.hunt.prompt());
       const labPrompt =
         this.vehicle || this.riding ? null : (this.lab?.prompt(this.character.position) ?? null);
       this.prompt =
@@ -3609,10 +3990,11 @@ export class Game {
         heist ??
         home ??
         (!this.vehicle && !this.riding && this.wildBed()
-          ? { text: 'Rest · restore health', key: 'E' }
+          ? { text: 'Lie down for a while', key: 'E' }
           : null) ??
         labPrompt ??
         (this.vehicle || this.riding ? null : this.ladderPrompt()) ??
+        this.petPrompt() ??
         this.treePrompt();
       if (this.monsters.defeated > this.defeatedSeen) {
         // Online the server counts siege kills itself, where the creatures fall.
@@ -3622,6 +4004,7 @@ export class Game {
     }
     this.traffic.update(dt, this.position, this.vehicle, this.elapsed, this.city);
     this.coasting.update(dt);
+    this.stable.update(dt, this.character.position);
     this.clearWrecks();
     this.smashProps();
     this.doors.update(dt);
@@ -3645,6 +4028,17 @@ export class Game {
     }
     if (this.started && !recovering) {
       this.monsters.update(dt, this.character, this.position, this.vehicle);
+      const seat = this.vehicle ?? this.riding;
+      this.wildlife.update(
+        dt,
+        this.focus,
+        {
+          dead: this.character.vitals.dead,
+          safe: (!!seat && !seat.horse) || this.climb.active || !!this.character.dive,
+        },
+        this.vehicle,
+        this.graphics.camera.position,
+      );
       this.police.update(dt, this.character, this.vehicle, this.elapsed);
       this.airPolice.update(
         dt,
@@ -3676,6 +4070,7 @@ export class Game {
       this.crewPlay.update(dt);
       this.race.update(dt);
       this.duel.update(dt);
+      this.hunt.update(dt);
       this.updateWaypoint(dt);
       if (this.net.coop) this.taxi.stop('Off duty for the job');
       this.taxi.update(dt, this.vehicle, this.graphics.camera);
@@ -3709,6 +4104,12 @@ export class Game {
   private crashed(car: Vehicle, force: number) {
     this.taxi.bumped(force);
     car.collisionCooldown = 0.45;
+    if (car.horse) {
+      // It balks: no sparks, no steel.
+      this.audio.impact('body');
+      this.audio.snort();
+      return;
+    }
     this.audio.crash(force);
     this.camera.shake(Math.min(0.75, 0.08 + force * 0.022));
     if (force < 5) return;
@@ -3725,6 +4126,7 @@ export class Game {
   }
   /** Rubbing along a wall: paint and sparks, no bounce. */
   private scraped(car: Vehicle) {
+    if (car.horse) return;
     car.collisionCooldown = 0.14;
     this.audio.scrape(Math.abs(car.speed));
     if (Math.abs(car.speed) < 6) return;
@@ -3948,7 +4350,28 @@ export class Game {
           title: 'Gang member',
         });
     blips.push(...this.crewPlay.blips());
-    if (!this.session) blips.push(...this.race.practice.blips());
+    if (!this.session) {
+      blips.push(...this.race.practice.blips());
+      const at = this.hunt.target;
+      blips.push({
+        ...(at ?? HUNT_START),
+        color: CREW_COLOR,
+        label: '★',
+        title: 'The Long Hunt',
+        detail: at ? 'What you are hunting is round here.' : 'Press E here for a hunting contract.',
+        ...(at ? { edge: true } : {}),
+      });
+    }
+    const horse = this.myHorse();
+    if (horse && horse !== this.vehicle)
+      blips.push({
+        x: horse.position.x,
+        z: horse.position.z,
+        color: '#e0b27a',
+        label: 'H',
+        title: horse.name,
+        detail: 'Your horse. H whistles for it.',
+      });
     for (const remote of this.net.blips)
       blips.push({
         x: remote.x,
@@ -4055,7 +4478,7 @@ export class Game {
     this.audio.update(
       car?.speed ?? (this.character.dive ? this.character.verticalSpeed * 1.6 : 0),
       !!this.vehicle && this.input.throttle > 0,
-      !!car && !car.air,
+      !!car && !car.air && !car.horse,
       frozen,
       car?.gearbox ?? null,
     );
@@ -4066,6 +4489,7 @@ export class Game {
     if (this.vehicle?.siren) siren = 0.7;
     this.audio.loop('siren', frozen ? 0 : siren);
     this.cullVehicles();
+    if (!frozen) this.tendHorses(dt);
     this.roadDrivers.update(this.drivenCars(), this.graphics.camera.position, frozen ? 0 : dt);
     // A shot of somewhere else draws what is there.
     const seen = this.briefing.active ? this.briefing.viewpoint : this.position;
@@ -4306,12 +4730,14 @@ export class Game {
     if (this.combat.landed > hits) {
       this.audio.tick(this.combat.lastHit !== 'HIT');
       this.camera.punch(this.combat.lastHit === 'HIT' ? 0.8 : 2.5);
+      if (this.combat.headshot) this.audio.critical();
     }
-    if (!weapon.magazine) return;
+    if (!firearm(weapon)) return;
     const at = this.character.position;
     this.lastShot = this.elapsed;
     this.heists.gunfire(at);
     this.crowd.scare(at, 35);
+    this.wildlife.scare(at, 75);
     for (const agent of this.agents.near(
       at,
       30,
@@ -4325,7 +4751,7 @@ export class Game {
     return (
       !this.vehicle &&
       !!this.riding?.open &&
-      !!this.character.arsenal.weapon.magazine &&
+      firearm(this.character.arsenal.weapon) &&
       !this.character.vitals.dead
     );
   }

@@ -2621,7 +2621,8 @@ body.in-cutscene .subtitle {
 .speedo-read b {
   display: grid;
   place-items: center;
-  width: 26px;
+  min-width: 26px;
+  padding: 0 5px;
   height: 26px;
   margin-left: 8px;
   align-self: center;
@@ -2679,7 +2680,7 @@ body.in-cutscene .subtitle {
   filter: drop-shadow(0 0 1px #0b1203);
 }
 .crosshair.aiming::before {
-  inset: 3px;
+  inset: calc(3px - 9px * var(--draw, 0) * (1 - var(--draw, 0)) * 4);
   opacity: 0.95;
 }
 /* A hit landed: four strokes snap in round the sight. White for a hit, red when they go
@@ -2727,6 +2728,18 @@ body.in-cutscene .subtitle {
 .hit-marker.critical i {
   height: 3px;
   width: 16px;
+}
+/* To the head: tighter, thicker and orange. */
+.hit-marker.head {
+  color: #ff8a3a;
+  --out: 11px;
+}
+.hit-marker.head i {
+  height: 3px;
+  width: 14px;
+}
+.hit-marker.head b {
+  color: #ffb27a;
 }
 .hit-marker b {
   position: absolute;

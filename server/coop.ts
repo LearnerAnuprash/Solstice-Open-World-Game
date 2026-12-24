@@ -16,6 +16,7 @@ import {
   type TruckState,
 } from '../shared/protocol.ts';
 import { PURSE_PER_RACER, RaceTracker, START_LINE, purse } from '../shared/race.ts';
+import type { WildKind } from '../shared/wildlife.ts';
 import { GUNMAN_GUARD, GUNMAN_KING, type GunmanKind, type Wall } from '../shared/npcs.ts';
 import { Duel, PURSE_PER_FIGHTER, RING, type FighterState } from '../shared/duel.ts';
 import type { Spot } from './gunmen.ts';
@@ -55,6 +56,8 @@ export interface MissionWorld {
   post(kind: GunmanKind, group: string, spots: readonly Spot[], walls?: readonly Wall[]): number[];
   /** How many of a group are on their feet within `radius` of a point. */
   count(group: string, at: { x: number; z: number }, radius: number): number;
+  /** Bring back a kind of animal round a place, when none that will do is left alive. */
+  restock(kind: WildKind, at: { x: number; z: number }, coat?: string): void;
   /** Set a group on these players. */
   sic(group: string, foes: string[], alerted?: boolean): void;
   standing(group: string): number;
@@ -507,6 +510,7 @@ export class CoopMission {
     return (
       !!car &&
       !twoWheeled(car.kind) &&
+      car.kind !== 'horse' &&
       !armored(car.kind) &&
       !flies(car.kind) &&
       near(m, this.job.start, ASSEMBLE)
@@ -762,6 +766,10 @@ export class CoopMission {
       return false;
     this.kills++;
     return true;
+  }
+  /** One of the crew brought down an animal. */
+  felled(beast: { kind: WildKind; coat: string }) {
+    return !this.result && this.phase > 0 && !!this.run?.felled(beast);
   }
   /** One of the server's people fell, by whoever's hand. */
   manDown(i: number) {

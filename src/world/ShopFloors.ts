@@ -428,6 +428,8 @@ export function fitGunShop(
   s.put(vise(), area.maxX - 0.6, 0.92, cz - 1.1, -Math.PI / 2);
   s.slab(m.oakDark, area.maxX - 0.2, 1.75, cz - 2.1, 0.04, 0.95, 2.4);
   for (const z of [-2.7, -1.55]) s.put(tools(), area.maxX - 0.23, 1.8, cz + z, -Math.PI / 2, 1.1);
+  // A hunting bow on the wall, between the workbench and the targets.
+  gun(10, area.maxX - 0.24, 2.1, cz + 0.4, 0);
   gun(3, area.maxX - 0.6, 0.97, cz - 2.4, 0.15, { lay: Math.PI / 2 });
 
   s.poster(PRINTS.target, area.maxX - 0.18, 2.35, cz + 3, 0.95, 0.95, -Math.PI / 2);
@@ -451,6 +453,7 @@ export function fitGunStall(
     const p = at(0, -1.66);
     arms.push({ slot, ...p, y: y + 0.85 + i * 0.4, angle: rotation + Math.PI / 2 });
   }
+  arms.push({ slot: 10, ...at(0.95, -1.62), y: y + 1.35, angle: rotation + Math.PI / 2 });
   for (const [along, slot, scale] of [
     [-0.85, 1, 1.3],
     [-0.35, 4, 1],

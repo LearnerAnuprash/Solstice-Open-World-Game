@@ -6,6 +6,7 @@ import { ECONOMY, parseLoadout } from '../../shared/protocol.js';
 import { PHASE_HOURS } from './Daylight.js';
 import { DEFAULT_OUTFIT, canWear, outfitById } from '../../shared/outfits.js';
 import { homeById } from '../../shared/homes.js';
+import { horseById } from '../../shared/horses.js';
 
 /** Settings kept on this device even when progress lives on the server. */
 const SETTINGS = [
@@ -53,6 +54,7 @@ export class SaveStore {
       ammo: [],
       outfits: [],
       home: null,
+      horse: null,
       playerName: `PLAYER-${Math.floor(Math.random() * 9000 + 1000)}`,
       netServer: 'ws://localhost:8787',
       netRoom: 'bay-city',
@@ -86,6 +88,7 @@ export class SaveStore {
         Object.assign(this.data, parseLoadout(saved.weapons, saved.ammo));
         this.data.outfits = ownedOutfits(saved.outfits);
         this.data.home = homeById(saved.home)?.id ?? null;
+        this.data.horse = horseById(saved.horse)?.id ?? null;
         if (!canWear(this.data.appearance.outfit, this.data.outfits))
           this.data.appearance.outfit = DEFAULT_OUTFIT;
         if (typeof saved.playerName === 'string' && saved.playerName.trim())

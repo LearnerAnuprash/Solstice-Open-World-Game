@@ -1,3 +1,4 @@
+import { HORSES, HORSE_CARS_FROM } from '../../shared/horses.js';
 import { blank, separation } from '../core/Footprint.js';
 import * as THREE from 'three';
 import type { City } from '../world/City.js';
@@ -86,6 +87,12 @@ export class Traffic {
       this.spots.set(car, { x, z, angle: 0 });
     }
     this.hangar(scene);
+    HORSES.forEach((spec, i) => {
+      const horse = new Vehicle(scene, HORSE_CARS_FROM + i, spec.coat, spec, spec.angle, 'horse');
+      horse.parked = true;
+      this.vehicles.push(horse);
+      this.spots.set(horse, { x: spec.x, z: spec.z, angle: spec.angle });
+    });
   }
   /** Aircraft waiting on their stands: the city's, like its parked cars. */
   private hangar(scene: THREE.Scene) {

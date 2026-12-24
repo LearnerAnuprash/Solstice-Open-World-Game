@@ -46,6 +46,7 @@ const BLURBS: Record<number, string> = {
   3: 'A pump gun that owns the room it is standing in.',
   4: 'Small, loud and over before you have finished pulling.',
   5: 'Bolt action under a 4× glass. One breath, one round.',
+  10: 'Laminated limbs and a leather grip. Draw it right back, and nobody hears a thing.',
   6: 'A shoulder tube for cars, and for people who hide behind them.',
 };
 
@@ -123,13 +124,14 @@ export class GunShop {
     const arsenal = this.arsenal!;
     const { slot } = this;
     const weapon = WEAPONS[slot]!;
+    const bow = weapon.kind === 'bow';
     const owned = arsenal.owned.has(slot);
     const mine = owned ? 'It is yours' : null;
     const offers: Offer[] = [
       {
         action: 'gun',
-        label: weapon.magazine ? 'Gun only' : 'The pair',
-        detail: weapon.magazine ? 'Comes empty' : 'Nothing to load',
+        label: bow ? 'Bow only' : weapon.magazine ? 'Gun only' : 'The pair',
+        detail: bow ? 'No arrows' : weapon.magazine ? 'Comes empty' : 'Nothing to load',
         cost: weapon.price ?? 0,
         saving: 0,
         no: mine,
@@ -141,8 +143,10 @@ export class GunShop {
     const kit = kitPrice(slot) ?? 0;
     offers.push({
       action: 'kit',
-      label: 'Gun and 2 magazines',
-      detail: `${packRounds(slot, 2)} rounds, loaded and ready`,
+      label: bow ? 'Bow and 2 sheaves' : 'Gun and 2 magazines',
+      detail: bow
+        ? `${packRounds(slot, 2)} arrows in a quiver`
+        : `${packRounds(slot, 2)} rounds, loaded and ready`,
       cost: kit,
       saving: (weapon.price ?? 0) + packPrice(slot, 2) - kit,
       no: mine,
@@ -157,12 +161,26 @@ export class GunShop {
       offers.push({
         action: 'ammo',
         pack,
-        label: pack === 1 ? '1 magazine' : `${pack} magazines`,
-        detail: sale.rounds ? `${sale.rounds} rounds` : 'You carry all you can',
+        label: bow
+          ? pack === 1
+            ? '1 sheaf'
+            : `${pack} sheaves`
+          : pack === 1
+            ? '1 magazine'
+            : `${pack} magazines`,
+        detail: sale.rounds
+          ? `${sale.rounds} ${bow ? 'arrows' : 'rounds'}`
+          : 'You carry all you can',
         cost: sale.price,
         // Two magazines at once cost less than two bought one at a time.
         saving: whole ? packPrice(slot, 1) * pack - sale.price : 0,
-        no: !owned ? 'For a gun you own' : sale.rounds ? null : 'Full',
+        no: !owned
+          ? bow
+            ? 'For a bow you own'
+            : 'For a gun you own'
+          : sale.rounds
+            ? null
+            : 'Full',
         gun: false,
         magazines: pack,
       });
@@ -185,7 +203,7 @@ export class GunShop {
       !owned
         ? ''
         : weapon.magazine
-          ? `Yours · ${arsenal.rounds(slot)} of ${weapon.magazine + weapon.maxReserve} rounds carried`
+          ? `Yours · ${arsenal.rounds(slot)} of ${weapon.magazine + weapon.maxReserve} ${weapon.kind === 'bow' ? 'arrows' : 'rounds'} carried`
           : 'Yours',
     );
     // How it compares with the rest of the wall.

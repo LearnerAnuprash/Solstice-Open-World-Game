@@ -697,6 +697,162 @@ export class AudioEngine {
       gain.disconnect();
     };
   }
+  /**
+   * An animal's voice: a hoarse buzz through a throat (two resonances), its pitch following
+   * `line` over `length` seconds, `shake` its tremble.
+   */
+  private throat(
+    line: readonly number[],
+    length: number,
+    volume: number,
+    {
+      low = 700,
+      high = 1500,
+      rough = 0.25,
+      shake = 0,
+      rate = 9,
+      at = 0,
+      wave = 'sawtooth' as OscillatorType,
+    } = {},
+  ) {
+    if (!this.context || !this.master || !this.enabled || volume < 0.004) return;
+    const c = this.context,
+      now = c.currentTime + at,
+      end = now + length;
+    const voice = c.createOscillator(),
+      tremble = c.createOscillator(),
+      depth = c.createGain(),
+      breath = c.createBufferSource(),
+      air = c.createGain(),
+      out = c.createGain();
+    voice.type = wave;
+    voice.frequency.setValueCurveAtTime(Float32Array.from(line), now, length);
+    tremble.frequency.value = rate;
+    depth.gain.value = shake;
+    tremble.connect(depth);
+    depth.connect(voice.frequency);
+    breath.buffer = this.noise ??= this.makeNoise(c);
+    breath.loop = true;
+    air.gain.value = rough;
+    breath.connect(air);
+    out.gain.setValueCurveAtTime(
+      Float32Array.from([0.0001, volume, volume * 0.85, volume * 0.6, 0.0001]),
+      now,
+      length,
+    );
+    for (const [frequency, q, share] of [
+      [low, 3, 1],
+      [high, 4, 0.55],
+    ] as const) {
+      const mouth = c.createBiquadFilter(),
+        part = c.createGain();
+      mouth.type = 'bandpass';
+      mouth.frequency.value = frequency;
+      mouth.Q.value = q;
+      part.gain.value = share;
+      voice.connect(mouth);
+      air.connect(mouth);
+      mouth.connect(part);
+      part.connect(out);
+    }
+    out.connect(this.master);
+    for (const source of [voice, tremble, breath]) {
+      source.start(now);
+      source.stop(end);
+    }
+    voice.onended = () => {
+      for (const node of [voice, tremble, breath, depth, air, out]) node.disconnect();
+    };
+  }
+  private readonly earshot = (distance: number, reach = 14) => 1 / (1 + (distance / reach) ** 2);
+  /** A hoof coming down: a hollow clop on paving, a thud on earth. */
+  hoof(distance: number, speed: number, paved: boolean) {
+    const near = this.earshot(distance, 12) * (0.45 + Math.min(1, speed / 14) * 0.55);
+    if (paved) this.burst(0, 0.05, 1150 + Math.random() * 250, 0.75 * near, { q: 5 });
+    this.burst(0, 0.09, 150 + Math.random() * 40, 1.5 * near, { q: 1.2, type: 'lowpass' });
+    if (!paved) this.burst(0.01, 0.07, 480, 0.35 * near, { q: 0.8 });
+  }
+  neigh(distance: number) {
+    const v = 0.55 * this.earshot(distance, 30);
+    this.throat([620, 980, 1080, 900, 760, 560, 380], 1.35, v, {
+      low: 1250,
+      high: 2600,
+      shake: 95,
+      rate: 13,
+      rough: 0.3,
+    });
+  }
+  snort(distance = 2) {
+    const near = this.earshot(distance);
+    for (let i = 0; i < 4; i++) this.burst(i * 0.055, 0.07, 520, 0.7 * near, { q: 0.7 });
+    this.burst(0.05, 0.4, 1500, 0.4 * near, { q: 0.5, sweep: 0.5 });
+  }
+  /** Two fingers in the mouth. */
+  whistle() {
+    this.throat([1500, 2300, 2500], 0.28, 0.3, {
+      low: 2000,
+      high: 2500,
+      rough: 0.12,
+      wave: 'sine',
+    });
+    this.throat([2500, 2550, 1650, 2700], 0.5, 0.32, {
+      at: 0.33,
+      low: 2000,
+      high: 2600,
+      rough: 0.12,
+      wave: 'sine',
+    });
+  }
+  roarOut(distance: number) {
+    const v = 1.5 * this.earshot(distance, 60);
+    this.throat([70, 120, 135, 110, 80, 60], 2.1, v, {
+      low: 320,
+      high: 850,
+      shake: 22,
+      rate: 27,
+      rough: 0.9,
+    });
+    for (let i = 0; i < 3; i++)
+      this.throat([95, 80, 55], 0.5, v * (0.55 - i * 0.13), {
+        at: 2.2 + i * 0.62,
+        low: 280,
+        high: 700,
+        rough: 0.8,
+      });
+  }
+  trumpet(distance: number) {
+    this.throat([330, 560, 720, 690, 740, 520], 1.3, 0.8 * this.earshot(distance, 60), {
+      low: 950,
+      high: 2100,
+      shake: 60,
+      rate: 31,
+      rough: 0.35,
+    });
+  }
+  bark(distance: number) {
+    const v = 0.8 * this.earshot(distance, 18);
+    for (let i = 0; i < 1 + Math.floor(Math.random() * 3); i++)
+      this.throat([330, 480, 290], 0.15, v, { at: i * 0.3, low: 720, high: 1700, rough: 0.5 });
+  }
+  meow(distance: number) {
+    this.throat([520, 780, 820, 700, 520], 0.75, 0.3 * this.earshot(distance, 9), {
+      low: 1150,
+      high: 2700,
+      rough: 0.06,
+    });
+  }
+  purr() {
+    this.throat([27, 27, 25], 1.8, 0.5, { low: 180, high: 420, rough: 0.25 });
+  }
+  bleat(distance: number) {
+    this.throat([390, 420, 400, 360], 0.8, 0.45 * this.earshot(distance, 18), {
+      low: 900,
+      high: 2000,
+      shake: 45,
+      rate: 8,
+      rough: 0.15,
+    });
+  }
   /** One light of a race's countdown; the last is the green one. */
   countdown(go: boolean) {
     this.tone(go ? 880 : 440, go ? 0.8 : 0.25, 0.25, 'square');
@@ -719,6 +875,10 @@ export class AudioEngine {
       if (sample === 'sniper') this.cycleBolt(0.55);
       return;
     }
+    if (weapon.kind === 'bow') {
+      this.bowstring();
+      return;
+    }
     if (weapon.kind === 'sword') {
       this.swing(weapon.damage > 100);
       return;
@@ -731,6 +891,29 @@ export class AudioEngine {
     this.tone(heavy ? 55 : 145, heavy ? 0.2 : 0.08, 0.18, 'sawtooth');
     if (weapon.kind === 'rocket')
       this.burst(0, 0.9, 380, 0.5, { q: 0.6, sweep: 0.4, type: 'lowpass' });
+  }
+  /** A bow let go: the string's twang, and the arrow hissing away. */
+  bowstring() {
+    if (!this.enabled) return;
+    this.tone(196, 0.14, 0.12, 'triangle');
+    this.tone(98, 0.2, 0.1, 'triangle');
+    this.burst(0, 0.05, 1400, 0.3, { q: 1.5 });
+    this.burst(0.03, 0.3, 2600, 0.12, { q: 1.2, sweep: 0.5 });
+  }
+  /** Wood creaking as the string comes back. */
+  bowDraw() {
+    this.burst(0, 0.7, 320, 0.09, { q: 9, sweep: 1.7 });
+  }
+  /** An arrow stopping: a thock in wood or earth, or the wet thud of a body. */
+  arrow(flesh: boolean) {
+    if (flesh) return this.impact('body');
+    this.burst(0, 0.07, 420, 0.4, { q: 2 });
+    this.burst(0.01, 0.16, 900, 0.12, { q: 7 });
+  }
+  /** Steel into a scabbard on the back, or out of it. */
+  sheathe(out: boolean) {
+    this.burst(0.12, 0.26, out ? 1900 : 3000, 0.16, { q: 6, sweep: out ? 1.8 : 0.55 });
+    this.burst(out ? 0.34 : 0.4, 0.05, 1300, 0.18, { q: 3 });
   }
   /** A blade cutting the air: a breathy swish whose pitch rises as it passes. */
   swing(heavy = false) {

@@ -180,7 +180,7 @@ export class HomeSales {
     }
     if (this.pending && elapsed - this.pending.at > CONFIRM) this.pending = null;
     if (!onFoot) return null;
-    if (this.atBed(position, mine)) return { text: 'Rest · restore health', key: 'E' };
+    if (this.atBed(position, mine)) return { text: 'Lie down for a while', key: 'E' };
     const site = this.siteAt(position);
     if (!site) return null;
     const owner = this.ownerOf(site);
