@@ -23,7 +23,13 @@ export type PictogramName =
   | 'peak'
   | 'airport'
   | 'cabin'
-  | 'lookout';
+  | 'lookout'
+  | 'swords'
+  | 'flag'
+  | 'skull'
+  | 'plane'
+  | 'truck'
+  | 'flask';
 
 type Pen = CanvasRenderingContext2D;
 const TAU = Math.PI * 2;
@@ -56,6 +62,97 @@ const DRAW: Record<PictogramName, (c: Pen) => void> = {
   },
   crew(c) {
     star(c, 0.95, 0.4);
+  },
+  /** Two blades crossed. */
+  swords(c) {
+    for (const side of [-1, 1]) {
+      c.save();
+      c.scale(side, 1);
+      c.rotate(-Math.PI / 4);
+      c.beginPath();
+      c.moveTo(0, -1.12);
+      c.lineTo(0.12, -0.9);
+      c.lineTo(0.12, 0.38);
+      c.lineTo(-0.12, 0.38);
+      c.lineTo(-0.12, -0.9);
+      c.closePath();
+      c.fill();
+      c.fillRect(-0.36, 0.42, 0.72, 0.15);
+      c.fillRect(-0.09, 0.6, 0.18, 0.36);
+      c.restore();
+    }
+  },
+  /** A checkered flag. */
+  flag(c) {
+    c.fillRect(-0.75, -0.85, 0.14, 1.7);
+    for (let i = 0; i < 4; i++)
+      for (let j = 0; j < 3; j++)
+        if ((i + j) % 2 === 0) c.fillRect(-0.58 + i * 0.36, -0.8 + j * 0.32, 0.36, 0.32);
+    c.fillRect(-0.58, -0.84, 1.44, 0.07);
+    c.fillRect(-0.58, 0.14, 1.44, 0.07);
+    c.fillRect(0.8, -0.84, 0.07, 1.05);
+  },
+  skull(c) {
+    c.beginPath();
+    c.arc(0, -0.18, 0.66, Math.PI * 0.86, Math.PI * 0.14);
+    c.lineTo(0.38, 0.8);
+    c.lineTo(-0.38, 0.8);
+    c.closePath();
+    c.arc(-0.26, -0.1, 0.19, 0, TAU, true);
+    c.arc(0.26, -0.1, 0.19, 0, TAU, true);
+    c.fill('evenodd');
+  },
+  plane(c) {
+    c.beginPath();
+    c.moveTo(0, -0.95);
+    c.lineTo(0.14, -0.6);
+    c.lineTo(0.14, -0.2);
+    c.lineTo(0.95, 0.28);
+    c.lineTo(0.95, 0.46);
+    c.lineTo(0.14, 0.22);
+    c.lineTo(0.1, 0.62);
+    c.lineTo(0.36, 0.84);
+    c.lineTo(0.36, 0.95);
+    c.lineTo(-0.36, 0.95);
+    c.lineTo(-0.36, 0.84);
+    c.lineTo(-0.1, 0.62);
+    c.lineTo(-0.14, 0.22);
+    c.lineTo(-0.95, 0.46);
+    c.lineTo(-0.95, 0.28);
+    c.lineTo(-0.14, -0.2);
+    c.lineTo(-0.14, -0.6);
+    c.closePath();
+    c.fill();
+  },
+  truck(c) {
+    c.fillRect(-0.95, -0.5, 1.2, 0.85);
+    c.beginPath();
+    c.moveTo(0.32, -0.2);
+    c.lineTo(0.68, -0.2);
+    c.lineTo(0.95, 0.08);
+    c.lineTo(0.95, 0.35);
+    c.lineTo(0.32, 0.35);
+    c.closePath();
+    c.fill();
+    for (const x of [-0.55, 0.6]) {
+      c.beginPath();
+      c.arc(x, 0.45, 0.2, 0, TAU);
+      c.fill();
+    }
+  },
+  flask(c) {
+    c.fillRect(-0.3, -0.92, 0.6, 0.14);
+    c.beginPath();
+    c.moveTo(-0.2, -0.78);
+    c.lineTo(0.2, -0.78);
+    c.lineTo(0.2, -0.2);
+    c.lineTo(0.75, 0.75);
+    c.quadraticCurveTo(0.78, 0.92, 0.6, 0.92);
+    c.lineTo(-0.6, 0.92);
+    c.quadraticCurveTo(-0.78, 0.92, -0.75, 0.75);
+    c.lineTo(-0.2, -0.2);
+    c.closePath();
+    c.fill();
   },
   player(c) {
     c.beginPath();

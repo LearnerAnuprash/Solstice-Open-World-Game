@@ -63,7 +63,11 @@ export type Action =
   | 'players'
   | 'jobs'
   | 'emote'
-  | 'passenger';
+  | 'passenger'
+  /** Z: a kick. */
+  | 'kick'
+  /** T: the next way of using a sword, or in a taxi, fares on and off. */
+  | 'style';
 export interface Controls {
   throttle: number;
   steer: number;
@@ -87,6 +91,8 @@ export interface SaveData {
   /** Ids of finished story missions. */
   missions: string[];
   voice: 'speech' | 'babble' | 'off';
+  /** Voice chat online: an open microphone unless the player chose otherwise. */
+  voiceChat: 'open' | 'push' | 'listen' | 'off';
   /** Mouse look speed, and the share of it kept while aiming. */
   sensitivity: number;
   aimSensitivity: number;

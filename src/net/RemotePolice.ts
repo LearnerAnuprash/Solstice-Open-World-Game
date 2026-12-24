@@ -7,7 +7,7 @@ import { WEAPONS } from '../game/Weapons.js';
 import { crowdAppearance } from '../core/Appearance.js';
 import { angleDelta, damp } from '../core/math.js';
 import type { ReferenceAssets } from '../assets/ReferenceAssets.js';
-import { OFFICER_KITS, POLICE_KINDS } from '../../shared/police.js';
+import { OFFICER_KITS, POLICE_KINDS, policeFlies } from '../../shared/police.js';
 import { COP_CAR, COP_OFFICER, type CopSnapshot } from '../../shared/protocol.js';
 
 interface Pose {
@@ -65,8 +65,12 @@ export class RemotePolice {
       if (!cruiser) {
         const car = new Vehicle(this.scene, this.nextId++, 0xffffff, { x, z }, angle, kind);
         car.position.y = y;
-        car.siren = true;
+        car.siren = !policeFlies(kind);
         car.remote = true;
+        if (car.air) {
+          car.air.grounded = false;
+          car.air.power = 1;
+        }
         this.assets?.dressVehicle(car);
         cruiser = { car, target };
         this.cars[i] = cruiser;
@@ -138,6 +142,23 @@ export class RemotePolice {
       car.position.z += (target.z - car.position.z) * rate;
       car.angle += angleDelta(car.angle, target.angle) * rate;
       car.speed = damp(car.speed, target.speed, 6, dt);
+      if (car.air) {
+        // Up there it leans the way it is going and turning.
+        const moved = car.position.y - car.previousPosition.y;
+        const turning = angleDelta(car.angle, target.angle);
+        const jet = car.kind === 'policejet';
+        car.parked = false;
+        car.air.pitch = damp(
+          car.air.pitch,
+          jet ? Math.atan2(moved / Math.max(dt, 1e-3), Math.max(20, car.speed)) : -0.16,
+          3,
+          dt,
+        );
+        car.air.roll = damp(car.air.roll, Math.max(-1.2, Math.min(1.2, turning * 3)), 3, dt);
+        car.air.pose();
+        car.animate(dt);
+        continue;
+      }
       if (car.bike) car.parked = Math.abs(target.speed) < 0.3;
       car.orient((x, z) => ground(x, z, car.position.y + 0.5));
       car.animate(dt);

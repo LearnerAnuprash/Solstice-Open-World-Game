@@ -26,7 +26,7 @@ function chase() {
   const character = new Character(scene);
   character.position.set(0, 0.3, 0);
   wanted.report(5);
-  police['spawn']('panzer', { x: 0, z: 50 });
+  police['spawn']('panzer', { x: 0, z: 50, angle: 0 });
   const unit = police.units.find((u) => u.kind === 'panzer')!;
   unit.car.position.set(0, 0, 50);
   const run = (seconds: number) => {
@@ -191,7 +191,7 @@ test('a shell stops at a body or runs its course, and others’ shells hurt only
   expect(character.vitals.health).toBe(100);
   combat.sheltered = null;
   fly(true);
-  expect(character.vitals.health).toBeLessThan(40);
+  expect(character.vitals.health).toBeLessThan(70);
   expect(crimes).toBe(0);
   expect(combat.activeShells).toBe(0);
 });

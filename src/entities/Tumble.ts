@@ -3,7 +3,11 @@ import { clamp } from '../core/math.js';
 import type { Position2D } from '../core/types.js';
 
 /** Seconds it takes to get back up off the ground. */
-export const RISE = 1.15;
+export const RISE = 0.9;
+/** A roll out of a car: seconds on the ground, whole turns, and how fast it starts (m/s). */
+const SPILL = 0.95,
+  SPILL_TURNS = 2,
+  SPILL_SPEED = 5.4;
 /** Seconds from standing to flat on the ground, without being thrown. */
 const FALL = 0.62;
 const GRAVITY = 15;
@@ -16,8 +20,11 @@ export interface TumbleOptions {
   lift?: number;
   /** Whole turns made in the air. */
   flips?: number;
-  /** Dive rolls along the ground instead of a fall: out of a moving car. */
-  rolls?: number;
+  /**
+   * Rolling over sideways along the ground, to their left (−1) or right (1), lying along
+   * `heading`: out of a moving car.
+   */
+  spill?: { side: 1 | -1; heading: number };
   /** Seconds spent on the ground before getting up. */
   lie?: number;
   /** Never gets up. */
@@ -29,6 +36,8 @@ export interface TumblePose {
   clip: string;
   time: number;
   pitch: number;
+  /** Turned over about the length of the body. */
+  roll?: number;
 }
 
 /**
@@ -51,9 +60,7 @@ export class Tumble {
   private vy: number;
   private readonly flight: number;
   private readonly flips: number;
-  /** Rolls over the shoulder, and how long each takes. */
-  private readonly rolls: number;
-  private readonly rollTime: number;
+  private readonly spill: TumbleOptions['spill'];
   private lie: number;
   dead: boolean;
   /** Set for one step when the body meets the ground, with how hard it landed. */
@@ -64,15 +71,11 @@ export class Tumble {
     this.vy = options.lift ?? 0;
     this.flight = (2 * this.vy) / GRAVITY;
     this.flips = this.flight > 0.45 ? (options.flips ?? 0) : 0;
-    this.lie = options.lie ?? 1;
+    this.lie = options.lie ?? 0.5;
     this.dead = options.dead ?? false;
-    this.rolls = options.rolls ?? 0;
-    // Fast out of the car, slower as the road takes the speed off.
-    this.rollTime = Math.max(0.42, 0.85 - this.speed * 0.02);
-    // Struck bodies land on their backs; someone rolling goes head first.
-    this.heading = this.rolls
-      ? Math.atan2(-options.vx, -options.vz)
-      : Math.atan2(options.vx, options.vz);
+    this.spill = options.spill;
+    // Struck bodies land on their backs, the way they were hit.
+    this.heading = this.spill?.heading ?? Math.atan2(options.vx, options.vz);
     if (this.vy > 0) this.stage = 'air';
   }
   /** Off their feet: true until they are up again. */
@@ -129,16 +132,16 @@ export class Tumble {
       }
     } else if (this.stage === 'slide') {
       const speed = this.speed;
-      const drag = this.rolls ? 2.5 + speed * 0.75 : 4 + speed * 0.9;
+      // Rolling, the speed goes evenly until the last turn is done.
+      const drag = this.spill ? SPILL_SPEED / SPILL : 4 + speed * 0.9;
       const slower = Math.max(0, speed - drag * dt);
       const keep = speed > 0 ? slower / speed : 0;
       this.vx *= keep;
       this.vz *= keep;
-      if (this.rolls && this.time >= this.rolls * this.rollTime) {
-        // Out of a slow car they come up on their feet; out of a fast one, flat first.
+      if (this.spill && this.time >= SPILL) {
         this.vx = this.vz = 0;
-        this.enter(this.lie > 0 || this.dead ? 'lying' : 'rising');
-      } else if (!this.rolls && slower < 0.05 && this.time > FALL) {
+        this.enter(this.dead ? 'lying' : 'rising');
+      } else if (!this.spill && slower < 0.05 && this.time > FALL) {
         this.vx = this.vz = 0;
         this.enter('lying');
       }
@@ -150,25 +153,22 @@ export class Tumble {
   get fallen() {
     if (this.stage === 'done') return 0;
     if (this.stage === 'rising') return 1 - clamp(this.staged / (RISE * 0.6), 0, 1);
-    return clamp(this.time / (this.flight ? 0.3 : FALL), 0, 1);
+    return clamp(this.time / (this.spill ? 0.24 : this.flight ? 0.3 : FALL), 0, 1);
   }
   pose(out: TumblePose): TumblePose {
+    out.roll = 0;
     if (this.stage === 'rising') {
       out.clip = 'Roll';
       out.time = 0.72 + clamp(this.staged / RISE, 0, 1) * 0.74;
       out.pitch = 0;
       return out;
     }
-    if (this.rolls && this.stage !== 'lying') {
-      // Tucked over the shoulder, again and again: the middle of the roll clip, looped.
-      const turn = (this.time / this.rollTime) % 1;
-      out.clip = 'Roll';
-      out.time = 0.24 + turn * 0.5;
-      // The clip turns once by itself between those moments.
-      out.pitch = 0;
-      return out;
-    }
     const over = this.fallen;
+    if (this.spill && this.stage !== 'lying') {
+      // Over and over like a log, quickest at the start, coming to rest on the last turn.
+      const t = clamp(this.time / SPILL, 0, 1);
+      out.roll = -this.spill.side * Math.PI * 2 * SPILL_TURNS * (1 - (1 - t) ** 1.7);
+    }
     out.clip = 'Death01';
     // The clip buckles at the knees for a while first; a body that is struck does not.
     out.time = this.flight ? 0.72 + over * 0.6 : 0.42 + over * 0.95;
@@ -176,6 +176,15 @@ export class Tumble {
     out.pitch = this.flips * Math.PI * 2 * turn;
     return out;
   }
+}
+
+/** Out of a car heading `heading`, by this side's door: they roll away from it and stop. */
+export function spillOut(heading: number, side: 1 | -1) {
+  return new Tumble({
+    vx: Math.cos(heading) * side * SPILL_SPEED,
+    vz: -Math.sin(heading) * side * SPILL_SPEED,
+    spill: { side, heading },
+  });
 }
 
 /** How hard a car at `speed` throws whoever it hits, and how long they stay down. */
@@ -190,7 +199,8 @@ export function thrownByCar(speed: number, dx: number, dz: number, dead: boolean
     // A slow bump only knocks people over; from about 25 km/h they come off the ground.
     lift: v < 7 ? 0 : Math.min(7.6, 1.4 + (v - 7) * 0.34),
     flips: v > 24 ? 2 : v > 13 ? 1 : 0,
-    lie: v < 7 ? 0.7 + v * 0.12 : Math.min(7, 1.2 + v * 0.22),
+    // Down for a moment, not a nap: even the worst of them stirs within two seconds.
+    lie: v < 7 ? 0.25 + v * 0.05 : Math.min(1.9, 0.5 + v * 0.05),
     dead,
   });
 }
@@ -198,6 +208,7 @@ export function thrownByCar(speed: number, dx: number, dz: number, dead: boolean
 /**
  * Place a body turned head over heels by `pitch`, about its own middle rather than its feet.
  * `fallen` is how far over it already is, since a body on its back has its middle elsewhere.
+ * `roll` turns someone lying down over about their own length.
  */
 export function placeBody(
   root: THREE.Object3D,
@@ -207,9 +218,18 @@ export function placeBody(
   angle: number,
   pitch = 0,
   fallen = 0,
+  roll = 0,
 ) {
-  root.rotation.set(pitch, angle, 0, 'YXZ');
+  root.rotation.set(pitch, angle, roll, 'YXZ');
   root.position.set(x, y, z);
+  if (roll) {
+    // About the middle of the body, a hand's breadth off the ground, clear of the road.
+    const middle = 0.17,
+      over = Math.sin(roll) * middle;
+    root.position.x += Math.cos(angle) * over;
+    root.position.z -= Math.sin(angle) * over;
+    root.position.y += middle * (1 - Math.cos(roll)) + 0.06 * Math.abs(Math.sin(roll));
+  }
   if (!pitch) return;
   const up = 0.95 - 0.75 * fallen,
     back = 0.55 * fallen;

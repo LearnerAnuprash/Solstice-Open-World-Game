@@ -18,6 +18,7 @@ export function rig(stages: readonly Stage[], people = 2, extra: Partial<Job> = 
     riding: null,
     dead: false,
     drilling: false,
+    health: 100,
   }));
   const cars = new Map<string, CarInfo>();
   const gunmen = new GunmenSim(() => 0.5);

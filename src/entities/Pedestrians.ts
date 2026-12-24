@@ -10,7 +10,7 @@ import type { Position2D } from '../core/types.js';
 import type { PedEvent } from '../../shared/protocol.js';
 import { BRAWL_FIELDS, pocketsOf } from '../../shared/npcs.js';
 import { UNIFORMS, type OutfitStyle } from '../../shared/outfits.js';
-import { ELBOW_ROOM, MOVES, type MeleeMove } from '../game/Melee.js';
+import { ELBOW_ROOM, brawlBlow, type MeleeMove } from '../game/Melee.js';
 import { angleDelta, clamp } from '../core/math.js';
 import { Tumble, thrownByCar, type TumblePose } from './Tumble.js';
 
@@ -339,13 +339,14 @@ export class Pedestrians {
     }
     if (fling) walker.tumble = thrownByCar(fling, dx, dz, dead);
     else if (dead && walker.tumble?.active) walker.tumble.die();
-    else if (dead || damage >= 60 || (walker.health < 25 && !walker.tumble)) {
-      // Knocked over the way the blow went, harder for a heavier one.
+    else if (dead) {
+      // Only the dead go down to a bullet or a blow, the way it was going, harder for a
+      // heavier one. The living flinch and carry on.
       const push = Math.min(3.2, 0.8 + damage / 45),
         length = Math.hypot(dx, dz);
       const ax = length ? dx / length : Math.sin(walker.angle),
         az = length ? dz / length : Math.cos(walker.angle);
-      walker.tumble = new Tumble({ vx: ax * push, vz: az * push, lie: 1 + damage / 60, dead });
+      walker.tumble = new Tumble({ vx: ax * push, vz: az * push, dead });
     } else if (!walker.tumble)
       walker.flinch = { clip: damage > 30 ? 'Hit_Chest' : 'Hit_Head', time: 0 };
     walker.down = walker.tumble ? walker.tumble.remaining : 0;
@@ -656,8 +657,10 @@ export class Pedestrians {
       this.face(walker, toward, dt * 10);
       if (before < move.hit && walker.swing.time >= move.hit) {
         // Close enough, and roughly in front: it lands.
-        if (distance < 1.55 && Math.abs(angleDelta(walker.angle, toward)) < 0.9 && !foe.driving)
-          this.events.punch?.(walker, move === MOVES.cross ? 11 : 7, move === MOVES.cross);
+        if (distance < 1.55 && Math.abs(angleDelta(walker.angle, toward)) < 0.9 && !foe.driving) {
+          const { damage, heavy } = brawlBlow(walker.attacks);
+          this.events.punch?.(walker, damage, heavy);
+        }
       }
       if (walker.swing.time >= move.end) walker.swing = null;
       return;
@@ -688,9 +691,22 @@ export class Pedestrians {
     this.face(walker, toward, dt * 10);
     if (distance < 1.35 && walker.wait <= 0 && !foe.driving) {
       walker.attacks++;
-      walker.swing = { move: walker.attacks % 3 ? MOVES.jab : MOVES.cross, time: 0.05 };
-      walker.wait = walker.attacks % 3 ? 0.55 : 1.15;
+      const { move, wait } = brawlBlow(walker.attacks);
+      walker.swing = { move, time: 0.05 };
+      walker.wait = wait;
     }
+  }
+  /** Their blow was parried: whoever threw it, by (x, z), is flung open for a moment. */
+  stagger(x: number, z: number) {
+    for (const walker of this.walkers) {
+      if (walker.away || walker.health <= 0 || Math.hypot(walker.x - x, walker.z - z) > 0.8)
+        continue;
+      walker.swing = null;
+      walker.flinch = { clip: 'Hit_Chest', time: 0 };
+      walker.wait = 1.4;
+      return true;
+    }
+    return false;
   }
   /** What another player's game says someone is doing. */
   private follow(walker: Walker, dt: number) {
@@ -754,8 +770,7 @@ export class Pedestrians {
         if (mode === 2) {
           walker.recoil = 0.16;
           this.events.shot?.(walker, false, 0, false);
-        } else if (mode === 1)
-          walker.swing = { move: attacks % 3 ? MOVES.jab : MOVES.cross, time: 0.05 };
+        } else if (mode === 1) walker.swing = { move: brawlBlow(attacks).move, time: 0.05 };
       }
       walker.attacks = attacks;
     }
@@ -836,7 +851,7 @@ export class Pedestrians {
       if (out >= 1) {
         // Thrown clear of the car, onto the road.
         walker.drag = null;
-        walker.tumble = new Tumble({ vx: (vx / length) * 2.6, vz: (vz / length) * 2.6, lie: 0.9 });
+        walker.tumble = new Tumble({ vx: (vx / length) * 2.6, vz: (vz / length) * 2.6, lie: 0.4 });
       }
       return;
     }
@@ -922,8 +937,15 @@ export class Pedestrians {
     if (i >= this.count && walker.mood === 'calm' && distance2D(walker, player) > 120)
       this.renew(walker, i);
   }
+  private hide(i: number) {
+    const nowhere = new THREE.Matrix4().makeScale(0, 0, 0);
+    for (const mesh of [this.body, this.head, this.hair]) mesh.setMatrixAt(i, nowhere);
+    for (const mesh of [this.legs, this.arms])
+      for (const k of [0, 1]) mesh.setMatrixAt(i * 2 + k, nowhere);
+  }
   /** The plain instanced figures, for when the detailed people are not loaded. */
   private draw(walker: Walker, i: number, vehicleSpeed: number) {
+    if (walker.health <= 0 && walker.hurtTime > 16) return this.hide(i);
     const swing = Math.sin(walker.phase) * (Math.abs(vehicleSpeed) > 5 ? 0.8 : 0.4);
     this.pose(this.body, i, walker, 0, 1.15, 0);
     this.pose(this.head, i, walker, 0, 1.65, 0);

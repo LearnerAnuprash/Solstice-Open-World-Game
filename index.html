@@ -330,10 +330,9 @@
           <p class="gate-eyebrow" id="menu-eyebrow">BAY CITY IS OPEN</p>
           <h1 id="menu-title">MAIN MENU</h1>
           <nav class="menu-list" aria-label="Main menu">
-            <button id="menu-play" class="menu-item primary" type="button" disabled>
+            <button id="menu-play" class="menu-item primary ready" type="button">
               <span class="menu-label">ENTER GAME</span
-              ><span class="menu-detail" id="menu-play-detail">Building the city…</span
-              ><span class="menu-meter" aria-hidden="true"><i id="menu-play-meter"></i></span>
+              ><span class="menu-detail" id="menu-play-detail">Choose a world and join it</span>
             </button>
             <button id="menu-settings" class="menu-item" type="button">
               <span class="menu-label">SETTINGS</span
@@ -389,6 +388,43 @@
           </button>
           <h1>SETTINGS</h1>
           <div class="settings-mount" id="menu-settings-mount"></div>
+          <p id="menu-settings-note" class="menu-note" role="status"></p>
+        </section>
+        <section class="gate-panel menu-panel hidden" id="menu-worlds">
+          <button id="worlds-back" type="button" class="gate-back">
+            <svg><use href="#i-arrow-left" /></svg>Main menu
+          </button>
+          <h1>CHOOSE A WORLD</h1>
+          <p id="worlds-waiting" class="menu-note" role="status">Looking for worlds…</p>
+          <article id="world-card" class="world-card hidden">
+            <div class="world-art">
+              <img
+                src="/src/ui/art/city-sunset.webp"
+                alt="Downtown Bay City at sunset"
+                width="944"
+                height="400"
+                decoding="async"
+              />
+              <span class="world-kind">PUBLIC</span>
+            </div>
+            <div class="world-body">
+              <div>
+                <h2 id="world-name">Bay City</h2>
+                <p class="world-live"><i></i><span id="world-players"></span></p>
+              </div>
+              <button id="world-join" class="world-join" type="button">JOIN</button>
+            </div>
+            <p class="world-about">
+              Open to everyone. Your cash, weapons, clothes and level come with you.
+              <span id="world-voice"></span>
+            </p>
+          </article>
+          <div id="worlds-down" class="world-down hidden">
+            <p>The worlds could not be reached. Check your connection.</p>
+            <button id="worlds-retry" type="button" class="menu-link">Try again</button>
+          </div>
+          <p id="worlds-error" class="gate-error" role="alert"></p>
+          <p class="world-soon">Custom worlds are coming later.</p>
         </section>
       </div>
     </main>
@@ -427,7 +463,8 @@
           <p>Your username</p>
           <p>Your character, where you are and what you do in the world</p>
           <p>What you write in chat</p>
-          <p>Your voice, only while voice chat is on and they are near you or in your crew</p>
+          <p>Your voice, while your microphone is open and they are near you or in your crew</p>
+          <p>Your browser asks you before the game can use the microphone</p>
 
           <h3>WHAT WE NEVER DO</h3>
           <p>Sell your information</p>
@@ -453,7 +490,7 @@
           <h3>YOUR CHOICES</h3>
           <p>Ask for a copy of your data at any time</p>
           <p>Ask us to delete your account and everything in it</p>
-          <p>Turn voice chat off in Settings</p>
+          <p>Close your microphone, or turn voice chat off, in Settings</p>
 
           <h3>CONTACT</h3>
           <p>Write to the address that sends your sign-in codes</p>
@@ -699,7 +736,17 @@
         </div>
       </div>
       <div id="crosshair" class="crosshair hidden" aria-hidden="true"><i></i></div>
-      <div id="hit-marker" class="hit-marker hidden" aria-hidden="true"></div>
+      <div id="hit-marker" class="hit-marker hidden" aria-hidden="true">
+        <i></i><i></i><i></i><i></i><b id="hit-xp"></b>
+      </div>
+      <div id="hurt" class="hurt" aria-hidden="true"><i id="hurt-arc" class="hidden"></i></div>
+      <div id="charge" class="charge hidden" aria-hidden="true">
+        <span id="charge-fill"></span><i></i>
+      </div>
+      <div id="flourish" class="flourish hidden" aria-hidden="true"></div>
+      <div id="air-threat" class="air-threat hidden" role="alert">
+        <i></i><b id="air-threat-text">LOCKING ON</b><small><kbd>F</kbd> Flares</small>
+      </div>
 
       <div class="hud-help">
         <div id="interaction" class="help-box hidden" role="status">
@@ -797,6 +844,17 @@
         </div>
       </div>
 
+      <div id="taxi" class="taxi-meter hidden" role="status">
+        <span class="taxi-lamp">TAXI</span>
+        <div>
+          <b id="taxi-title"></b><span id="taxi-place"></span>
+          <div id="taxi-tip" class="hud-bar taxi-tip" title="Tip">
+            <span id="taxi-tip-bar"></span>
+          </div>
+        </div>
+        <p><strong id="taxi-fare"></strong><small id="taxi-streak"></small></p>
+        <small class="taxi-key"><kbd>T</kbd> Off duty</small>
+      </div>
       <div id="race" class="race hidden" role="status">
         <div class="race-top">
           <strong id="race-place">1st</strong><span id="race-field"></span>
@@ -805,6 +863,40 @@
         <ol id="race-list" class="race-list"></ol>
         <p id="race-closing" class="race-closing hidden"></p>
         <small><kbd>R</kbd> Back on the road</small>
+      </div>
+      <aside id="briefing" class="briefing hidden" role="status" aria-labelledby="briefing-title">
+        <header>
+          <span id="briefing-icon" class="briefing-icon"></span>
+          <div>
+            <small id="briefing-place"></small>
+            <h3 id="briefing-title"></h3>
+          </div>
+        </header>
+        <p id="briefing-tagline"></p>
+        <div class="briefing-pay">
+          <strong id="briefing-pay"></strong><small id="briefing-note"></small>
+        </div>
+        <p class="briefing-facts"><span id="briefing-xp"></span><span id="briefing-time"></span></p>
+        <ul id="briefing-crew" class="briefing-crew"></ul>
+        <div id="briefing-act" class="briefing-act">
+          <small id="briefing-need"></small>
+          <p><kbd id="briefing-key">E</kbd><b id="briefing-action"></b></p>
+        </div>
+      </aside>
+      <div id="mission-title" class="mission-title hidden" role="status">
+        <span id="mission-title-icon"></span>
+        <small id="mission-title-over"></small>
+        <strong id="mission-title-name"></strong>
+        <p id="mission-title-detail"></p>
+        <em id="mission-title-next"></em>
+      </div>
+      <div id="duel" class="duel hidden" role="status">
+        <div id="duel-left" class="duel-side"></div>
+        <div class="duel-middle"><b id="duel-clock"></b><small id="duel-round"></small></div>
+        <div id="duel-right" class="duel-side"></div>
+      </div>
+      <div id="duel-call" class="duel-call hidden" role="status">
+        <strong id="duel-call-title"></strong><span id="duel-call-detail"></span>
       </div>
       <div id="race-warning" class="race-warning hidden" role="alert">
         <strong id="race-warning-title">WRONG WAY</strong><span id="race-warning-detail"></span>
@@ -900,11 +992,23 @@
               </div>
               <div>
                 <dt>Right mouse</dt>
-                <dd>Aim · sniper scope · guard with a blade or fists</dd>
+                <dd>Aim · sniper scope · guard; raise it just in time to parry</dd>
               </div>
               <div>
-                <dt>Left mouse · F</dt>
-                <dd>Fire · strike (hold for a combo)</dd>
+                <dt>Left mouse</dt>
+                <dd>Fire · strike (hold and let go in the gold for a critical blow)</dd>
+              </div>
+              <div>
+                <dt>Z</dt>
+                <dd>Kick</dd>
+              </div>
+              <div>
+                <dt>T</dt>
+                <dd>Sword style · taxi duty in a cab</dd>
+              </div>
+              <div>
+                <dt>F</dt>
+                <dd>Strike · flares in an aircraft</dd>
               </div>
               <div>
                 <dt>X</dt>
@@ -1031,9 +1135,9 @@
         <label class="setting" for="voice-chat-mode"
           ><span>Voice chat</span
           ><select id="voice-chat-mode">
-            <option value="listen">Listen only</option>
-            <option value="push">Push to talk · hold V</option>
             <option value="open">Open microphone</option>
+            <option value="push">Push to talk · hold V</option>
+            <option value="listen">Listen only</option>
             <option value="off">Off</option>
           </select></label
         >
@@ -1050,41 +1154,86 @@
       <p class="settings-note" id="save-status">Progress saves automatically on this device.</p>
     </div>
 
-    <section id="gun-shop" class="sheet-overlay side hidden" aria-labelledby="shop-name">
-      <div class="sheet shop-sheet">
-        <header class="sheet-head">
-          <div>
-            <small>GUN SHOP</small>
-            <h2 id="shop-name">BAY CITY ARMS</h2>
-          </div>
-          <div class="shop-cash"><small>CASH</small><b id="shop-cash">$0</b></div>
-        </header>
-        <ul id="shop-list" class="shop-list"></ul>
-        <footer class="sheet-foot">
-          <span
-            >Guns come empty and are yours to keep. Ammo sells by the magazine; two at once, or a
-            gun with two, cost less.</span
-          ><button id="shop-close" type="button" class="sheet-button">CLOSE <kbd>Esc</kbd></button>
-        </footer>
+    <section id="gun-shop" class="showroom hidden" role="dialog" aria-labelledby="shop-name">
+      <header class="showroom-head">
+        <h2 id="shop-name">BAY CITY ARMS</h2>
+        <button id="shop-close" type="button" class="showroom-close">Leave <kbd>Esc</kbd></button>
+      </header>
+      <div id="shop-stage" class="showroom-stage">
+        <button
+          id="shop-prev"
+          type="button"
+          class="stage-arrow back"
+          aria-label="Previous gun"
+        ></button>
+        <button id="shop-next" type="button" class="stage-arrow on" aria-label="Next gun"></button>
       </div>
+      <aside class="showroom-panel">
+        <p class="showroom-cash">You have <b id="shop-cash">$0</b></p>
+        <h3 id="shop-gun"></h3>
+        <p id="shop-blurb"></p>
+        <p id="shop-owned" class="showroom-owned"></p>
+        <dl class="showroom-stats">
+          <div id="stat-damage">
+            <dt>Damage</dt>
+            <dd id="stat-damage-value"></dd>
+          </div>
+          <div id="stat-range">
+            <dt>Range</dt>
+            <dd id="stat-range-value"></dd>
+          </div>
+          <div id="stat-rate">
+            <dt>Rate</dt>
+            <dd id="stat-rate-value"></dd>
+          </div>
+          <div id="stat-magazine">
+            <dt>Magazine</dt>
+            <dd id="stat-magazine-value"></dd>
+          </div>
+        </dl>
+        <div id="shop-offers" class="showroom-offers"></div>
+        <button id="shop-buy" type="button" class="showroom-buy">Buy</button>
+      </aside>
+      <ul id="shop-list" class="showroom-strip"></ul>
     </section>
 
-    <section id="clothes-rack" class="sheet-overlay side hidden" aria-labelledby="rack-name">
-      <div class="sheet shop-sheet">
-        <header class="sheet-head">
-          <div>
-            <small>CLOTHES SHOP</small>
-            <h2 id="rack-name">THREADS</h2>
-          </div>
-          <div class="shop-cash"><small>CASH</small><b id="rack-cash">$0</b></div>
-        </header>
-        <ul id="rack-list" class="shop-list"></ul>
-        <footer class="sheet-foot">
-          <span id="rack-note"
-            >Pick an outfit to try it on. The clothes you buy are yours to wear again here.</span
-          ><button id="rack-close" type="button" class="sheet-button">CLOSE <kbd>Esc</kbd></button>
-        </footer>
+    <section
+      id="clothes-rack"
+      class="showroom clothes hidden"
+      role="dialog"
+      aria-labelledby="rack-name"
+    >
+      <header class="showroom-head">
+        <h2 id="rack-name">THREADS</h2>
+        <button id="rack-close" type="button" class="showroom-close">Leave <kbd>Esc</kbd></button>
+      </header>
+      <div id="rack-stage" class="showroom-stage">
+        <button
+          id="rack-prev"
+          type="button"
+          class="stage-arrow back"
+          aria-label="Previous outfit"
+        ></button>
+        <button
+          id="rack-next"
+          type="button"
+          class="stage-arrow on"
+          aria-label="Next outfit"
+        ></button>
+        <div class="stage-faces">
+          <button type="button" data-face="front" aria-pressed="false">Front</button>
+          <button type="button" data-face="turn" aria-pressed="true">Turning</button>
+          <button type="button" data-face="back" aria-pressed="false">Back</button>
+        </div>
       </div>
+      <aside class="showroom-panel">
+        <p class="showroom-cash">You have <b id="rack-cash">$0</b></p>
+        <h3 id="rack-outfit"></h3>
+        <p id="rack-blurb"></p>
+        <p id="rack-price" class="showroom-price"></p>
+        <button id="rack-buy" type="button" class="showroom-buy">Buy</button>
+      </aside>
+      <ul id="rack-list" class="showroom-strip"></ul>
     </section>
 
     <section
@@ -1115,9 +1264,46 @@
           </div>
           <button id="close-jobs" type="button" class="sheet-button">CLOSE <kbd>J</kbd></button>
         </header>
-        <p id="jobs-note" class="sheet-text">
-          Invite players into your crew from the player list (P), then meet at a ★ marker.
-        </p>
+        <ol id="team-steps" class="team-steps">
+          <li>Get together</li>
+          <li>Register</li>
+          <li>Play</li>
+        </ol>
+        <p id="jobs-note" class="sheet-text"></p>
+        <ul id="team-members" class="team-members"></ul>
+        <div class="team-actions">
+          <button id="team-accept" type="button" class="sheet-button hidden"></button>
+          <button id="team-invite" type="button" class="sheet-button">
+            INVITE PLAYERS <kbd>P</kbd>
+          </button>
+        </div>
+        <form id="team-form" class="team-form hidden" autocomplete="off">
+          <label for="team-name">TEAM NAME</label>
+          <div>
+            <input id="team-name" type="text" spellcheck="false" aria-describedby="team-hint" />
+            <button id="team-idea" type="button" class="sheet-button">ANOTHER</button>
+            <button id="team-register" type="submit" class="sheet-button strong">REGISTER</button>
+          </div>
+          <small id="team-hint"></small>
+        </form>
+        <dl id="team-run" class="team-run hidden">
+          <div>
+            <dt>MISSIONS</dt>
+            <dd id="team-done"></dd>
+          </div>
+          <div>
+            <dt>IN A ROW</dt>
+            <dd id="team-chain"></dd>
+          </div>
+          <div>
+            <dt>PAY</dt>
+            <dd id="team-bonus"></dd>
+          </div>
+          <div>
+            <dt>ROUND BONUS</dt>
+            <dd id="team-round"></dd>
+          </div>
+        </dl>
         <ul id="job-list" class="row-list job-list"></ul>
         <button id="quit-job" type="button" class="sheet-button danger hidden">
           CALL OFF THE MISSION
@@ -1133,6 +1319,32 @@
       <div class="loading-track"><div></div></div>
       <p id="loading-message">Warming up the streets…</p>
     </div>
+    <section id="entering" class="entering hidden" aria-labelledby="entering-world">
+      <img class="entering-art" src="/src/ui/art/city-dusk.webp" alt="" decoding="async" />
+      <div class="entering-head">
+        <p>ENTERING</p>
+        <h2 id="entering-world">Bay City</h2>
+        <ol id="entering-steps" class="entering-steps"></ol>
+      </div>
+      <div class="entering-foot">
+        <p id="entering-tip" class="entering-tip"></p>
+        <div class="entering-status">
+          <span id="entering-now" role="status">Getting ready…</span>
+          <b><span id="entering-percent">0</span><small>%</small></b>
+        </div>
+        <div
+          id="entering-meter"
+          class="entering-meter"
+          role="progressbar"
+          aria-label="Loading"
+          aria-valuemin="0"
+          aria-valuemax="100"
+          aria-valuenow="0"
+        >
+          <i id="entering-bar"></i><span class="entering-shine"></span>
+        </div>
+      </div>
+    </section>
     <div id="error" class="sheet-overlay hidden" role="alertdialog" aria-labelledby="error-title">
       <div class="sheet error-sheet">
         <small>SOMETHING WENT WRONG</small>

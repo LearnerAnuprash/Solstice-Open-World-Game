@@ -1,3 +1,4 @@
+import { layoutPlates, Nameplate } from './Nameplate.js';
 import * as THREE from 'three';
 import { Avatar } from '../entities/Avatar.js';
 import { Vehicle } from '../entities/Vehicle.js';
@@ -6,12 +7,13 @@ import { isVehicleKind } from '../entities/VehicleTypes.js';
 import { EMOTES, isEmote } from '../entities/Emotes.js';
 import { weaponModel, releaseWeapon } from '../entities/WeaponModel.js';
 import { FISTS, WEAPONS } from '../game/Weapons.js';
-import { MeleeReplay, meleeWeapon } from '../game/Melee.js';
+import { movePose, MeleeReplay, meleeWeapon } from '../game/Melee.js';
 import type { DamageSource } from '../game/Vitals.js';
 import { normalizeAppearance, type Appearance } from '../core/Appearance.js';
 import { angleDelta, clamp, damp } from '../core/math.js';
 import type { ReferenceAssets } from '../assets/ReferenceAssets.js';
 import { placeBody } from '../entities/Tumble.js';
+import { DISSOLVE, REST } from '../entities/Character.js';
 import {
   PROTOCOL_VERSION,
   SCENE_CLIPS,
@@ -34,6 +36,7 @@ import {
   type ServerMessage,
   hourAt,
 } from '../../shared/protocol.js';
+import type { FighterState } from '../../shared/duel.js';
 import { hangBody, Parachute } from '../entities/Parachute.js';
 import { VoiceChat } from './VoiceChat.js';
 import { RemotePolice } from './RemotePolice.js';
@@ -47,6 +50,8 @@ interface Sample extends PlayerState {
 export const seedOf = (id: string) => [...id].reduce((n, c) => (n * 31 + c.charCodeAt(0)) >>> 0, 7);
 /** Marks a target as an officer chasing another player. */
 const OFFICER = 'officer:';
+/** Marks a target as one of the aircraft chasing another player. */
+const CRAFT = 'craft:';
 
 /** Seconds on this computer's clock, which keeps running while the game is paused. */
 const wallClock = () => performance.now() / 1000;
@@ -86,6 +91,8 @@ class RemotePlayer {
   private before: Sample | null = null;
   private share = 1;
   dead = false;
+  /** Seconds since they died. */
+  deadTime = 0;
   health = 100;
   wanted = 0;
   emote: string | undefined;
@@ -102,9 +109,11 @@ class RemotePlayer {
   /** The shared car they drive, or ride in. */
   driving: string | null = null;
   riding: string | null = null;
+  /** The car they are in, and their seat in it: 0 drives. */
+  car: NetCar | null = null;
+  seat = 0;
   police: RemotePolice | null = null;
-  readonly tag: THREE.Sprite;
-  private tagText = '';
+  readonly plate = new Nameplate();
   /** When a snapshot taken at the sender's `t` belongs on this clock. */
   arrival(t: number | undefined) {
     const now = wallClock();
@@ -167,43 +176,16 @@ class RemotePlayer {
       clip: SCENE_CLIPS[scene.clip],
       time: same ? from.at + (scene.at - from.at) * this.share : scene.at,
       pitch: from ? from.pitch + (scene.pitch - from.pitch) * this.share : scene.pitch,
+      roll: same
+        ? (from.roll ?? 0) + ((scene.roll ?? 0) - (from.roll ?? 0)) * this.share
+        : (scene.roll ?? 0),
     };
   }
   constructor(info: PlayerInfo) {
     this.info = info;
-    const canvas = document.createElement('canvas');
-    canvas.width = 320;
-    canvas.height = 64;
-    this.tag = new THREE.Sprite(
-      new THREE.SpriteMaterial({
-        map: new THREE.CanvasTexture(canvas),
-        depthTest: false,
-        transparent: true,
-      }),
-    );
-    this.tag.scale.set(3, 0.6, 1);
-    this.tag.renderOrder = 10;
   }
   get name() {
     return this.info.name;
-  }
-  label(speaking: boolean, crewmate: boolean) {
-    const text = `${speaking ? '🔊 ' : ''}${this.info.name.toUpperCase()}${this.wanted ? ' ' + '★'.repeat(this.wanted) : ''}${this.info.passive ? ' ☮' : ''}`;
-    const key = `${text}|${crewmate}`;
-    if (key === this.tagText) return;
-    this.tagText = key;
-    const material = this.tag.material as THREE.SpriteMaterial;
-    const canvas = (material.map as THREE.CanvasTexture).image as HTMLCanvasElement;
-    const ctx = canvas.getContext('2d')!;
-    ctx.clearRect(0, 0, 320, 64);
-    ctx.fillStyle = crewmate ? 'rgba(30,70,52,.8)' : 'rgba(14,32,41,.72)';
-    ctx.fillRect(8, 12, 304, 40);
-    ctx.fillStyle = this.wanted ? '#ffd34d' : crewmate ? '#9ff0c0' : '#c1ee80';
-    ctx.font = '600 24px Arial';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(text, 160, 33, 292);
-    material.map!.needsUpdate = true;
   }
 }
 
@@ -259,10 +241,42 @@ export class Multiplayer {
   /** Ground height for placing remote cars on slopes and decks. */
   ground: (x: number, z: number, y: number) => number = () => 0;
   onStatus: ((status: NetStatus, detail?: string) => void) | null = null;
-  onWelcome: ((first: boolean, progress: Progress, savedAt: number | null) => void) | null = null;
+  /** In the world; `resumed` when it is the same visit after the line had dropped. */
+  onWelcome:
+    | ((first: boolean, progress: Progress, savedAt: number | null, resumed: boolean) => void)
+    | null = null;
   onShot: ((from: THREE.Vector3, to: THREE.Vector3) => void) | null = null;
   /** A player hit this one: how hard, their name, and where they stood if it was a blow. */
-  onHit: ((damage: number, from: string, blow: DamageSource | null) => void) | null = null;
+  /** Another player hurt this one: from where, and whether with a blow a guard can turn. */
+  onHit: ((damage: number, from: DamageSource | null, melee: boolean) => void) | null = null;
+  /** Another player parried this one's blow. */
+  onParried: (() => void) | null = null;
+  /** A sword fight is over: the winner first. */
+  onDuelResult: ((fighters: FighterState[], purse: number) => void) | null = null;
+  /**
+   * Solo: somebody this game moves itself, drawn and struck like another player. `hear`
+   * gets what would have been sent to them.
+   */
+  private stooge: { id: string; hear(message: ClientMessage): boolean } | null = null;
+  enact(info: PlayerInfo, hear: (message: ClientMessage) => boolean) {
+    this.stooge = { id: info.id, hear };
+    this.roster.set(info.id, info);
+  }
+  enacted(state: PlayerState) {
+    if (this.stooge) this.receive({ type: 'state', id: this.stooge.id, ...state });
+  }
+  dismiss() {
+    if (this.stooge) this.receive({ type: 'leave', id: this.stooge.id });
+    this.stooge = null;
+  }
+  /** Whoever stands at (x, z) had their blow turned aside by this player's guard. */
+  parry(x: number, z: number) {
+    for (const [id, remote] of this.remotes)
+      if (Math.hypot(remote.position.x - x, remote.position.z - z) < 1) {
+        this.send({ type: 'parry', target: id });
+        return;
+      }
+  }
   onNotice: ((text: string) => void) | null = null;
   onChat: ((line: ChatLine) => void) | null = null;
   onRoster: (() => void) | null = null;
@@ -366,51 +380,106 @@ export class Multiplayer {
     this.clockAt = performance.now();
   }
   /** Connect to the game server this page was served from. */
-  connect() {
+  connect(world = 'bay-city') {
     this.wanted = true;
+    this.choice = world;
     this.open();
   }
+  /** The world picked in the menu (an id from /api/worlds). */
+  private choice = 'bay-city';
+  /** When anything last came in, or the connection was opened (performance.now()). */
+  private heardAt = 0;
+  private watch: ReturnType<typeof setInterval> | null = null;
+  /**
+   * The server says something every few seconds. A connection gone quiet is dead, whatever
+   * the browser thinks of it: give it up and open another rather than stand there stuck.
+   */
+  private listen() {
+    this.watch ??= setInterval(() => {
+      const quiet = performance.now() - this.heardAt;
+      const { socket } = this;
+      if (!socket || !this.wanted) return;
+      if (quiet < (socket.readyState === WebSocket.OPEN ? 16_000 : 10_000)) return;
+      socket.onclose = socket.onmessage = null;
+      socket.close(4010);
+      this.lost();
+    }, 2000);
+  }
+  /** Back on the network: no need to wait for the next try. */
+  private readonly retryNow = () => {
+    if (this.wanted && !this.socket) this.open();
+  };
   private open() {
     if (this.retryTimer) clearTimeout(this.retryTimer);
     this.retryTimer = null;
-    const url = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`;
+    // The same visit goes on where it left off, if the server still has our place.
+    const query = new URLSearchParams({ world: this.choice });
+    if (this.self) query.set('resume', this.self.id);
+    const url = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws?${query}`;
     this.setStatus('connecting');
     const socket = new WebSocket(url);
     this.socket = socket;
+    this.heardAt = performance.now();
+    this.listen();
+    window.addEventListener('online', this.retryNow);
     socket.onmessage = (event) => {
-      if (typeof event.data !== 'string' || event.data.length > 64 * 1024) return;
+      this.heardAt = performance.now();
+      if (typeof event.data !== 'string' || event.data.length > 256 * 1024) return;
       try {
         const message = parseServerMessage(JSON.parse(event.data));
         if (message) this.receive(message);
-      } catch {
-        /* Ignore malformed frames. */
+      } catch (error) {
+        console.warn('A message from the server could not be used:', error);
       }
     };
     socket.onclose = (event) => {
       if (this.socket !== socket) return;
       this.socket = null;
-      this.clearWorld();
       if (event.code === 4000) {
         this.wanted = false;
+        this.clearWorld();
         this.setStatus('error', 'You signed in from another tab. This one is now offline.');
         return;
       }
       // Blocked by an admin: coming back would only be refused.
       if (event.code === 4003) {
         this.wanted = false;
+        this.clearWorld();
         this.setStatus('error', 'This account has been blocked from Bay City.');
         return;
       }
       if (!this.wanted) return this.setStatus('offline');
-      // Reconnect with backoff.
-      const delay = Math.min(15000, 1000 * 2 ** this.retry++);
-      this.setStatus('connecting', `Connection lost. Retrying in ${Math.round(delay / 1000)} s…`);
-      this.retryTimer = setTimeout(() => this.open(), delay);
+      this.lost();
     };
+  }
+  /** Whether the account is still signed in; asked after a few tries that led nowhere. */
+  signedIn: (() => Promise<boolean>) | null = null;
+  /**
+   * The line dropped. The world stays as it was on this screen, car and all, while another
+   * is opened: at once the first time, then with growing pauses.
+   */
+  private lost() {
+    this.socket = null;
+    const delay = this.retry ? Math.min(8000, 700 * 2 ** this.retry) : 150;
+    this.retry++;
+    this.setStatus('connecting', this.retry > 2 ? 'Connection lost · Reconnecting…' : undefined);
+    if (this.retry === 4)
+      void this.signedIn?.()
+        .then((yes) => {
+          if (yes || !this.wanted || this.online) return;
+          this.disconnect();
+          this.setStatus('error', 'Your sign-in ran out. Leave to the menu and sign in again.');
+        })
+        .catch(() => undefined);
+    if (this.retryTimer) clearTimeout(this.retryTimer);
+    this.retryTimer = setTimeout(() => this.open(), delay);
   }
   disconnect() {
     this.wanted = false;
     if (this.retryTimer) clearTimeout(this.retryTimer);
+    if (this.watch) clearInterval(this.watch);
+    this.watch = null;
+    window.removeEventListener('online', this.retryNow);
     this.socket?.close();
     this.socket = null;
     this.voice.disable();
@@ -435,6 +504,7 @@ export class Multiplayer {
     this.onStatus?.(status, detail);
   }
   send(message: ClientMessage) {
+    if (this.stooge?.hear(message)) return;
     if (this.socket?.readyState === WebSocket.OPEN) this.socket.send(JSON.stringify(message));
   }
   shot(from: THREE.Vector3, to: THREE.Vector3) {
@@ -457,6 +527,16 @@ export class Multiplayer {
           return;
         }
         this.retry = 0;
+        const resumed = this.self?.id === message.you.id;
+        // A new visit starts from an empty street; the same one only from what has changed.
+        if (!resumed) this.clearWorld();
+        else {
+          const here = new Set(message.players.map((p) => p.id));
+          for (const id of [...this.remotes.keys()]) if (!here.has(id)) this.drop(id);
+          const cars = new Set(message.cars.map((c) => c.id));
+          for (const id of [...this.cars.keys()]) if (!cars.has(id)) this.removeCar(id);
+          for (const remote of this.remotes.values()) remote.samples.length = 0;
+        }
         this.self = message.you;
         this.world = message.world;
         this.missions = message.missions;
@@ -471,7 +551,7 @@ export class Multiplayer {
         const first = !this.welcomed;
         this.welcomed = true;
         this.setStatus('online');
-        this.onWelcome?.(first, message.progress, message.savedAt);
+        this.onWelcome?.(first, message.progress, message.savedAt, resumed);
         this.onPeds?.(message.peds);
         this.bank = message.bank;
         this.onDrops?.(message.drops);
@@ -506,7 +586,7 @@ export class Multiplayer {
         if (!remote) {
           remote = new RemotePlayer(info);
           this.remotes.set(message.id, remote);
-          this.scene.add(remote.tag);
+          this.scene.add(remote.plate.sprite);
         }
         const { type: _type, id: _id, ...state } = message;
         const sample: Sample = { ...state, at: remote.arrival(state.t) };
@@ -603,13 +683,15 @@ export class Multiplayer {
         // A blade or fist in their hand: a blow the guard may turn, from where they stand.
         const remote = this.remotes.get(message.id);
         const weapon = WEAPONS[remote?.weaponSlot ?? -1];
-        const blow =
-          remote && weapon && meleeWeapon(weapon)
-            ? { x: remote.position.x, z: remote.position.z }
-            : null;
-        this.onHit?.(message.damage, this.roster.get(message.id)?.name ?? 'Someone', blow);
+        const kick = !!remote?.melee.move?.bare;
+        const from = remote && { x: remote.position.x, z: remote.position.z, kick };
+        const melee = kick || (!!weapon && meleeWeapon(weapon));
+        this.onHit?.(message.damage, from ?? null, melee);
         return;
       }
+      case 'parry':
+        this.onParried?.();
+        return;
       case 'emote':
         return;
       case 'chat':
@@ -639,6 +721,9 @@ export class Multiplayer {
         return;
       case 'race-result':
         this.onRaceResult?.(message.racers, message.purse);
+        return;
+      case 'duel-result':
+        this.onDuelResult?.(message.fighters, message.purse);
         return;
       case 'held':
         this.onHeld?.(message.cash, message.reason);
@@ -876,12 +961,11 @@ export class Multiplayer {
     remote.holder.removeFromParent();
     remote.police?.clear();
     releaseWeapon(remote.weapon);
-    remote.tag.removeFromParent();
-    (remote.tag.material as THREE.SpriteMaterial).map?.dispose();
-    remote.tag.material.dispose();
+    remote.plate.dispose();
   }
   update(dt: number) {
     this.now += dt;
+    if (this.stooge) for (const remote of this.remotes.values()) this.animate(remote, dt);
     if (this.status !== 'online') return;
     this.sendTimer -= dt;
     if (this.sendTimer <= 0) {
@@ -927,6 +1011,8 @@ export class Multiplayer {
       // Up a tree: the body lies along the wood, tipped as they sent it.
       const climb = seated ? undefined : b.climb;
       avatar.root.visible = !seated || inside;
+      remote.deadTime = b.dead ? remote.deadTime + dt : 0;
+      avatar.fade(b.dead ? (remote.deadTime - REST) / DISSOLVE : 0);
       // On a bike's pillion with a gun, they turn in the seat to point it where they aim.
       const gunner =
         inside && car.vehicle.open && !!b.aim && !!WEAPONS[b.weapon]?.magazine && !b.dead;
@@ -977,7 +1063,16 @@ export class Multiplayer {
           // Thrown, tumbling, or on their way into a car.
           const fallen = scene.clip === 'Death01' ? clamp((scene.time - 0.6) / 0.6, 0, 1) : 0;
           const p = remote.position;
-          placeBody(avatar.root, p.x, p.y - 0.28, p.z, remote.angle, scene.pitch, fallen);
+          placeBody(
+            avatar.root,
+            p.x,
+            p.y - 0.28,
+            p.z,
+            remote.angle,
+            scene.pitch,
+            fallen,
+            scene.roll,
+          );
           remote.weapon.visible = false;
           avatar.pose(0, 0, false, 0, false, dt, {
             move: { clip: scene.clip, time: scene.time, body: true },
@@ -995,9 +1090,7 @@ export class Multiplayer {
               aiming: b.aiming,
               sword,
               clip: isEmote(remote.emote) ? EMOTES[remote.emote] : undefined,
-              move: move
-                ? { clip: move.clip, time: remote.melee.time, body: move.body, point: move.point }
-                : undefined,
+              move: move ? movePose(move, remote.melee.time) : undefined,
               stance: b.ready && !armed ? (sword ? 'sword' : 'fists') : undefined,
               block: !!b.guard,
             },
@@ -1020,12 +1113,52 @@ export class Multiplayer {
     }
     hangBody(avatar, remote.chute, dive, this.now, dt);
   }
+  /** Kept in step with what the plate says; where it hangs is settled in `plates`. */
   private nameplate(remote: RemotePlayer, car: NetCar | null, seat: number) {
-    const seated = !!car;
-    const crewmate = this.isCrewmate(remote.info.id);
-    remote.label(this.voice.speaking(remote.info.id), crewmate);
-    const at = car ? car.vehicle.position : remote.position;
-    remote.tag.position.set(at.x, at.y + (seated ? 2.4 + seat * 0.55 : 2.1), at.z);
+    const { plate, info } = remote;
+    plate.state.name = info.name;
+    plate.state.crewmate = this.isCrewmate(info.id);
+    plate.state.speaking = this.voice.speaking(info.id);
+    plate.state.passive = info.passive;
+    plate.state.wanted = remote.wanted;
+    plate.state.health = remote.health;
+    remote.car = car;
+    remote.seat = seat;
+  }
+  private readonly headAt = new THREE.Vector3();
+  /**
+   * Hang everyone's name over their head, once the camera and every car are where this frame
+   * will draw them. `own`: the vehicle this player is in, whose driver and passengers are
+   * right beside them.
+   */
+  plates(
+    dt: number,
+    camera: THREE.PerspectiveCamera,
+    own: Vehicle | null,
+    inside: boolean,
+    blocked: (point: THREE.Vector3) => boolean,
+  ) {
+    const plates: Nameplate[] = [];
+    for (const remote of this.remotes.values()) {
+      const { plate, avatar, car } = remote;
+      plates.push(plate);
+      // From inside the car a name would sit across the view: they are beside you.
+      plate.hidden = !remote.samples.length || remote.dead || (inside && car?.vehicle === own);
+      if (car) {
+        // Over their own seat, just clear of the roof.
+        const { vehicle } = car;
+        vehicle.seatEye(remote.seat, this.headAt);
+        vehicle.mesh.updateWorldMatrix(true, true);
+        this.headAt.y += vehicle.open ? 0.45 : 0.75;
+        plate.anchor.copy(this.headAt).applyMatrix4(vehicle.body.matrixWorld);
+      } else if (avatar?.root.visible) {
+        avatar.jointPosition('Head', this.headAt);
+        // The height of the head without its bob: only a crouch or a climb brings it down.
+        plate.anchor.copy(remote.position);
+        plate.anchor.y += THREE.MathUtils.clamp(this.headAt.y - 0.3, 0.6, 1.5) > 1.2 ? 1.72 : 1.2;
+      } else plate.anchor.copy(remote.position).y += 1.72;
+    }
+    layoutPlates(plates, camera, dt, blocked);
   }
   /** The shared car this player is in, if any: nobody shoots their own driver or passengers. */
   aboard: string | null = null;
@@ -1047,6 +1180,20 @@ export class Multiplayer {
         }
       }
     }
+    // So can the helicopters and jets after them: a passenger's guns are their pilot's defence.
+    for (const [owner, remote] of this.remotes)
+      remote.police?.cars.forEach(({ car }, i) => {
+        if (!car.air) return;
+        const { x, y, z } = car.position;
+        box.min.set(x - 2.6, y + 0.2, z - 2.6);
+        box.max.set(x + 2.6, y + 3, z + 2.6);
+        if (!ray.intersectBox(box, point)) return;
+        const d = ray.origin.distanceTo(point);
+        if (d < distance) {
+          distance = d;
+          best = `${CRAFT}${owner}:${i}`;
+        }
+      });
     // Officers after another player can be shot too: that player's game takes the damage.
     for (const [owner, remote] of this.remotes)
       remote.police?.officers.forEach((officer, i) => {
@@ -1064,6 +1211,19 @@ export class Multiplayer {
     return { id: best, distance };
   }
   hit(id: string, damage: number) {
+    if (id.startsWith(CRAFT)) {
+      const [owner, index] = id.slice(CRAFT.length).split(':');
+      const car = this.remotes.get(owner)?.police?.cars[Number(index)]?.car;
+      if (car)
+        this.send({
+          type: 'cop-hit',
+          owner,
+          x: car.position.x,
+          z: car.position.z,
+          damage: Math.min(190, damage),
+        });
+      return;
+    }
     if (id.startsWith(OFFICER)) {
       const [owner, index] = id.slice(OFFICER.length).split(':');
       const officer = this.remotes.get(owner)?.police?.officers[Number(index)];
@@ -1074,6 +1234,10 @@ export class Multiplayer {
       return;
     }
     this.send({ type: 'hit', target: id, damage: Math.min(250, Math.max(0, damage)) });
+  }
+  /** Another player's health as last heard. */
+  healthOf(id: string) {
+    return this.remotes.get(id)?.health;
   }
   isCrewmate(id: string) {
     return !!this.crew?.members.some((m) => m.id === id);

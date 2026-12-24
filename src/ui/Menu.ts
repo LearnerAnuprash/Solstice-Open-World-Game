@@ -1,3 +1,5 @@
+import { api, type WorldChoice } from '../net/Api.js';
+import type { SaveData } from '../core/types.js';
 import { element } from './dom.js';
 
 /**
@@ -117,6 +119,14 @@ export interface MenuInfo {
   online: number;
 }
 
+/** What joining means for the player's voice, by their voice chat setting. */
+const VOICE: Record<SaveData['voiceChat'], string> = {
+  open: 'Your microphone is open to your crew and players near you. You can change that in Settings.',
+  push: 'Hold V to talk to your crew and players near you.',
+  listen: 'You hear your crew and players near you, and your microphone stays off.',
+  off: 'Voice chat is off.',
+};
+
 /**
  * The main menu: shown after signing in and when leaving the world. It holds the way into
  * the game, the settings, the credits, the privacy policy and a note from the developer.
@@ -126,8 +136,12 @@ export class Menu {
   private readonly play = element<HTMLButtonElement>('menu-play');
   private readonly credits = new Roll('game-credits');
   private readonly privacy = new Roll('privacy');
-  private settingsShown = false;
-  onPlay: (() => void) | null = null;
+  private shown: 'home' | 'worlds' | 'settings' = 'home';
+  private world: WorldChoice | null = null;
+  private refresh: ReturnType<typeof setInterval> | null = null;
+  /** Into the world chosen on the worlds screen; null to play solo. */
+  onPlay: ((world: WorldChoice | null) => void) | null = null;
+  voice: () => SaveData['voiceChat'] = () => 'open';
   /** Called when the settings view opens, to move the settings form into it. */
   onSettings: (() => void) | null = null;
   constructor(info: MenuInfo) {
@@ -137,18 +151,31 @@ export class Menu {
         ? `${info.online} PLAYER${info.online === 1 ? '' : 'S'} IN BAY CITY`
         : 'BAY CITY IS OPEN'
       : 'SOLO ON THIS DEVICE';
+    element('menu-play-detail').textContent = info.username
+      ? 'Choose a world and join it'
+      : 'Explore Bay City on your own';
     this.play.addEventListener('click', () => {
-      if (!this.play.disabled) this.onPlay?.();
+      if (info.username) this.view('worlds');
+      else this.onPlay?.(null);
     });
-    element('menu-settings').addEventListener('click', () => this.settings(true));
-    element('menu-back').addEventListener('click', () => this.settings(false));
+    element('worlds-back').addEventListener('click', () => this.view('home'));
+    element('worlds-retry').addEventListener('click', () => void this.worlds());
+    element('world-join').addEventListener('click', () => {
+      if (this.world) this.onPlay?.(this.world);
+    });
+    element('menu-settings').addEventListener('click', () => this.view('settings'));
+    element('menu-back').addEventListener('click', () => this.view('home'));
     element('menu-credits').addEventListener('click', () => this.credits.open());
     this.credits.onClose = () => element('menu-credits').focus();
     element('menu-privacy').addEventListener('click', () => this.privacy.open());
     this.privacy.onClose = () => element('menu-privacy').focus();
     window.addEventListener('keydown', (event) => {
-      if (event.key === 'Escape' && this.settingsShown && !this.screen.classList.contains('hidden'))
-        this.settings(false);
+      if (
+        event.key === 'Escape' &&
+        this.shown !== 'home' &&
+        !this.screen.classList.contains('hidden')
+      )
+        this.view('home');
     });
     const hero = this.screen.querySelector<HTMLImageElement>('.gate-hero img')!;
     const art = () => this.screen.classList.add('art-ready');
@@ -156,30 +183,57 @@ export class Menu {
     else hero.addEventListener('load', art, { once: true });
   }
   show() {
-    this.settings(false);
+    this.view('home');
     this.screen.classList.remove('hidden');
-    if (!this.play.disabled) this.play.focus();
+    this.play.focus();
+  }
+  /** Back at the worlds, saying why joining did not work. */
+  refused(reason: string) {
+    this.screen.classList.remove('hidden');
+    this.view('worlds');
+    element('worlds-error').textContent = reason;
+  }
+  /** A line under the settings. */
+  note(text: string) {
+    element('menu-settings-note').textContent = text;
   }
   hide() {
+    this.view('home');
     this.screen.classList.add('hidden');
   }
-  /** While the world is built behind the menu, the way in shows how far along it is. */
-  loading(fraction: number, text: string) {
-    this.play.disabled = true;
-    element('menu-play-detail').textContent = text;
-    element('menu-play-meter').style.width = `${Math.round(Math.max(0.04, fraction) * 100)}%`;
+  private view(shown: 'home' | 'worlds' | 'settings') {
+    const before = this.shown;
+    this.shown = shown;
+    if (shown === 'settings') this.onSettings?.();
+    element('menu-home').classList.toggle('hidden', shown !== 'home');
+    element('menu-worlds').classList.toggle('hidden', shown !== 'worlds');
+    element('menu-settings-view').classList.toggle('hidden', shown !== 'settings');
+    if (this.refresh) clearInterval(this.refresh);
+    this.refresh = null;
+    if (shown === 'settings') element('menu-back').focus();
+    else if (shown === 'worlds') {
+      element('worlds-error').textContent = '';
+      element('world-voice').textContent = VOICE[this.voice()];
+      void this.worlds();
+      this.refresh = setInterval(() => void this.worlds(), 8000);
+    } else if (before === 'worlds') this.play.focus();
+    else if (before === 'settings') element('menu-settings').focus();
   }
-  ready() {
-    this.play.disabled = false;
-    this.play.classList.add('ready');
-    element('menu-play-detail').textContent = 'Bay City is ready';
-    if (!this.screen.classList.contains('hidden') && !this.settingsShown) this.play.focus();
-  }
-  private settings(show: boolean) {
-    this.settingsShown = show;
-    if (show) this.onSettings?.();
-    element('menu-home').classList.toggle('hidden', show);
-    element('menu-settings-view').classList.toggle('hidden', !show);
-    if (show) element('menu-back').focus();
+  /** The worlds there are, and how many are in each right now. */
+  private async worlds() {
+    const list = await api.worlds().catch(() => null);
+    if (this.shown !== 'worlds') return;
+    const world = list?.worlds[0] ?? null;
+    const first = !this.world;
+    this.world = world;
+    element('world-card').classList.toggle('hidden', !world);
+    element('worlds-waiting').classList.add('hidden');
+    element('worlds-down').classList.toggle('hidden', !!world);
+    if (!world) return;
+    element('world-name').textContent = world.name;
+    element('world-players').textContent = world.players
+      ? `${world.players} playing now`
+      : 'Nobody is in yet. Be the first.';
+    if (first) element('world-join').focus();
   }
 }

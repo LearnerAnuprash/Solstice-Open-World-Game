@@ -10,7 +10,7 @@ import type { ReferenceAssets } from '../assets/ReferenceAssets.js';
 import type { City } from '../world/City.js';
 import type { Character } from './Character.js';
 import type { Vehicle } from './Vehicle.js';
-import { ELBOW_ROOM, MOVES, type MeleeMove } from '../game/Melee.js';
+import { ELBOW_ROOM, brawlBlow, movePose, type MeleeMove } from '../game/Melee.js';
 import { Tumble, placeBody, thrownByCar, type TumblePose } from './Tumble.js';
 
 export type AgentRole = 'clerk' | 'teller' | 'guard' | 'banker' | 'police' | 'gang';
@@ -52,6 +52,12 @@ export interface Agent {
   range: number;
   speed: number;
   timer: number;
+  /** How fast they walk to their `goal` (m/s). */
+  pace: number;
+  /** Held up by a wall: for how long, and which way round it they are trying. */
+  held: number;
+  detour: number;
+  detourTime: number;
   talking: number;
   goal: THREE.Vector3 | null;
   avatar: Avatar | null;
@@ -60,6 +66,7 @@ export interface Agent {
   appearance: Appearance;
   /** A uniform, or null to wear the appearance's own outfit. */
   outfit: OutfitStyle | null;
+  fitted?: (avatar: Avatar) => void;
   /** Remove automatically once dead and out of sight, or once `despawn` is set and far away. */
   temporary: boolean;
   despawn: boolean;
@@ -102,7 +109,10 @@ export interface SpawnOptions {
   kit?: OfficerKit;
   link?: AgentLink;
   appearance?: Appearance;
-  outfit?: OutfitStyle;
+  /** Null: their own clothes, whatever their job. */
+  outfit?: OutfitStyle | null;
+  /** Anything more they wear, put on once their figure is made. */
+  fitted?: (avatar: Avatar) => void;
 }
 
 const ROLE_OUTFIT: Record<AgentRole, OutfitStyle | null> = {
@@ -113,6 +123,9 @@ const ROLE_OUTFIT: Record<AgentRole, OutfitStyle | null> = {
   clerk: UNIFORMS.clerk,
   gang: UNIFORMS.gang,
 };
+/** How long the dead lie where they fell, and take to fade away (s). */
+export const LIES = 14,
+  FADES = 2.6;
 const FIGHTERS = new Set<AgentRole>(['police', 'guard', 'gang']);
 const eye = new THREE.Vector3(),
   toward = new THREE.Vector3();
@@ -169,13 +182,18 @@ export class Agents {
       range: kit?.range ?? 42,
       speed: 0,
       timer: 0,
+      pace: 1.6,
+      held: 0,
+      detour: id % 2 ? 1 : -1,
+      detourTime: 0,
       talking: 0,
       goal: null,
       avatar: null,
       weapon: null,
       attack: 0,
       appearance: options.appearance ?? crowdAppearance(id * 7 + 3),
-      outfit: options.outfit ?? ROLE_OUTFIT[options.role],
+      outfit: options.outfit === undefined ? ROLE_OUTFIT[options.role] : options.outfit,
+      ...(options.fitted ? { fitted: options.fitted } : {}),
       temporary: options.temporary ?? false,
       despawn: false,
       deadTime: 0,
@@ -199,6 +217,7 @@ export class Agents {
   private dress(agent: Agent) {
     if (!this.assets || agent.avatar) return;
     agent.avatar = new Avatar(this.assets, agent.appearance, agent.outfit);
+    agent.fitted?.(agent.avatar);
     this.scene.add(agent.avatar.root);
     if (agent.armed) {
       agent.weapon = new THREE.Group();
@@ -213,6 +232,18 @@ export class Agents {
     if (agent.weapon) releaseWeapon(agent.weapon);
     agent.avatar?.dispose();
     agent.avatar = null;
+  }
+  /** Their blow was parried: whoever threw it, by (x, z), is flung open for a moment. */
+  stagger(x: number, z: number) {
+    for (const agent of this.list) {
+      if (agent.mode === 'dead' || Math.hypot(agent.position.x - x, agent.position.z - z) > 0.8)
+        continue;
+      agent.swing = null;
+      agent.flinch = { clip: 'Hit_Chest', time: 0 };
+      agent.fireTimer = 1.4;
+      return true;
+    }
+    return false;
   }
   /**
    * Apply damage; returns false if the agent was already down. (dx, dz) is the way the blow
@@ -267,13 +298,13 @@ export class Agents {
   ) {
     if (fling) agent.tumble = thrownByCar(fling, dx, dz, dead);
     else if (dead && agent.tumble) agent.tumble.die();
-    else if (dead || damage >= 75) {
+    else if (dead) {
+      // Only the dead go down to a bullet or a blow; the living flinch and carry on.
       const length = Math.hypot(dx, dz) || 1,
         push = Math.min(3, 0.8 + damage / 45);
       agent.tumble = new Tumble({
         vx: (dx / length) * push,
         vz: (dz / length) * push,
-        lie: 0.8 + damage / 90,
         dead,
       });
     } else if (!agent.tumble)
@@ -291,6 +322,14 @@ export class Agents {
   /** Alarm every living agent with this tag (a venue, a gang). */
   alarm(tag: string) {
     for (const agent of this.list) if (agent.tag === tag) this.provoke(agent);
+  }
+  /** Send them somewhere, at a walk or a run. */
+  send(agent: Agent, x: number, z: number, pace: number) {
+    if (agent.mode === 'dead') return;
+    agent.mode = 'goto';
+    agent.pace = pace;
+    agent.swing = null;
+    (agent.goal ??= new THREE.Vector3()).set(x, agent.position.y, z);
   }
   /** Back to work: used when a venue resets or the police stand down. */
   calm(agent: Agent) {
@@ -314,10 +353,28 @@ export class Agents {
       return true;
     }
     const step = Math.min(d, speed * dt);
-    agent.position.x += (dx / d) * step;
-    agent.position.z += (dz / d) * step;
-    agent.angle += angleDelta(agent.angle, Math.atan2(-dx, -dz)) * Math.min(1, dt * 8);
+    // Round whatever held them up: off to one side for a moment, then on again.
+    agent.detourTime = Math.max(0, agent.detourTime - dt);
+    const turn = agent.detourTime > 0 ? agent.detour * 1.25 : 0;
+    const cos = Math.cos(turn),
+      sin = Math.sin(turn);
+    const wx = (dx * cos - dz * sin) / d,
+      wz = (dx * sin + dz * cos) / d;
+    const x0 = agent.position.x,
+      z0 = agent.position.z;
+    agent.position.x += wx * step;
+    agent.position.z += wz * step;
+    agent.angle += angleDelta(agent.angle, Math.atan2(-wx, -wz)) * Math.min(1, dt * 8);
     this.city.resolve(agent.position, 0.35, 0, 0, agent.position.y);
+    const got = (agent.position.x - x0) * wx + (agent.position.z - z0) * wz;
+    if (got < step * 0.35) agent.held += dt;
+    else agent.held = Math.max(0, agent.held - dt * 2);
+    if (agent.held > 0.35) {
+      // This way round led nowhere: try the other.
+      if (agent.detourTime > 0) agent.detour = -agent.detour;
+      agent.held = 0;
+      agent.detourTime = 0.9 + (agent.id % 4) * 0.25;
+    }
     agent.speed = speed;
     return false;
   }
@@ -327,8 +384,11 @@ export class Agents {
       const distance = agent.position.distanceTo(focus);
       if (agent.mode === 'dead') {
         agent.deadTime += dt;
-        if (agent.temporary && agent.deadTime > 25 && distance > 40) {
-          this.remove(agent);
+        // They lie where they fell for a while, then fade away.
+        agent.avatar?.fade((agent.deadTime - LIES) / FADES);
+        if (agent.deadTime > LIES + FADES) {
+          if (agent.temporary) this.remove(agent);
+          else if (agent.avatar) agent.avatar.root.visible = false;
           continue;
         }
       } else if (agent.despawn && distance > 70) {
@@ -405,7 +465,7 @@ export class Agents {
         break;
       }
       case 'goto': {
-        if (agent.goal && this.walk(agent, agent.goal.x, agent.goal.z, 1.6, dt, 0.8)) {
+        if (agent.goal && this.walk(agent, agent.goal.x, agent.goal.z, agent.pace, dt, 0.8)) {
           agent.mode = 'idle';
           agent.home.copy(agent.goal);
           agent.goal = null;
@@ -443,8 +503,10 @@ export class Agents {
             before = agent.swing.time;
           agent.swing.time += dt * move.rate;
           agent.angle += angleDelta(agent.angle, facePlayer) * Math.min(1, dt * 10);
-          if (before < move.hit && agent.swing.time >= move.hit && distance < 1.55 && !vehicle)
-            this.events.punch?.(agent, move === MOVES.cross ? 11 : 7, move === MOVES.cross);
+          if (before < move.hit && agent.swing.time >= move.hit && distance < 1.55 && !vehicle) {
+            const { damage, heavy } = brawlBlow(agent.punches);
+            this.events.punch?.(agent, damage, heavy);
+          }
           if (agent.swing.time >= move.end) agent.swing = null;
           break;
         }
@@ -458,8 +520,9 @@ export class Agents {
         agent.angle += angleDelta(agent.angle, facePlayer) * Math.min(1, dt * 10);
         if (distance < 1.35 && agent.fireTimer <= 0 && !vehicle) {
           agent.punches++;
-          agent.swing = { move: agent.punches % 3 ? MOVES.jab : MOVES.cross, time: 0.05 };
-          agent.fireTimer = agent.punches % 3 ? 0.6 : 1.2;
+          const { move, wait } = brawlBlow(agent.punches);
+          agent.swing = { move, time: 0.05 };
+          agent.fireTimer = wait + 0.05;
         }
         break;
       }
@@ -470,8 +533,17 @@ export class Agents {
         const reach = Math.hypot(distance, target.y - agent.position.y);
         const visible = reach < agent.range && this.lineOfSight(eye, aimPoint);
         if (!visible || distance > agent.range * 0.7) {
-          // Close in: run straight at the player, sliding along walls.
-          this.walk(agent, target.x, target.z, distance > 20 ? 5.6 : 3.6, dt, 6);
+          // Close in, each from their own side, so they end up all round the player.
+          const wide = Math.min(9, Math.max(0, distance - 9) * 0.6);
+          const side = facePlayer + agent.id * 2.4;
+          this.walk(
+            agent,
+            target.x + Math.sin(side) * wide,
+            target.z + Math.cos(side) * wide,
+            distance > 20 ? 5.8 : 4.2,
+            dt,
+            visible ? 6 : 2,
+          );
         } else {
           // Nobody stands still in a gunfight: they sidestep between shots, giving ground
           // when crowded and pressing in when far.
@@ -524,7 +596,7 @@ export class Agents {
   private place(agent: Agent, dt = 0, distance = 0) {
     const avatar = agent.avatar;
     if (!avatar) return;
-    avatar.root.visible = distance < 220;
+    avatar.root.visible = distance < 220 && agent.deadTime < LIES + FADES;
     if (!avatar.root.visible) return;
     const tumble = agent.tumble;
     if (tumble) {
@@ -560,7 +632,7 @@ export class Agents {
       aiming: engaged,
       stance: agent.mode === 'brawl' ? 'fists' : undefined,
       move: swing
-        ? { clip: swing.move.clip, time: swing.time, body: agent.speed < 0.3 }
+        ? { ...movePose(swing.move, swing.time), body: swing.move.body || agent.speed < 0.3 }
         : undefined,
       flinch: agent.flinch ?? undefined,
       clip:

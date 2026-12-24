@@ -197,6 +197,14 @@ export const UNIFORMS = {
   },
   teller: { parts: PEASANT, peasant: 1 },
   clerk: { parts: PEASANT, peasant: 2, hat: 'cap', hatColor: 0xb2382f },
+  /** Behind the gun shops' counters: rolled sleeves and leather. */
+  gunsmith: {
+    parts: ['peasant-arms', 'ranger-body', 'ranger-legs', 'ranger-boots'],
+    peasant: 2,
+    ranger: 2,
+    tint: 0xb98f68,
+  },
+  tailor: { parts: PEASANT, peasant: 1, tint: 0x9fb3c8 },
   /** The cheerleaders at the crew race: a matching kit in the race's red. */
   cheer: { parts: PEASANT, peasant: 1, tint: 0xff6a55 },
   gang: { parts: [...SCOUT, 'ranger-hood', 'ranger-bracers'], ranger: 2 },

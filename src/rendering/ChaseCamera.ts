@@ -56,6 +56,10 @@ export class ChaseCamera {
   }
   /** Shake from blows landed and taken, 0 to 1, dying away by itself. */
   private trauma = 0;
+  /** The view jumps in by `degrees` and eases back: a blow or a shot that counted. */
+  punch(degrees: number) {
+    this.camera.fov = Math.max(12, this.camera.fov - degrees);
+  }
   shake(amount: number) {
     this.trauma = Math.min(1, this.trauma + amount);
   }

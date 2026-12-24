@@ -1,3 +1,4 @@
+import { HIT_AT, type MovePose } from '../game/Melee.js';
 import { RigAnimator, type RigState } from './RigAnimator.js';
 import * as THREE from 'three';
 import { clone } from 'three/addons/utils/SkeletonUtils.js';
@@ -55,6 +56,66 @@ const SEATED: Record<SeatPose, { clip: string; turns: Turn[] }> = {
     ],
   },
 };
+/**
+ * Paths of hands and feet through the coded blows: [share of the move, x, y, z], in the
+ * avatar's own meters from between its feet, x to its right and −z ahead.
+ */
+type Path = readonly (readonly [number, number, number, number])[];
+const FRONT_KICK: Path = [
+  [0, 0.12, 0.1, 0.18],
+  [0.24, 0.1, 0.62, -0.2],
+  [0.45, 0.06, 1.08, -0.98],
+  [0.62, 0.08, 0.66, -0.3],
+  [1, 0.14, 0.1, 0.1],
+];
+const ROUNDHOUSE: Path = [
+  [0, 0.16, 0.1, 0.2],
+  [0.24, 0.72, 0.62, 0.12],
+  [0.45, 0.2, 1.36, -0.95],
+  [0.6, -0.5, 1.12, -0.7],
+  [0.8, -0.1, 0.4, -0.3],
+  [1, 0.14, 0.1, 0.1],
+];
+const FLY_KICK: Path = [
+  [0, 0.12, 0.35, 0.1],
+  [0.22, 0.1, 0.68, -0.25],
+  [0.45, 0.04, 0.98, -1.02],
+  [0.78, 0.05, 0.85, -0.85],
+  [1, 0.12, 0.2, 0],
+];
+const FLY_TUCK: Path = [
+  [0, -0.12, 0.3, 0.1],
+  [0.45, -0.1, 0.58, 0.12],
+  [1, -0.12, 0.2, 0.1],
+];
+const HOOK: Path = [
+  [0, 0.16, 1.45, -0.26],
+  [0.2, 0.55, 1.34, 0.02],
+  [0.45, 0.05, 1.5, -0.62],
+  [0.62, -0.32, 1.46, -0.4],
+  [1, 0.12, 1.48, -0.26],
+];
+const UPPERCUT: Path = [
+  [0, 0.16, 1.45, -0.26],
+  [0.22, 0.3, 0.92, -0.05],
+  [0.45, 0.05, 1.62, -0.5],
+  [0.62, 0.02, 1.86, -0.34],
+  [1, 0.12, 1.48, -0.26],
+];
+const CHOP: Path = [
+  [0, 0.2, 1.2, -0.35],
+  [0.24, 0.08, 1.92, 0.04],
+  [0.45, 0.04, 1.3, -0.62],
+  [0.58, 0.02, 0.82, -0.5],
+  [1, 0.2, 1.1, -0.35],
+];
+const SPIN: Path = [
+  [0, 0.2, 1.2, -0.35],
+  [0.2, 0.45, 1.25, 0],
+  [0.45, 0.62, 1.22, -0.3],
+  [1, 0.2, 1.2, -0.35],
+];
+
 /** The supplied Quaternius skeleton, posed without replacing its meshes. */
 export class Avatar {
   readonly root = new THREE.Group();
@@ -67,6 +128,7 @@ export class Avatar {
   private readonly rotation = new THREE.Quaternion();
   private readonly delta = new THREE.Quaternion();
   private readonly bindHead = new THREE.Matrix4();
+  private readonly bindChest = new THREE.Matrix4();
   private readonly aimAxis = new THREE.Vector3();
   private readonly aimParent = new THREE.Quaternion();
   private readonly aimWorld = new THREE.Quaternion();
@@ -129,6 +191,7 @@ export class Avatar {
   }
   /** Skin the outfit's garments to the body's skeleton and hide the skin they cover. */
   private wear() {
+    this.fade(0);
     if (!this.bodyMesh || !this.bodySource) return;
     for (const garment of this.garments.splice(0)) garment.removeFromParent();
     const style = this.style;
@@ -162,6 +225,42 @@ export class Avatar {
       if (object instanceof THREE.Mesh) object.castShadow = on;
     });
   }
+  /** What is being faded: each mesh with the material it normally wears. */
+  private fading: { mesh: THREE.Mesh; worn: THREE.Material; shadow: boolean }[] | null = null;
+  /**
+   * Dissolve: 0 is solid, 1 gone. The body thins out grain by grain rather than turning to
+   * glass, so nothing inside it shows. Its materials are copies until it is solid again.
+   */
+  fade(amount: number) {
+    if (amount <= 0) {
+      if (!this.fading) return;
+      for (const { mesh, worn, shadow } of this.fading) {
+        (mesh.material as THREE.Material).dispose();
+        mesh.material = worn;
+        mesh.castShadow = shadow;
+      }
+      this.fading = null;
+      this.root.visible = true;
+      return;
+    }
+    if (!this.fading) {
+      this.fading = [];
+      this.root.traverse((object) => {
+        if (!(object instanceof THREE.Mesh) || Array.isArray(object.material)) return;
+        const worn = object.material as THREE.Material;
+        const copy = worn.clone();
+        copy.alphaHash = true;
+        copy.transparent = false;
+        this.fading!.push({ mesh: object, worn, shadow: object.castShadow });
+        object.material = copy;
+      });
+    }
+    for (const { mesh, worn, shadow } of this.fading) {
+      (mesh.material as THREE.Material).opacity = worn.opacity * Math.max(0, 1 - amount);
+      mesh.castShadow = shadow && amount < 0.4;
+    }
+    if (amount >= 1) this.root.visible = false;
+  }
   private hatKind: OutfitStyle['hat'];
   private hatColor: number | undefined;
   private wearHat() {
@@ -187,6 +286,7 @@ export class Avatar {
     this.hat = anchor;
   }
   private releaseModel() {
+    this.fade(0);
     this.turned.clear();
     this.untouched.clear();
     this.hat = null;
@@ -249,6 +349,7 @@ export class Avatar {
     });
     const head = this.joints.get('Head')!.bone;
     this.bindHead.copy(head.matrixWorld).invert();
+    this.bindChest.copy(this.joints.get('spine_02')!.bone.matrixWorld).invert();
     head.add(this.attachments);
     this.paint();
     this.hooded = false;
@@ -274,6 +375,7 @@ export class Avatar {
     this.eyebrows?.color.set(HAIR_COLORS[this.appearance.hairColor]);
   }
   private dressHair() {
+    this.fade(0);
     for (const anchor of this.hair.splice(0)) {
       anchor.removeFromParent();
       anchor.traverse((object) => {
@@ -448,6 +550,132 @@ export class Avatar {
     const pitch = 0.6 - THREE.MathUtils.clamp(swing * 0.35, -0.35, 0.45);
     this.aimBlade(this.own(0.12, -Math.sin(pitch), -Math.cos(pitch), this.aim));
   }
+  private readonly limb = new THREE.Vector3();
+  private readonly bendTo = new THREE.Vector3();
+  private readonly footing = new THREE.Vector3();
+  /** A point along `path` (the avatar's own meters, x to its right, −z ahead) at `t`. */
+  private along(path: readonly (readonly [number, number, number, number])[], t: number) {
+    let i = 1;
+    while (i < path.length - 1 && t > path[i]![0]) i++;
+    const a = path[i - 1]!,
+      b = path[i]!;
+    const k = THREE.MathUtils.smoothstep(t, a[0], b[0]);
+    this.limb.set(a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k, a[3] + (b[3] - a[3]) * k);
+    return this.root.localToWorld(this.limb);
+  }
+  /**
+   * The blows the animation library has no clips for, posed over a held stance: the legs
+   * and arms follow paths in the avatar's own space while the hips and back turn behind
+   * them. `move.at` runs 0 to 1, the blow landing at HIT_AT.
+   */
+  private act(move: MovePose, sword: boolean) {
+    const t = move.at ?? 0;
+    /** Up to 1 as the blow lands, and back down after it. */
+    const drive =
+      THREE.MathUtils.smoothstep(t, 0.12, HIT_AT) * (1 - THREE.MathUtils.smoothstep(t, 0.6, 1));
+    const wind =
+      THREE.MathUtils.smoothstep(t, 0, 0.22) * (1 - THREE.MathUtils.smoothstep(t, 0.25, HIT_AT));
+    this.root.updateWorldMatrix(true, true);
+    const own = (x: number, y: number, z: number) => this.own(x, y, z, this.bendTo);
+    /** The standing foot stays where it is while the hips turn over it. */
+    const stand = (body: () => void) => {
+      const foot = this.joints.get('foot_l')?.bone;
+      foot?.getWorldPosition(this.footing);
+      body();
+      if (foot) this.plant('l', this.footing, own(-0.2, 0.1, -1));
+    };
+    switch (move.act) {
+      case 'frontkick':
+        stand(() => {
+          this.turn('pelvis', 0.32 * drive);
+          this.turn('spine_01', 0.16 * drive);
+        });
+        this.plant(
+          'r',
+          this.along(FRONT_KICK, t),
+          own(0.15, 0.7, -1),
+          THREE.MathUtils.smoothstep(t, 0, 0.1) * (1 - THREE.MathUtils.smoothstep(t, 0.88, 1)),
+        );
+        if (sword) this.aimBlade(own(0.5, 0.5, -0.6), 0.7);
+        return;
+      case 'roundhouse':
+        stand(() => {
+          this.turn('pelvis', -0.5 * wind + 1.15 * drive, 'y');
+          this.turn('pelvis', -0.42 * drive, 'z');
+          this.turn('spine_02', -0.5 * drive, 'y');
+        });
+        this.plant(
+          'r',
+          this.along(ROUNDHOUSE, t),
+          own(0.9, 0.5, -0.5),
+          THREE.MathUtils.smoothstep(t, 0, 0.12) * (1 - THREE.MathUtils.smoothstep(t, 0.86, 1)),
+        );
+        return;
+      case 'flykick':
+        this.turn('pelvis', 0.55 * drive);
+        this.turn('spine_02', -0.4 * drive);
+        this.plant('r', this.along(FLY_KICK, t), own(0.1, 0.8, -1), Math.min(1, t * 6));
+        this.plant('l', this.along(FLY_TUCK, t), own(-0.3, 0.2, -1), drive);
+        return;
+      case 'hook':
+        stand(() => {
+          this.turn('pelvis', 0.35 * drive - 0.25 * wind, 'y');
+          this.turn('spine_02', 0.6 * drive - 0.45 * wind, 'y');
+        });
+        this.reach('r', this.along(HOOK, t), own(1, 0.25, 0.3), Math.max(drive, wind));
+        return;
+      case 'uppercut':
+        stand(() => {
+          this.turn('pelvis', 0.4 * drive - 0.3 * wind, 'y');
+          this.turn('spine_01', -0.4 * wind + 0.22 * drive);
+        });
+        this.reach('r', this.along(UPPERCUT, t), own(0.6, -1, 0.2), Math.max(drive, wind));
+        return;
+      case 'chop': {
+        const swing = THREE.MathUtils.smoothstep(t, 0.24, 0.52);
+        const back = 1 - THREE.MathUtils.smoothstep(t, 0.78, 1);
+        this.turn('spine_01', 0.25 * (1 - swing) * Math.min(1, t * 5) - 0.42 * swing * back);
+        const hand = this.along(CHOP, t);
+        this.reach('r', hand, own(1, -0.3, 0.2), Math.min(1, t * 6) * back);
+        this.aimBlade(
+          own(-0.05, Math.cos(-0.7 + swing * 2.75), -Math.sin(-0.7 + swing * 2.75)),
+          Math.min(1, t * 6) * back,
+        );
+        // The left hand on the grip, under the right.
+        const grip = this.joints.get('hand_r')?.bone;
+        if (grip) {
+          grip.updateWorldMatrix(true, false);
+          grip.getWorldPosition(this.limb);
+          this.limb.addScaledVector(this.own(-0.4, -0.5, 0.1, this.aim), 0.14);
+          this.reach('l', this.limb, own(-1, -0.4, 0.2), Math.min(1, t * 6) * back);
+        }
+        return;
+      }
+      case 'spin': {
+        const round = THREE.MathUtils.smoothstep(t, 0.14, 0.78);
+        this.reach('r', this.along(SPIN, t), own(0.4, -1, 0.2), Math.max(drive, wind));
+        this.aimBlade(own(0.75, 0.02, -0.65), Math.max(drive, wind));
+        this.turn('pelvis', round * Math.PI * 2, 'y');
+        return;
+      }
+      case 'coil': {
+        // Shaking a little with the strain by the end.
+        const shake = t > 0.9 ? Math.sin(performance.now() * 0.05) * 0.012 : 0;
+        this.turn('spine_02', -0.55 * t + shake, 'y');
+        this.root.localToWorld(this.limb.set(0.36, 1.22 + shake, 0.2));
+        this.reach('r', this.limb, own(0.5, -0.4, 1), t);
+        return;
+      }
+      case 'raise': {
+        const shake = t > 0.9 ? Math.sin(performance.now() * 0.05) * 0.012 : 0;
+        this.turn('spine_02', -0.4 * t + shake, 'y');
+        this.root.localToWorld(this.limb.set(0.26, 1.62 + shake, 0.02));
+        this.reach('r', this.limb, own(1, -0.2, 0.4), t);
+        this.aimBlade(own(0.15, 0.75, 0.65), t);
+        return;
+      }
+    }
+  }
   /** Fists up by the face to soak up a blow. */
   private holdFists() {
     this.root.updateWorldMatrix(true, false);
@@ -471,7 +699,8 @@ export class Avatar {
       this.turned.clear();
       this.animator.update(dt, { speed, armed, attack, airborne, ...extra });
       if (armed && (extra.aiming || attack) && extra.pitch) this.turn('spine_02', -extra.pitch);
-      if (!extra.dead && extra.sword && !armed) this.holdSword(extra);
+      if (!extra.dead && extra.move?.act) this.act(extra.move, !!extra.sword);
+      else if (!extra.dead && extra.sword && !armed) this.holdSword(extra);
       else if (!extra.dead && extra.block && !extra.move) this.holdFists();
       return;
     }
@@ -736,6 +965,13 @@ export class Avatar {
     anchor.add(object);
     this.attachments.add(anchor);
     return anchor;
+  }
+  /** Something modelled round the body in the bind pose (an apron), moving with the chest. */
+  wearOnChest(object: THREE.Object3D) {
+    const anchor = new THREE.Group();
+    anchor.applyMatrix4(this.bindChest);
+    anchor.add(object);
+    this.joints.get('spine_02')!.bone.add(anchor);
   }
   /** The eyes' box in the bind pose, for fitting glasses. */
   eyeBox() {

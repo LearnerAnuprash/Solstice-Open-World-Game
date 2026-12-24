@@ -1,8 +1,10 @@
+import { FISTS, WEAPONS } from './Weapons.js';
 import * as THREE from 'three';
 import type { Character } from '../entities/Character.js';
 import type { Pedestrians } from '../entities/Pedestrians.js';
 import type { Monsters } from '../entities/Monsters.js';
 import type { City } from '../world/City.js';
+import { Effects } from '../rendering/Effects.js';
 import { terrainHeight } from '../world/Terrain.js';
 import type { Agent, Agents } from '../entities/Agents.js';
 import type { MeleeMove } from './Melee.js';
@@ -11,6 +13,19 @@ import type { MeleeMove } from './Melee.js';
 const AGENT_BASE = 1_000_000;
 /** Target indices at or above this refer to other players in a multiplayer session. */
 const REMOTE_BASE = 2_000_000;
+/** Target indices at or above this refer to the police's aircraft. */
+const AIR_BASE = 3_000_000;
+/** Things in the air that can be shot down. */
+export interface AirTargets {
+  raycast(
+    ray: THREE.Ray,
+    range: number,
+    box: THREE.Box3,
+    point: THREE.Vector3,
+  ): { id: number; distance: number } | null;
+  /** True when that brought it down. */
+  hit(id: number, damage: number): boolean;
+}
 export interface RemoteTargets {
   raycast(
     ray: THREE.Ray,
@@ -66,19 +81,26 @@ export class Combat {
   sheltered: (() => boolean) | null = null;
   /** Something blew up: how near is up to whoever hears of it. `mine`: this player did it. */
   onBlast: ((at: THREE.Vector3, power: number, mine: boolean, live: boolean) => void) | null = null;
-  private readonly blasts: { mesh: THREE.Mesh; ttl: number }[] = [];
+  /** Fire, smoke, sparks and debris, for anything that needs them. */
+  readonly effects: Effects;
   hitMarker = 0;
+  /** Counts blows landed, and whether the last was a critical or brought them down. */
+  landed = 0;
+  critical = false;
   lastHit = '';
   /** Clerks, guards, police and gangs, when the game has them. */
   agents: Agents | null = null;
   /** Other players, when connected to a multiplayer session. */
   remotes: RemoteTargets | null = null;
+  /** The police's helicopters and jets, when there are any. */
+  air: AirTargets | null = null;
   private readonly remoteIds: string[] = [];
   /** The first bullet of the most recent shot, for sharing with other players. */
   lastShot: { from: THREE.Vector3; to: THREE.Vector3 } | null = null;
   /** Told about every hit the player lands, so crimes can be noticed. */
   onHit: ((kind: HitKind, killed: boolean, agent?: Agent) => void) | null = null;
   constructor(scene: THREE.Scene) {
+    this.effects = new Effects(scene);
     const rocketGeometry = new THREE.ConeGeometry(0.1, 0.45, 8).rotateX(-Math.PI / 2);
     const rocketMaterial = new THREE.MeshStandardMaterial({
       color: 0xffda7c,
@@ -98,21 +120,6 @@ export class Combat {
       mesh.visible = false;
       scene.add(mesh);
       this.shells.push({ mesh, direction: new THREE.Vector3(), remaining: 0, context: null });
-    }
-    const blastGeometry = new THREE.IcosahedronGeometry(1, 1);
-    for (let i = 0; i < 8; i++) {
-      const mesh = new THREE.Mesh(
-        blastGeometry,
-        new THREE.MeshBasicMaterial({
-          color: 0xffbc60,
-          transparent: true,
-          opacity: 0.7,
-          depthWrite: false,
-        }),
-      );
-      mesh.visible = false;
-      scene.add(mesh);
-      this.blasts.push({ mesh, ttl: 0 });
     }
     const material = new THREE.LineBasicMaterial({ color: 0xffe4a3, toneMapped: false });
     for (let i = 0; i < 32; i++) {
@@ -178,12 +185,6 @@ export class Combat {
           live: context.live,
         });
       }
-    }
-    for (const blast of this.blasts) {
-      blast.ttl = Math.max(0, blast.ttl - dt);
-      blast.mesh.visible = blast.ttl > 0;
-      blast.mesh.scale.setScalar(1 + (0.45 - blast.ttl) * 16);
-      (blast.mesh.material as THREE.MeshBasicMaterial).opacity = blast.ttl * 1.5;
     }
     for (const line of this.lines) {
       line.ttl -= dt;
@@ -270,6 +271,11 @@ export class Combat {
         if (slot < 0) slot = this.remoteIds.push(found.id) - 1;
         index = REMOTE_BASE + slot;
       }
+    }
+    const flying = this.air?.raycast(this.ray, distance, this.box, this.point);
+    if (flying) {
+      distance = flying.distance;
+      index = AIR_BASE + flying.id;
     }
     return { distance, index };
   }
@@ -427,16 +433,22 @@ export class Combat {
     city: City,
     monsters?: Monsters,
   ) {
-    const weapon = character.arsenal.weapon;
+    // A boot does what a boot does, whatever is in hand.
+    const weapon = move.bare ? WEAPONS[FISTS]! : character.arsenal.weapon;
     const range = weapon.range + move.reach;
     const origin = this.point.copy(character.position);
-    origin.y += 0.95;
+    // Out of a jump the blow comes down on people whose heads are below it.
+    origin.y += move.aerial ? 0.2 : 0.95;
     const from = origin.clone();
     this.remoteIds.length = 0;
     this.lastShot = null;
-    const fan = move.sweep ? [0, -0.5, 0.5, -1, 1] : [0, -1, 1];
+    const fan = !move.sweep
+      ? [0, -1, 1]
+      : move.arc > 2
+        ? [0, -0.25, 0.25, -0.5, 0.5, -0.75, 0.75, 1]
+        : [0, -0.5, 0.5, -1, 1];
     const impacts = new Map<number, { damage: number; x: number; z: number }>();
-    const shove = move.heavy ? 7 : 4;
+    const shove = move.act?.endsWith('kick') ? 8 : move.heavy ? 7 : 4;
     for (const share of fan) {
       const angle = character.angle + share * move.arc;
       const direction = this.sweep.set(-Math.sin(angle), 0, -Math.cos(angle));
@@ -460,7 +472,10 @@ export class Combat {
   ) {
     let hits = 0;
     for (const [index, impact] of impacts) {
-      if (index >= REMOTE_BASE) {
+      if (index >= AIR_BASE) {
+        this.lastHit = this.air?.hit(index - AIR_BASE, impact.damage) ? 'DOWN' : 'HIT';
+        hits++;
+      } else if (index >= REMOTE_BASE) {
         const id = this.remoteIds[index - REMOTE_BASE];
         if (id) {
           this.remotes?.hit(id, impact.damage);
@@ -488,7 +503,10 @@ export class Combat {
         this.onHit?.('pedestrian', crowd.walkers[index].health <= 0);
       }
     }
-    if (hits) this.hitMarker = 0.25;
+    if (hits) {
+      this.hitMarker = 0.35;
+      this.landed += hits;
+    }
     return hits;
   }
   get activeRockets() {
@@ -505,10 +523,8 @@ export class Combat {
     this.explode(at, character, crowd, city, monsters);
   }
   /** A blast somewhere else's game reckons the damage of. */
-  flash(at: THREE.Vector3) {
-    const blast = this.blasts.find((blast) => blast.ttl === 0) ?? this.blasts[0];
-    blast.mesh.position.copy(at);
-    blast.ttl = 0.45;
+  flash(at: THREE.Vector3, scale = 1) {
+    this.effects.explosion(at, scale);
   }
   private explode(
     center: THREE.Vector3,
@@ -518,7 +534,7 @@ export class Combat {
     monsters?: Monsters,
     { power = 190, mine = true, live = true } = {},
   ) {
-    this.flash(center);
+    this.flash(center, power > 200 ? 1.15 : 0.9);
     this.onBlast?.(center, power, mine, live);
     const damageAt = (position: THREE.Vector3) => {
       const direction = position.clone().sub(center),
@@ -553,7 +569,8 @@ export class Combat {
         damage &&
         crowd.hit(i, damage, walker.x - center.x, walker.z - center.z, false, damage / 9)
       ) {
-        this.hitMarker = 0.3;
+        this.hitMarker = 0.35;
+        this.landed++;
         this.lastHit = walker.health <= 0 ? 'DOWN' : 'HIT';
         this.onHit?.('pedestrian', walker.health <= 0);
       }
@@ -565,7 +582,8 @@ export class Combat {
         damage &&
         this.agents!.hit(agent, damage, away.x - center.x, away.z - center.z, damage / 9)
       ) {
-        this.hitMarker = 0.3;
+        this.hitMarker = 0.35;
+        this.landed++;
         this.lastHit = agent.mode === 'dead' ? 'DOWN' : 'HIT';
         this.onHit?.('agent', agent.mode === 'dead', agent);
       }
@@ -574,6 +592,7 @@ export class Combat {
       const damage = damageAt(creature.position.clone().add(new THREE.Vector3(0, 0.9, 0)));
       if (damage && monsters.hit(creature.id, damage)) {
         this.hitMarker = 0.4;
+        this.landed++;
         this.lastHit = creature.health <= 0 ? `+${creature.xp} XP` : 'HIT';
       }
     });

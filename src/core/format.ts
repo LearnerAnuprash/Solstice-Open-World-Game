@@ -11,9 +11,9 @@ export const dollars = (amount: number) =>
   `${amount < 0 ? '−' : ''}$${WHOLE.format(Math.abs(Math.round(amount)))}`;
 
 /** What a crew mission pays: everyone in it, or in a race only its winner. */
-export const missionPay = (mission: { reward: number; race?: boolean }) =>
-  mission.race
-    ? `${dollars(mission.reward)} a driver, winner takes all`
+export const missionPay = (mission: { reward: number; race?: boolean; duel?: boolean }) =>
+  mission.race || mission.duel
+    ? `${dollars(mission.reward)} a ${mission.race ? 'driver' : 'fighter'}, winner takes all`
     : `${dollars(mission.reward)} each`;
 
 /** Seconds as a countdown: 1:05. */

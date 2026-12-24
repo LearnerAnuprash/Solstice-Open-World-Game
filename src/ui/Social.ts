@@ -2,7 +2,8 @@ import type { Multiplayer } from '../net/Multiplayer.js';
 import type { ChatLine, CoopState } from '../../shared/protocol.js';
 import { api } from '../net/Api.js';
 import { element } from './dom.js';
-import { count, dollars, missionPay } from '../core/format.js';
+import { TeamBoard } from './TeamBoard.js';
+import { count, dollars } from '../core/format.js';
 
 const HELP = [
   'Enter: chat with everyone in this world.',
@@ -17,6 +18,8 @@ export interface SocialHooks {
   emote(name: string): boolean;
   /** Pointer lock and keys are released while typing or browsing a panel. */
   focusChanged(open: boolean): void;
+  /** A mission, or its next step, begins. */
+  stage(coop: CoopState, begun: boolean): void;
   /** Put the player's map marker on a place. */
   mark(point: { x: number; z: number }, label: string): void;
 }
@@ -29,6 +32,10 @@ export class Social {
   private coopEnds = 0;
   private readonly lines: { item: HTMLLIElement; at: number }[] = [];
   private readonly net: Multiplayer;
+  private readonly board: TeamBoard;
+  /** The mission and step last shown. */
+  private mission: string | undefined;
+  private phase: number | undefined;
   private readonly hooks: SocialHooks;
   constructor(net: Multiplayer, hooks: SocialHooks) {
     this.net = net;
@@ -69,7 +76,26 @@ export class Social {
       this.hooks.toast(`${name} invited you to their crew · Press Y to join`);
       this.render();
     };
-    net.onCoop = (coop) => this.showCoop(coop);
+    this.board = new TeamBoard(net, {
+      mark: (mission) => {
+        this.hooks.mark(mission.start, mission.title);
+        this.toggle('jobs');
+      },
+      players: () => this.toggle('players'),
+      accept: () => this.acceptInvite(),
+    });
+    net.onCoop = (coop) => {
+      this.showCoop(coop);
+      if (coop?.id !== this.mission || coop?.phase !== this.phase) {
+        const begun = !!coop && coop.id !== this.mission;
+        this.mission = coop?.id;
+        this.phase = coop?.phase;
+        // A contest has a countdown of its own to begin with.
+        const job = net.missions.find((m) => m.id === coop?.id);
+        if (coop && !coop.guest && !job?.race && !job?.duel) this.hooks.stage(coop, begun);
+      }
+      this.render();
+    };
   }
   /** Show the HUD parts of online play once connected. */
   show() {
@@ -299,41 +325,7 @@ export class Social {
       }
     }
     if (this.panel === 'jobs') {
-      const list = element('job-list');
-      list.replaceChildren();
-      const ready = !!crew && crew.members.length >= 2;
-      element('jobs-note').textContent = net.coop
-        ? `On a mission: ${net.coop.title}. ${net.coop.objective}.`
-        : ready
-          ? `Your crew: ${crew.members.map((m) => m.name).join(', ')}. Meet at a ★ marker on the map and press E to start.`
-          : 'Crew missions need a crew of two or more. Invite a player from the list (P); the missions then show on your map as orange ★ markers.';
-      for (const mission of net.missions) {
-        const item = document.createElement('li');
-        item.className = 'mission-card';
-        const info = document.createElement('span');
-        const title = document.createElement('b');
-        title.textContent = mission.title;
-        const meta = document.createElement('em');
-        meta.textContent = `${mission.place} · ${missionPay(mission)} · ${mission.xp} XP · up to ${mission.minutes} min`;
-        const tagline = document.createElement('i');
-        tagline.textContent = mission.tagline;
-        const small = document.createElement('small');
-        small.textContent = mission.description;
-        info.append(title, meta, tagline, small);
-        const active = net.coop?.id === mission.id;
-        item.append(
-          info,
-          this.button(
-            active ? 'ACTIVE' : 'SHOW ON MAP',
-            () => {
-              this.hooks.mark(mission.start, mission.title);
-              this.toggle('jobs');
-            },
-            active,
-          ),
-        );
-        list.append(item);
-      }
+      this.board.render(this.invite?.name ?? null);
       element('quit-job').classList.toggle('hidden', !net.coop || !leader);
     }
   }

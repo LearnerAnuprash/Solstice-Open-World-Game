@@ -1,120 +1,148 @@
 import { OUTFITS, outfitById } from '../../shared/outfits.js';
-import { element } from './dom.js';
+import { element, setText } from './dom.js';
 import { dollars as price } from '../core/format.js';
+import type { Appearance } from '../core/Appearance.js';
+import type { Showroom } from '../rendering/Showroom.js';
 
 export interface RackHooks {
   cash(): number;
   /** Outfits bought so far (the starters are everyone's). */
   owned(): readonly string[];
-  wearing(): string;
+  /** The player as they are, clothes included. */
+  look(): Appearance;
   /** Buy an outfit; the game takes the money, puts it on and says how it went. */
   buy(id: string): void;
   wear(id: string): void;
-  /** Show an outfit on the player while browsing; null puts their own back on. */
-  preview(id: string | null): void;
+  /** The stand they are shown on; null until the models are in. */
+  stage(): Showroom | null;
+  sound(what: 'pick' | 'choose'): void;
   closed(): void;
 }
 
-const hex = (color: number) => '#' + color.toString(16).padStart(6, '0');
-
 /**
- * The clothes shop's rails: every outfit, tried on by picking it. Outfits you have (the
- * three starters and any bought) are put on here too.
+ * The clothes shop's fitting room: the player stands on the stage in each outfit, turning
+ * to show its front and its back, and the next slides in as they go along the rail. Outfits
+ * they have (the three starters and any bought) are put on here too.
  */
 export class ClothesRack {
   /** Whether the rails are open; `venue` is the shop's id. */
   open = false;
   venue = '';
-  private trying: string | null = null;
+  private trying: string = OUTFITS[0]!.id;
   private readonly root = element('clothes-rack');
   private readonly list = element('rack-list');
   constructor(private readonly hooks: RackHooks) {
     element('rack-close').addEventListener('click', () => this.close());
+    element('rack-prev').addEventListener('click', () => this.step(-1));
+    element('rack-next').addEventListener('click', () => this.step(1));
+    element('rack-buy').addEventListener('click', () => {
+      if (this.mine(this.trying)) hooks.wear(this.trying);
+      else hooks.buy(this.trying);
+    });
     this.list.addEventListener('click', (event) => {
-      const target = event.target as HTMLElement;
-      const item = target.closest<HTMLLIElement>('li');
-      if (!item) return;
-      const id = item.dataset.id!;
-      const button = target.closest<HTMLButtonElement>('button');
-      if (button) {
-        if (button.disabled) return;
-        if (button.dataset.action === 'buy') hooks.buy(id);
-        else {
-          this.trying = null;
-          hooks.wear(id);
-        }
-        return;
-      }
-      // Picking an outfit on the rails tries it on.
-      this.trying = this.trying === id || id === hooks.wearing() ? null : id;
-      hooks.preview(this.trying);
-      this.render();
+      const item = (event.target as HTMLElement).closest<HTMLLIElement>('li');
+      if (item) this.pick(item.dataset.id!);
+    });
+    for (const button of this.root.querySelectorAll<HTMLButtonElement>('[data-face]'))
+      button.addEventListener('click', () => {
+        hooks.stage()?.face(button.dataset.face as 'front' | 'back' | 'turn');
+        this.faced(button.dataset.face!);
+      });
+    this.root.addEventListener('keydown', (event) => {
+      const way = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
+      if (!way) return;
+      event.preventDefault();
+      this.step(way);
     });
   }
+  private faced(side: string) {
+    for (const button of this.root.querySelectorAll<HTMLButtonElement>('[data-face]'))
+      button.setAttribute('aria-pressed', String(button.dataset.face === side));
+  }
+  private readonly mine = (id: string) => !outfitById(id)?.price || this.hooks.owned().includes(id);
   show(name: string, venue: string) {
     this.open = true;
     this.venue = venue;
-    this.trying = null;
-    element('rack-name').textContent = name;
+    setText(element('rack-name'), name);
     this.root.classList.remove('hidden');
+    this.trying = this.hooks.look().outfit;
+    // Their hair or skin may have changed since the pictures were taken.
+    this.hooks.stage()?.forget('outfit');
     this.render();
-    this.list.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();
+    this.dress(1);
+    element('rack-next').focus();
   }
   close() {
     if (!this.open) return;
     this.open = false;
-    if (this.trying) this.hooks.preview(null);
-    this.trying = null;
     this.root.classList.add('hidden');
+    this.hooks.stage()?.close();
     this.hooks.closed();
   }
-  /** After a purchase: whatever was being tried on is now simply worn. */
+  private step(way: number) {
+    const at = OUTFITS.findIndex((o) => o.id === this.trying);
+    this.pick(OUTFITS[(at + way + OUTFITS.length) % OUTFITS.length]!.id, way);
+  }
+  private pick(id: string, way?: number) {
+    if (id === this.trying) return;
+    const index = (of: string) => OUTFITS.findIndex((o) => o.id === of);
+    way ??= index(id) - index(this.trying);
+    this.trying = id;
+    this.hooks.sound('pick');
+    this.render();
+    this.dress(way);
+  }
+  private dress(way: number) {
+    this.hooks.stage()?.outfit({ ...this.hooks.look(), outfit: this.trying } as Appearance, way);
+    this.faced('turn');
+  }
+  /** After a purchase: it is worn at once. */
   bought() {
-    this.trying = null;
     this.render();
   }
   render() {
     if (!this.open) return;
     const cash = this.hooks.cash();
-    const owned = this.hooks.owned();
-    const wearing = this.hooks.wearing();
-    element('rack-cash').textContent = price(cash);
+    const look = this.hooks.look();
+    const wearing = look.outfit;
+    const outfit = outfitById(this.trying)!;
+    const mine = this.mine(this.trying);
+    setText(element('rack-cash'), price(cash));
+    setText(element('rack-outfit'), outfit.name);
+    setText(element('rack-blurb'), outfit.blurb);
+    setText(
+      element('rack-price'),
+      mine
+        ? this.trying === wearing
+          ? 'You have it on'
+          : 'In your wardrobe'
+        : price(outfit.price),
+    );
+    const buy = element<HTMLButtonElement>('rack-buy');
+    buy.disabled = this.trying === wearing || (!mine && cash < outfit.price);
+    buy.textContent =
+      this.trying === wearing
+        ? 'Wearing it'
+        : mine
+          ? 'Wear it'
+          : cash < outfit.price
+            ? `You need ${price(outfit.price - cash)} more`
+            : `Buy for ${price(outfit.price)}`;
+    const stage = this.hooks.stage();
     this.list.replaceChildren(
-      ...OUTFITS.map(({ id }) => {
-        const outfit = outfitById(id)!;
-        const mine = outfit.price === 0 || owned.includes(id);
+      ...OUTFITS.map(({ id, name, price: cost }) => {
         const item = document.createElement('li');
-        item.className = 'rack-item';
         item.dataset.id = id;
-        item.classList.toggle('owned', id === wearing);
-        item.classList.toggle('trying', id === this.trying);
-        const swatch = document.createElement('i');
-        swatch.className = 'rack-swatch';
-        swatch.style.setProperty('--swatch', hex(outfit.swatch));
-        const info = document.createElement('div');
-        info.className = 'shop-info';
-        const name = document.createElement('b');
-        name.textContent = outfit.name.toUpperCase();
-        const detail = document.createElement('small');
-        detail.textContent = id === this.trying ? `Trying on · ${outfit.blurb}` : outfit.blurb;
-        info.append(name, detail);
-        const actions = document.createElement('div');
-        actions.className = 'shop-actions';
         const button = document.createElement('button');
         button.type = 'button';
-        if (!mine) {
-          button.className = 'shop-buy';
-          button.dataset.action = 'buy';
-          button.textContent = `BUY ${price(outfit.price)}`;
-          button.disabled = cash < outfit.price;
-        } else {
-          button.className = 'shop-ammo';
-          button.dataset.action = 'wear';
-          button.textContent = id === wearing ? 'WEARING' : 'WEAR';
-          button.disabled = id === wearing;
-        }
-        actions.append(button);
-        item.append(swatch, info, actions);
+        button.setAttribute('aria-pressed', String(id === this.trying));
+        const label = document.createElement('b');
+        label.textContent = name;
+        const state = document.createElement('small');
+        state.textContent = id === wearing ? 'Wearing' : this.mine(id) ? 'Yours' : price(cost);
+        const picture = stage?.picture(`outfit ${id}`, { ...look, outfit: id } as Appearance);
+        button.append(...(picture ? [picture] : []), label, state);
+        item.append(button);
         return item;
       }),
     );

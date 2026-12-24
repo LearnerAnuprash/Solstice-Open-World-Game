@@ -3,7 +3,10 @@
  * free of imports, so Node and Vite load it unchanged. Everything that arrives from the
  * network is validated with the parsers at the bottom before use.
  */
-export const PROTOCOL_VERSION = 10;
+import type { DuelState, FighterState } from './duel.ts';
+import { teamName } from './teams.ts';
+
+export const PROTOCOL_VERSION = 12;
 
 /** Money rules both sides keep. */
 export const ECONOMY = Object.freeze({
@@ -51,10 +54,10 @@ export const LIMITS = Object.freeze({
   /** Police and pedestrian news only reaches players this close (m). */
   newsRange: 450,
   /** Police in one snapshot: cruisers and officers. */
-  copCars: 8,
-  copOfficers: 16,
+  copCars: 14,
+  copOfficers: 24,
   /** How many entries POLICE_KINDS and OFFICER_KITS have (this file imports nothing). */
-  copKinds: 5,
+  copKinds: 7,
   copKits: 5,
   /** Hits on creatures and gunmen a player can land in a second. */
   creatureHits: 25,
@@ -85,7 +88,8 @@ export function hourAt(start: number, seconds: number) {
 
 /** Passenger seats besides the driver's. */
 /** Kinds that fly: they are tilted by their pilots, not by the ground. */
-export const flies = (kind: string) => kind === 'helicopter' || kind === 'plane';
+export const flies = (kind: string) =>
+  kind === 'helicopter' || kind === 'plane' || kind === 'policeheli' || kind === 'policejet';
 /** A tank: on tracks, with a gun that points where its driver looks. */
 export const armored = (kind: string) => kind === 'panzer';
 export const twoWheeled = (kind: string) => kind === 'motorcycle' || kind === 'policebike';
@@ -237,6 +241,8 @@ export interface ScenePose {
   clip: number;
   at: number;
   pitch: number;
+  /** Turned over about the length of the body: rolling out of a car. */
+  roll?: number;
 }
 
 /** Things that happen to the shared street crowd. */
@@ -324,7 +330,10 @@ export interface ChatLine {
 export interface CrewInfo {
   id: string;
   leader: string;
-  members: { id: string; name: string }[];
+  /** `tour`: the missions this member has behind them in their current round. */
+  members: { id: string; name: string; tour: string[] }[];
+  /** Once registered: its name, missions passed under it, and how many in a row. */
+  team: { name: string; done: number; chain: number } | null;
 }
 
 /** An armored truck on a loop: where it is follows from the shared world clock. */
@@ -413,6 +422,8 @@ export interface CoopState {
   siege?: { x: number; z: number; radius: number };
   /** A race: the grid, the countdown and who is where (see shared/race.ts for the course). */
   race?: RaceState;
+  /** A sword fight: the round, the rule and the score (see shared/duel.ts). */
+  duel?: DuelState;
 }
 
 /** One driver in a race, the leader first. */
@@ -502,6 +513,8 @@ export interface CrewMission {
   start: { x: number; z: number };
   /** A race in the crew's own cars: the winner takes `reward` for every driver in it. */
   race?: boolean;
+  /** A sword fight between the members: the winner takes `reward` for every fighter. */
+  duel?: boolean;
 }
 
 export type ServerMessage =
@@ -539,6 +552,8 @@ export type ServerMessage =
   | ({ type: 'state'; id: string } & PlayerState)
   | { type: 'shot'; id: string; from: number[]; to: number[] }
   | { type: 'hit'; id: string; damage: number }
+  /** Player `id` parried this player's blow: they are open for a moment. */
+  | { type: 'parry'; id: string }
   | { type: 'emote'; id: string; emote: string }
   | { type: 'chat'; line: ChatLine }
   | { type: 'voice-peers'; peers: string[] }
@@ -549,6 +564,8 @@ export type ServerMessage =
   | { type: 'coop-result'; title: string; passed: boolean; detail: string }
   /** A race is over: everyone in it in the order they finished. */
   | { type: 'race-result'; title: string; purse: number; racers: RacerState[] }
+  /** A sword fight is over: everyone in it, the winner first. */
+  | { type: 'duel-result'; title: string; purse: number; fighters: FighterState[] }
   | { type: 'reward'; cash: number; xp: number; reason: string }
   /** A crew reward kept back until this player loses the police (0 when it is settled). */
   | { type: 'held'; cash: number; reason: string }
@@ -597,6 +614,8 @@ export type ClientMessage =
   | ({ type: 'state' } & PlayerState)
   | { type: 'shot'; from: number[]; to: number[] }
   | { type: 'hit'; target: string; damage: number }
+  /** This player's guard turned `target`'s blow aside. */
+  | { type: 'parry'; target: string }
   | { type: 'emote'; emote: string }
   | { type: 'chat'; text: string; channel: 'all' | 'crew' | 'whisper'; to?: string }
   | { type: 'voice'; enabled: boolean }
@@ -606,6 +625,8 @@ export type ClientMessage =
   | { type: 'invite'; to: string }
   | { type: 'crew-accept'; from: string }
   | { type: 'crew-leave' }
+  /** Register the crew as a team under this name (its leader only). */
+  | { type: 'team-register'; name: string }
   | { type: 'crew-start'; mission: string }
   | { type: 'coop-quit' }
   /** Share a car of your own game; `seat` is where you sit in it, if anywhere. */
@@ -751,6 +772,7 @@ export function parseState(m: Obj): PlayerState | null {
       clip: Math.max(0, Math.min(SCENE_CLIPS.length - 1, Math.floor(scene.clip))),
       at: Math.max(0, Math.min(10, scene.at)),
       pitch: within(scene.pitch, 40),
+      ...(finite(scene.roll) && scene.roll ? { roll: within(scene.roll, 40) } : {}),
     };
   const dive = m.dive;
   if (isObj(dive) && finite(dive.open) && finite(dive.pitch) && finite(dive.roll))
@@ -962,6 +984,8 @@ export function parseClientMessage(raw: unknown): ClientMessage | null {
       return vec3(m.from) && vec3(m.to)
         ? { type: 'shot', from: m.from as number[], to: m.to as number[] }
         : null;
+    case 'parry':
+      return str(m.target, 64) ? { type: 'parry', target: m.target } : null;
     case 'hit':
       return str(m.target, 64) && finite(m.damage)
         ? { type: 'hit', target: m.target, damage: Math.max(0, Math.min(250, m.damage)) }
@@ -998,6 +1022,10 @@ export function parseClientMessage(raw: unknown): ClientMessage | null {
       return str(m.from, 64) ? { type: 'crew-accept', from: m.from } : null;
     case 'crew-leave':
       return { type: 'crew-leave' };
+    case 'team-register': {
+      const name = teamName(m.name);
+      return name ? { type: 'team-register', name } : null;
+    }
     case 'crew-start':
       return str(m.mission, 32) ? { type: 'crew-start', mission: m.mission } : null;
     case 'coop-quit':

@@ -9,6 +9,8 @@ import { Avatar } from './Avatar.js';
 import { dragPose, type Walker } from './Pedestrians.js';
 import { placeBody, type TumblePose } from './Tumble.js';
 import { weaponModel } from './WeaponModel.js';
+import { FADES, LIES } from './Agents.js';
+import { movePose } from '../game/Melee.js';
 
 interface Slot {
   index: number;
@@ -60,7 +62,8 @@ export class ReferenceCrowd {
     let count = 0;
     for (let index = 0; index < walkers.length; index++) {
       const walker = walkers[index];
-      if (walker.away) continue;
+      // The dead fade away after a while, and are gone until someone takes their place.
+      if (walker.away || (walker.health <= 0 && walker.hurtTime > LIES + FADES)) continue;
       const distance = (walker.x - focus.x) ** 2 + (walker.z - focus.z) ** 2;
       if (distance >= 220 ** 2) continue;
       const item = (this.near[count] ??= { index: 0, distance: 0 });
@@ -75,6 +78,7 @@ export class ReferenceCrowd {
     for (let k = 0; k < shown; k++) this.wanted.add(this.near[k].index);
     for (const slot of this.slots)
       if (!this.wanted.has(slot.index)) {
+        slot.avatar.fade(0);
         slot.index = -1;
         slot.avatar.root.visible = false;
       }
@@ -93,8 +97,10 @@ export class ReferenceCrowd {
         slot.avatar.setOutfit(walkers[index].dress);
         if (slot.gun) slot.avatar.mountWeapon(slot.gun);
       }
-      slot.avatar.setShadows(distance < 30 ** 2);
       const walker = walkers[index];
+      const gone = walker.health <= 0 ? (walker.hurtTime - LIES) / FADES : 0;
+      if (gone <= 0) slot.avatar.setShadows(distance < 30 ** 2);
+      slot.avatar.fade(gone);
       slot.avatar.root.visible = true;
       this.place(slot.avatar, walker);
       const armed = walker.gun && walker.mood === 'angry' && !walker.tumble && !walker.drag;
@@ -154,7 +160,7 @@ export class ReferenceCrowd {
       aiming: armed,
       stance: walker.mood === 'angry' && !armed ? 'fists' : undefined,
       move: swing
-        ? { clip: swing.move.clip, time: swing.time, body: walker.pace < 0.3 }
+        ? { ...movePose(swing.move, swing.time), body: swing.move.body || walker.pace < 0.3 }
         : undefined,
       flinch: walker.flinch ?? undefined,
       clip: walker.talking ? 'Idle_Talking_Loop' : undefined,
@@ -167,7 +173,10 @@ export class ReferenceCrowd {
   revealForWarmup() {
     const hidden = this.slots.filter((slot) => !slot.avatar.root.visible);
     for (const slot of hidden) slot.avatar.root.visible = true;
+    // And one half gone, for the way the dead dissolve.
+    this.slots[0]?.avatar.fade(0.5);
     return () => {
+      this.slots[0]?.avatar.fade(0);
       for (const slot of hidden) slot.avatar.root.visible = false;
     };
   }
