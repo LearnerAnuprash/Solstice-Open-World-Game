@@ -120,6 +120,19 @@ export class WorldAssets {
   }
 }
 
+/**
+ * Glass that bends light makes the renderer draw the whole scene a second time whenever any
+ * of it is in range: a clock's face can do with ordinary see-through glass.
+ */
+function plainGlass(material: THREE.Material) {
+  if (!(material instanceof THREE.MeshPhysicalMaterial) || !material.transmission) return material;
+  material.transmission = 0;
+  material.transparent = true;
+  material.opacity = 0.12;
+  material.depthWrite = false;
+  return material;
+}
+
 /** Bake node transforms into geometry so props can be instanced as plain parts. */
 function flatten(scene: THREE.Object3D): PropTemplate {
   scene.updateMatrixWorld(true);
@@ -132,7 +145,7 @@ function flatten(scene: THREE.Object3D): PropTemplate {
     geometry.computeBoundingBox();
     bounds.union(geometry.boundingBox!);
     for (const material of Array.isArray(object.material) ? object.material : [object.material])
-      parts.push({ geometry, material });
+      parts.push({ geometry, material: plainGlass(material) });
   });
   const center = bounds.getCenter(new THREE.Vector3());
   for (const part of parts) {
@@ -157,12 +170,12 @@ export interface PropPlacement {
 }
 
 /** Side of the square cells furniture is instanced by. */
-const FURNITURE_CELL = 280;
+const FURNITURE_CELL = 70;
 /**
  * Furniture is drawn (and casts shadows) only this near the player, from a cell's nearest
  * edge: the photographed models are thousands of triangles apiece, small, and mostly indoors.
  */
-const FURNITURE_RANGE = 220;
+const FURNITURE_RANGE = 85;
 
 /** One cell's furniture: all its instanced models, shown and hidden together. */
 interface FurnitureCell {

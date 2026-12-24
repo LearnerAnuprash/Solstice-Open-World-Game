@@ -112,7 +112,8 @@ export class City {
   readonly dynamicColliders: (Bounds & { enabled: boolean })[] = [];
   blocks: CityBlock[];
   buildings: Building[];
-  lamps: Position2D[];
+  /** Where each street lamp's light falls, and which side of it the kerb is on. */
+  lamps: { x: number; z: number; side: number }[];
   materials: Record<string, THREE.MeshStandardMaterial>;
   readonly facades: Record<FacadeName, THREE.MeshStandardMaterial>;
   readonly curtainWalls: THREE.MeshStandardMaterial[];
@@ -798,7 +799,7 @@ export class City {
   }
   streetlamp(x: number, z: number, side: number) {
     this.props.add('lamp', x, z, side === 1 ? 0 : Math.PI);
-    this.lamps.push({ x: x - side * 3, z });
+    this.lamps.push({ x: x - side * 3, z, side });
   }
   createCoast() {
     const m = this.materials;

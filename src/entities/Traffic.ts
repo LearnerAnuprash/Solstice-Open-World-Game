@@ -6,7 +6,7 @@ import { Vehicle } from './Vehicle.js';
 import { ROADS, VEHICLE_COLORS } from '../core/config.js';
 import { angleDelta, damp, distance2D, forward } from '../core/math.js';
 import type { Position2D } from '../core/types.js';
-import { PATROL_CARS, TRAFFIC_FIELDS, trafficPlan } from '../../shared/npcs.js';
+import { PATROL_CARS, TRAFFIC_CARS, TRAFFIC_FIELDS, trafficPlan } from '../../shared/npcs.js';
 interface Driver {
   vehicle: Vehicle;
   route: Position2D[];
@@ -37,7 +37,7 @@ export class Traffic {
   private readonly spots = new Map<Vehicle, { x: number; z: number; angle: number }>();
   /** When the server last reported traffic (performance.now()); 0 before it ever has. */
   private reportedAt = 0;
-  constructor(scene: THREE.Scene, count = 36) {
+  constructor(scene: THREE.Scene, count = TRAFFIC_CARS) {
     for (const lane of trafficPlan(count)) {
       const patrol = PATROL_CARS.includes(lane.id);
       const vehicle = new Vehicle(

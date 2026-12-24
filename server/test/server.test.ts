@@ -1322,6 +1322,8 @@ describe('shared world', () => {
     maya.move(0, 0);
     leo.move(20, 0);
     await sleep(300);
+    // What was sent where she stood before does not count.
+    maya.messages.length = 0;
     const cars = (list: number[]) => {
       const out = new Map<number, number[]>();
       for (let i = 0; i < list.length; i += TRAFFIC_FIELDS)

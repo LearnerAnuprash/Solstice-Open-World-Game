@@ -27,6 +27,9 @@ import { GameRenderer } from '../rendering/GameRenderer.js';
 import { CAMERA_MODES, ChaseCamera } from '../rendering/ChaseCamera.js';
 import { Blood } from '../rendering/Blood.js';
 import { DrivingEffects } from '../rendering/DrivingEffects.js';
+import { FarCars, FULL_DETAIL } from '../rendering/FarCars.js';
+import { RoadGlow } from '../rendering/RoadGlow.js';
+import { KerbCars } from '../world/KerbCars.js';
 import { City } from '../world/City.js';
 import { Vehicle } from '../entities/Vehicle.js';
 import type { Aircraft } from '../entities/Aircraft.js';
@@ -94,6 +97,7 @@ import {
   type Drop,
   type PlayerState,
   type Progress,
+  KERB_CARS_FROM,
 } from '../../shared/protocol.js';
 import { RoadGraph } from '../world/RoadGraph.js';
 import { CrewPlay, CREW_COLOR, missionIcon } from './CrewPlay.js';
@@ -169,6 +173,14 @@ export class Game {
   readonly starter = new Vehicle(this.graphics.scene, 0, 0x7ac9bb, SPAWN, 0, 'sports');
   readonly traffic = new Traffic(this.graphics.scene);
   readonly crowd = new Pedestrians(this.graphics.scene, this.city);
+  /** Cars parked along the streets, and everything on wheels that is far away. */
+  readonly farCars = new FarCars(this.graphics.scene);
+  private readonly roadGlow = new RoadGlow(this.graphics.scene, this.city.lamps);
+  readonly kerbCars: KerbCars = new KerbCars(this.graphics.scene, this.city, {
+    add: (car) => this.addVehicle(car),
+    remove: (car) => this.removeVehicle(car),
+    busy: (car) => car === this.vehicle || car === this.riding || car === this.boarding.car,
+  });
   readonly character = new Character(this.graphics.scene);
   readonly combat = new Combat(this.graphics.scene);
   readonly effects = new DrivingEffects(this.graphics.scene);
@@ -273,6 +285,8 @@ export class Game {
   private miniTimer = 0;
   /** Street cars hidden because another player shared their copy of the same car. */
   private readonly hiddenCopies = new Map<string, Vehicle>();
+  /** Shared cars that came from the kerb, and which parked car each one was. */
+  private readonly kerbTaken = new Map<string, number>();
   private readonly coopMark = new Waymark(this.graphics.scene);
   private readonly ownMark = new Waymark(this.graphics.scene);
   readonly input = new Input(
@@ -890,6 +904,11 @@ export class Game {
       this.addVehicle(vehicle);
       // Our own copy of the same street car goes, so it is not there twice.
       if (info.source === undefined) return;
+      if (info.source >= KERB_CARS_FROM) {
+        this.kerbTaken.set(info.id, info.source);
+        this.kerbCars.take(info.source);
+        return;
+      }
       const copy = [this.starter, ...this.traffic.vehicles].find(
         (car) =>
           car.id === info.source && !car.netId && car !== this.vehicle && car !== this.riding,
@@ -924,6 +943,11 @@ export class Game {
       // One of this game's own cars that nobody shares any more (forgotten as an old car):
       // it leaves this screen too, as it did everyone else's.
       else if (vehicle.mesh.parent) this.returnCar(vehicle);
+      const kerb = this.kerbTaken.get(id);
+      if (kerb !== undefined) {
+        this.kerbTaken.delete(id);
+        this.kerbCars.giveBack(kerb);
+      }
       const copy = this.hiddenCopies.get(id);
       if (!copy) return;
       this.hiddenCopies.delete(id);
@@ -1550,6 +1574,8 @@ export class Game {
     this.referenceAssets.clothes.warm(this.graphics.renderer);
     const hide = this.crowd.reference?.revealForWarmup();
     const dry = this.blood.revealForWarmup();
+    this.farCars.prepare(this.referenceAssets.vehicles);
+    this.cullVehicles();
     const dismiss = this.rehearse();
     await this.graphics.renderer.compileAsync(this.graphics.scene, this.graphics.camera);
     report('light', 0.7);
@@ -2473,11 +2499,12 @@ export class Game {
   private returnCar(car: Vehicle) {
     if (car.armor) this.tankDown(car);
     else if (car === this.starter) car.teleport(SPAWN, SPAWN.angle);
-    else this.traffic.restore(car);
+    else if (!this.kerbCars.restore(car)) this.traffic.restore(car);
   }
   /** The street car's id that every player's city shares, if it is one. */
   private sourceOf(car: Vehicle) {
-    return car === this.starter || this.traffic.vehicles.includes(car) ? car.id : undefined;
+    if (car === this.starter || this.traffic.vehicles.includes(car)) return car.id;
+    return this.kerbCars.idOf(car);
   }
   private pose(car: Vehicle): CarPose {
     const { x, y, z } = car.position;
@@ -3523,6 +3550,7 @@ export class Game {
     this.smashProps();
     this.doors.update(dt);
     this.crowd.foe = this.started ? this.asFoe() : null;
+    this.kerbCars.update(this.position);
     this.crowd.update(
       dt,
       this.position,
@@ -4068,13 +4096,29 @@ export class Game {
   private cullVehicles() {
     const eye = this.graphics.camera.position;
     const sight = VEHICLE_SIGHT * VEHICLE_SIGHT;
+    // Through a scope the far end of the street is near.
+    const reach = Math.max(1, 0.7 / Math.tan((this.graphics.camera.fov * Math.PI) / 360));
+    const full = FULL_DETAIL * reach;
+    this.farCars.begin(this.graphics.night);
     for (const car of this.vehicles) {
       const dx = car.position.x - eye.x,
         dz = car.position.z - eye.z;
       // Aircraft stand out against the sky from much further off.
-      const reach = car.air && !car.air.grounded ? sight * 9 : sight;
-      car.mesh.visible = car === this.vehicle || car === this.riding || dx * dx + dz * dz < reach;
+      const limit = car.air && !car.air.grounded ? sight * 9 : sight;
+      const mine = car === this.vehicle || car === this.riding || car === this.boarding.car;
+      const away = dx * dx + dz * dz;
+      car.mesh.visible = mine || away < limit;
+      // Past arm's length of the eye its baked shape will do; a little slack stops flicker.
+      const near = car.simple ? full - 3 : full;
+      car.simple = !mine && away > near * near && this.farCars.draws(car.kind);
+      if (!car.simple || !car.mesh.visible) continue;
+      car.mesh.updateMatrix();
+      if (this.farCars.add(car.kind, car.paint, car.mesh.matrix, Math.sqrt(away) / reach))
+        car.mesh.visible = false;
     }
+    this.kerbCars.draw(this.farCars, eye, Math.min(2, reach));
+    this.farCars.end();
+    this.roadGlow.update(this.drivenCars(), eye, this.graphics.night);
   }
   /** Per-frame online work: chat fades, push to talk, 3D voices and the co-op beacon. */
   private updateOnline(dt: number) {
