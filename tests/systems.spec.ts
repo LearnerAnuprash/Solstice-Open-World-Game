@@ -357,9 +357,9 @@ test('walking is responsive, sprint exhausts, and jumping lands correctly on ele
     firing: false,
   });
   for (let i = 0; i < 60; i++) character.update(1 / 60, input, city, 0);
-  // A calm walk, and a real run.
-  expect(character.speed).toBeGreaterThan(2);
-  expect(character.speed).toBeLessThan(3);
+  // A brisk walk, and a real run.
+  expect(character.speed).toBeGreaterThan(3);
+  expect(character.speed).toBeLessThan(4);
   input.keys.add('ShiftLeft');
   for (let i = 0; i < 60; i++) character.update(1 / 60, input, city, 0);
   expect(character.speed).toBeGreaterThan(10);

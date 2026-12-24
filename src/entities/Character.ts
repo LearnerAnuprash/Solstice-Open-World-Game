@@ -26,8 +26,8 @@ const shoe = new THREE.MeshStandardMaterial({ color: 0xe0e5dc });
 /** A dead player lies this long, then takes this long to dissolve (s). */
 export const REST = 3.4,
   DISSOLVE = 2.4;
-/** On foot (m/s): a calm walk, flat out, with a gun up, and behind a raised guard. */
-const PACE = { walk: 2.5, sprint: 11, aiming: 2.2, guard: 2.2 } as const;
+/** On foot (m/s): a brisk walk, flat out, with a gun up, and behind a raised guard. */
+const PACE = { walk: 3.5, sprint: 11, aiming: 2.6, guard: 2.6 } as const;
 
 /** Lightweight articulated character, shared design with the ambient crowd. */
 export class Character {

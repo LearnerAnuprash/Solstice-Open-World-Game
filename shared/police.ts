@@ -101,8 +101,8 @@ interface Crewed {
 }
 export const PURSUIT: Record<PoliceDriver, Crewed> = {
   police: { pace: 34, pull: 1.6 },
-  policebike: { pace: 50, pull: 2.4 },
-  interceptor: { pace: 54, pull: 2.2 },
+  policebike: { pace: 44, pull: 2.2 },
+  interceptor: { pace: 51, pull: 2.1 },
   swat: { pace: 29, pull: 1.3 },
   panzer: { pace: 15, pull: 0.8 },
 };

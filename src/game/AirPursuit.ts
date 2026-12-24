@@ -4,6 +4,7 @@ import { Vehicle } from '../entities/Vehicle.js';
 import type { Character } from '../entities/Character.js';
 import type { City } from '../world/City.js';
 import { angleDelta, clamp, damp } from '../core/math.js';
+import { searchPoint, searchRadius, type Trace } from './Police.js';
 
 export interface Craft {
   car: Vehicle;
@@ -17,6 +18,9 @@ export interface Craft {
   /** Seconds until the next round, and rounds left in the burst. */
   trigger: number;
   burst: number;
+  /** Seconds a helicopter can stay before it goes to refuel, and passes a jet has left. */
+  fuel: number;
+  passes: number;
   /** A jet: seconds spent locking on, until the next missile, and left of breaking off. */
   lock: number;
   reload: number;
@@ -46,8 +50,23 @@ const DOOR_GUN = 135,
   LOCK_TO = 130;
 const MISSILE_SPEED = 118,
   /** How tightly it turns (radians/s): someone who breaks hard late gets inside it. */
-  MISSILE_TURN = 0.95,
+  MISSILE_TURN = 0.74,
   FUSE = 6.5;
+/** How far off a helicopter makes out someone on the ground, or in the air, and a jet (m). */
+const SPOTS = 105,
+  SPOTS_AIR = 150,
+  JET_SPOTS = 320,
+  /** Its radar finds anyone this near, whichever way it faces, if they fly high enough. */
+  RADAR = 950,
+  RADAR_FLOOR = 70,
+  /** A jet only sees what is ahead of it, within this of its nose (radians). */
+  JET_VIEW = 1.1;
+/** A helicopter's fuel over the player, in seconds, and how many passes a jet makes. */
+const FUEL = 55,
+  PASSES = 3;
+/** Seconds they are gone to refuel or rearm: the time to get away. */
+const REFUEL = 20,
+  REARM = 32;
 /** Seconds between two lots of flares. */
 export const FLARE_REST = 9;
 
@@ -55,7 +74,9 @@ export const FLARE_REST = 9;
  * Police in the air. Whoever flies away from them is chased by helicopters, which close in,
  * circle and shoot from the door, and from three stars by jets, which make passes with
  * cannon and missiles that can be outturned or fooled with flares. Whoever is shot down is
- * replaced. From four stars a helicopter also follows a chase on the ground.
+ * replaced. From four stars a helicopter also follows a chase on the ground. They know no
+ * more than they can see: out of sight, they search where the player was last seen, and
+ * every so often they have to leave to refuel or rearm.
  */
 export class AirPursuit {
   readonly crafts: Craft[] = [];
@@ -140,8 +161,10 @@ export class AirPursuit {
       orbit: angle,
       trigger: 2,
       burst: 0,
+      fuel: FUEL + Math.random() * 12,
+      passes: PASSES,
       lock: 0,
-      reload: 3,
+      reload: 4,
       away: 0,
       falling: false,
       smoke: 0,
@@ -169,10 +192,16 @@ export class AirPursuit {
     this.want.copy(target).y += 1.2;
     return this.flying.some((craft) => {
       const distance = craft.car.position.distanceTo(target);
-      return (
-        distance < (craft.kind === 'policejet' ? 420 : 160) &&
-        this.clear(craft.car.position, this.want)
-      );
+      const jet = craft.kind === 'policejet';
+      const height = target.y - this.floor(target.x, target.z);
+      const radar = jet && height > RADAR_FLOOR;
+      if (distance > (radar ? RADAR : jet ? JET_SPOTS : height > 12 ? SPOTS_AIR : SPOTS))
+        return false;
+      if (jet && !radar) {
+        this.to.subVectors(target, craft.car.position);
+        if (this.to.angleTo(craft.velocity) > JET_VIEW) return false;
+      }
+      return this.clear(craft.car.position, this.want);
     });
   }
   update(
@@ -182,7 +211,9 @@ export class AirPursuit {
     character: Character,
     prey: Vehicle | null,
     dark: number,
+    trace: Trace | null = null,
   ) {
+    const lost = trace && level > 0 && !trace.aware ? trace : null;
     const target = prey?.position ?? character.position;
     const speed = prey?.velocity;
     const airborne = !!prey?.air && !prey.air.grounded;
@@ -193,10 +224,21 @@ export class AirPursuit {
       const here = this.crafts.filter((c) => c.kind === kind && !c.falling && !c.leaving);
       // More than the moment calls for: the rest go home.
       for (const craft of here.slice(wanted)) craft.leaving = true;
+      for (const craft of here) {
+        if (kind === 'policeheli' && craft.car.position.distanceTo(target) < 170) craft.fuel -= dt;
+        if (craft.leaving || (craft.fuel > 0 && craft.passes > 0)) continue;
+        craft.leaving = true;
+        // Jets rearm together, so there is a moment with none overhead.
+        if (kind === 'policejet') for (const other of here) other.leaving = true;
+        this.rest[kind] = (kind === 'policejet' ? REARM : REFUEL) - heat * 2;
+      }
       if (here.length < wanted && this.rest[kind] <= 0) {
         const back = this.crafts.find((c) => c.kind === kind && c.leaving && !c.falling);
-        if (back) back.leaving = false;
-        else this.spawn(kind, target);
+        if (back) {
+          back.leaving = false;
+          back.fuel = FUEL;
+          back.passes = PASSES;
+        } else this.spawn(kind, lost?.known ?? target);
         // The next one follows a little later, not in the same breath.
         this.rest[kind] = 5 - heat * 0.6;
       }
@@ -217,7 +259,8 @@ export class AirPursuit {
         if (car.position.distanceTo(target) > 650) this.drop(craft);
         continue;
       }
-      if (craft.kind === 'policeheli')
+      if (lost) this.search(craft, i, dt, lost);
+      else if (craft.kind === 'policeheli')
         this.helicopter(craft, i, dt, level, heat, character, prey, target, airborne);
       else if (this.jet(craft, dt, heat, character, prey!, target)) threat ??= 'lock';
       // Holed: it trails smoke before it goes down.
@@ -231,7 +274,7 @@ export class AirPursuit {
       this.threat = threat;
       this.onThreat?.(threat);
     }
-    this.light(character, target, dark, airborne);
+    this.light(character, lost ? this.spotlight(lost) : target, dark, airborne);
   }
   /** Fly toward `want` (a velocity), at most as hard as `pull`, kept clear of what is below. */
   private steer(craft: Craft, dt: number, pull: number) {
@@ -271,6 +314,39 @@ export class AirPursuit {
     car.air!.pose();
     car.animate(dt);
   }
+  private readonly spot = { x: 0, z: 0 };
+  private readonly lit = new THREE.Vector3();
+  /** They have lost the player: sweep the ground where they were, wider and wider. */
+  private search(craft: Craft, place: number, dt: number, trace: Trace) {
+    const { car, velocity } = craft;
+    craft.lock = craft.burst = 0;
+    const jet = craft.kind === 'policejet';
+    searchPoint(trace, craft.car.id, this.spot, jet ? 3 : 1);
+    this.want.set(this.spot.x, trace.known.y + (jet ? 70 : 34 + place * 8), this.spot.z);
+    this.want.sub(car.position);
+    if (jet) this.want.setLength(80);
+    else this.want.multiplyScalar(0.5).clampLength(0, 26);
+    this.want.y = clamp(this.want.y, -12, 12);
+    this.steer(craft, dt, jet ? 0.6 : 0.9);
+    if (jet) return;
+    const facing = Math.atan2(-velocity.x, -velocity.z);
+    if (velocity.length() > 3) car.angle += angleDelta(car.angle, facing) * (1 - Math.exp(-dt * 2));
+    car.air!.pitch = damp(car.air!.pitch, -0.1, 2, dt);
+    car.air!.roll = damp(car.air!.roll, 0, 2, dt);
+    car.air!.pose();
+  }
+  /** Where the searchlight looks while they hunt: to and fro over the search area. */
+  private spotlight(trace: Trace) {
+    const t = trace.unseen,
+      reach = searchRadius(t) * 0.6;
+    this.lit.set(
+      trace.known.x + Math.sin(t * 0.9) * reach,
+      0,
+      trace.known.z + Math.sin(t * 0.63 + 1) * reach,
+    );
+    this.lit.y = this.city.groundAt(this.lit.x, this.lit.z, trace.known.y + 2);
+    return this.lit;
+  }
   /** Close in, then circle the player with the door gun on them. */
   private helicopter(
     craft: Craft,
@@ -287,7 +363,8 @@ export class AirPursuit {
     craft.orbit += craft.side * dt * 0.22;
     const radius = airborne ? 48 + place * 9 : 36;
     const height = airborne ? 7 + place * 6 : 30 + place * 8;
-    const pace = 60 + heat * 5;
+    // Slower than a fast car, and than a helicopter or plane flown flat out.
+    const pace = airborne ? 42 + heat * 3 : 35 + heat * 2.5;
     this.want
       .set(
         target.x + Math.sin(craft.orbit) * radius,
@@ -298,9 +375,9 @@ export class AirPursuit {
       .multiplyScalar(0.75);
     if (this.want.length() > pace) this.want.setLength(pace);
     if (prey) {
-      this.want.x += prey.velocity.x * 0.85;
-      this.want.z += prey.velocity.y * 0.85;
-      if (this.want.length() > pace + 8) this.want.setLength(pace + 8);
+      this.want.x += prey.velocity.x * 0.7;
+      this.want.z += prey.velocity.y * 0.7;
+      if (this.want.length() > pace) this.want.setLength(pace);
     }
     this.want.y = clamp(this.want.y, -14, 14);
     // Two of them never fly into each other.
@@ -310,7 +387,7 @@ export class AirPursuit {
       if (gap < 18 && gap > 0.1)
         this.want.addScaledVector(this.to.subVectors(car.position, other.car.position), 14 / gap);
     }
-    this.steer(craft, dt, 1.5);
+    this.steer(craft, dt, 1.1);
     const dx = target.x - car.position.x,
       dz = target.z - car.position.z,
       flat = Math.hypot(dx, dz);
@@ -336,9 +413,9 @@ export class AirPursuit {
       return;
     }
     craft.burst = craft.burst > 0 ? craft.burst - 1 : 7;
-    craft.trigger = craft.burst > 0 ? 0.1 : 2.3 - heat * 0.25 + Math.random() * 0.7;
+    craft.trigger = craft.burst > 0 ? 0.1 : 2.8 - heat * 0.25 + Math.random() * 0.8;
     const quick = Math.min(1, (prey ? Math.abs(prey.speed) : character.speed) / 70);
-    const chance = (0.3 + level * 0.03 + heat * 0.05) * (1 - distance / 230) * (1 - quick * 0.5);
+    const chance = (0.18 + level * 0.02 + heat * 0.035) * (1 - distance / 230) * (1 - quick * 0.65);
     this.shoot(craft, character, prey, Math.random() < chance, prey?.air ? 2.6 : 5);
   }
   /**
@@ -387,7 +464,8 @@ export class AirPursuit {
     this.want.setLength(pace);
     this.steer(craft, dt, 0.85 + heat * 0.06);
     if (distance < 75 || (distance < 260 && off > 1.5)) {
-      craft.away = 4.2 - heat * 0.35;
+      craft.away = 5 - heat * 0.35;
+      craft.passes--;
       craft.side = Math.random() < 0.5 ? 1 : -1;
       craft.burst = 0;
       return false;
@@ -396,17 +474,17 @@ export class AirPursuit {
     const sight = off < 0.6 && this.clear(this.from, this.want);
     if (sight && off < 0.13 && distance < CANNON && craft.trigger <= 0) {
       craft.burst = craft.burst > 0 ? craft.burst - 1 : 11;
-      craft.trigger = craft.burst > 0 ? 0.055 : 1.4;
+      craft.trigger = craft.burst > 0 ? 0.055 : 1.9;
       const quick = Math.min(1, Math.abs(prey.speed) / 100);
-      const chance = (0.24 + heat * 0.05) * (1 - distance / 480) * (1 - quick * 0.35);
+      const chance = (0.1 + heat * 0.025) * (1 - distance / 480) * (1 - quick * 0.5);
       this.shoot(craft, character, prey, Math.random() < chance, 3.4);
     }
     const locking =
       sight && off < 0.42 && distance < LOCK_FROM && distance > LOCK_TO && craft.reload <= 0;
     craft.lock = locking ? craft.lock + dt : Math.max(0, craft.lock - dt * 2);
-    if (craft.lock > 2.7 - heat * 0.25) {
+    if (craft.lock > 3.4 - heat * 0.25) {
       craft.lock = 0;
-      craft.reload = 10 - heat;
+      craft.reload = 14 - heat;
       this.launch(craft);
     }
     return craft.lock > 0.25;
@@ -462,7 +540,7 @@ export class AirPursuit {
       if (!missile.decoy) this.want.y += 1.2;
       const distance = this.want.length();
       if (!missile.decoy && speed) {
-        const lead = Math.min(1, distance / MISSILE_SPEED) * 0.8;
+        const lead = Math.min(1, distance / MISSILE_SPEED) * 0.6;
         this.want.x += speed.x * lead;
         this.want.z += speed.y * lead;
       }
@@ -494,7 +572,7 @@ export class AirPursuit {
       ) {
         missile.life = 0;
         missile.mesh.visible = false;
-        if (hit) prey!.air!.damage(42);
+        if (hit) prey!.air!.damage(36);
         this.onBurst?.(at, hit);
       } else if (!missile.decoy && angle < 1.9 && airborne) chased = true;
     }

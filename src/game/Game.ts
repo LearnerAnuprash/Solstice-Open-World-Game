@@ -69,7 +69,7 @@ import type { PropNoise } from '../world/StreetProps.js';
 import { Combat, type HitKind } from './Combat.js';
 import { impactDamage } from './Vitals.js';
 import { CHARGE, STYLES, meleeWeapon, STRIKE, WHOOSH } from './Melee.js';
-import { Wanted, Police } from './Police.js';
+import { Wanted, Police, searchRadius } from './Police.js';
 import { Boarding } from './Boarding.js';
 import { Coasting } from './Coasting.js';
 import { Gunmen, MISSION_TAG } from './Gunmen.js';
@@ -3586,10 +3586,13 @@ export class Game {
         this.character,
         this.vehicle,
         this.graphics.night,
+        this.wanted,
       );
       const lost = this.wanted.update(
         dt,
         this.police.sees(this.focus) || this.airPolice.sees(this.focus),
+        this.focus,
+        (this.vehicle ?? this.riding)?.velocity,
       );
       if (lost) {
         this.hud.banner(
@@ -3818,6 +3821,14 @@ export class Game {
   private blips(): Blip[] {
     const blips: Blip[] = [];
     const flash = Math.floor(this.elapsed * 4) % 2 ? '#ff5a5a' : '#5a8cff';
+    // Where they are looking for someone they have lost: stay out of it.
+    if (this.wanted.searching)
+      blips.push({
+        x: this.wanted.known.x,
+        z: this.wanted.known.z,
+        color: '#ff5a5a',
+        radius: searchRadius(this.wanted.unseen) + 25,
+      });
     for (const unit of this.police.units)
       blips.push({
         x: unit.car.position.x,
