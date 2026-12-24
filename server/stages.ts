@@ -2,6 +2,7 @@
 // thing it asks for, where, and what is said on the radio meanwhile. `ScriptRun` plays one
 // through from what players report, on the server, so it only moves on when the crew has
 // really done it. The missions themselves are in missions/.
+import { spokenFor } from '../shared/briefings.ts';
 import {
   alongPath,
   flies,
@@ -185,8 +186,6 @@ const TICK = 0.5;
 const PATIENCE = 6;
 /** How far up or down still counts as at a place with a height. */
 const STOREY = 4;
-/** How long a line takes to say (s). */
-const spoken = (text: string) => 1.6 + text.length * 0.058;
 
 export type Verdict = { passed: boolean; detail: string } | 'changed' | null;
 
@@ -279,7 +278,7 @@ export class ScriptRun {
     let at = now + 700;
     for (const line of stage.radio ?? []) {
       this.lines.push({ ...line, at });
-      at += spoken(line.text) * 1000;
+      at += (spokenFor(line.who, line.text) + 0.5) * 1000;
     }
     for (const { key, ...car } of stage.vehicles ?? [])
       this.cars.set(key, this.world.spawnCar({ ...car, mission: true }));

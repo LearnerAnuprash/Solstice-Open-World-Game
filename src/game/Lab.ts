@@ -138,8 +138,7 @@ export class Lab {
     const eyes = krosto.eyeBox();
     krosto.wearOnHead(glasses(eyes));
     // A marker at his mouth, carried by the head, for bringing food to it.
-    const center = eyes?.getCenter(new THREE.Vector3()) ?? new THREE.Vector3(0, 1.66, 0.1);
-    this.mouth.position.set(center.x, center.y - 0.085, (eyes?.max.z ?? 0.12) - 0.01);
+    this.mouth.position.copy(krosto.mouthPoint());
     krosto.wearOnHead(this.mouth);
     this.scene.add(krosto.root);
     this.krosto = krosto;

@@ -6,7 +6,7 @@
 import type { DuelState, FighterState } from './duel.ts';
 import { teamName } from './teams.ts';
 
-export const PROTOCOL_VERSION = 14;
+export const PROTOCOL_VERSION = 15;
 
 /** Money rules both sides keep. */
 export const ECONOMY = Object.freeze({
@@ -397,6 +397,11 @@ export interface CoopState {
   /** Where the crew should head; absent when there is no single place. */
   target?: { x: number; z: number; radius: number };
   progress: string;
+  /**
+   * The mission is being given out (see shared/briefings.ts): from when on the world clock,
+   * for how many seconds, and who has seen enough. It begins once that is over.
+   */
+  brief?: { at: number; seconds: number; skipped: string[] };
   /** 0–1 for holds and pressure. */
   bar?: number;
   remaining: number;
@@ -639,6 +644,8 @@ export type ClientMessage =
   | { type: 'team-register'; name: string }
   | { type: 'crew-start'; mission: string }
   | { type: 'coop-quit' }
+  /** Seen enough of the briefing: it ends once everyone has. */
+  | { type: 'brief-skip' }
   /** Share a car of your own game; `seat` is where you sit in it, if anywhere. */
   | { type: 'car-claim'; car: CarInfo; seat: 'driver' | 'passenger' | null }
   | { type: 'car-enter'; id: string; seat: 'driver' | 'passenger' }
@@ -1040,6 +1047,8 @@ export function parseClientMessage(raw: unknown): ClientMessage | null {
       return str(m.mission, 32) ? { type: 'crew-start', mission: m.mission } : null;
     case 'coop-quit':
       return { type: 'coop-quit' };
+    case 'brief-skip':
+      return { type: 'brief-skip' };
     case 'car-claim': {
       const car = parseCar(m.car);
       return car && (m.seat === 'driver' || m.seat === 'passenger' || m.seat === null)

@@ -33,11 +33,6 @@ export const LAST_SPEECH: ScriptedMission = {
         do: 'tail',
         title: 'Follow the motorcade over the causeway',
         objective: "Follow Voss's car, and do not let them see you",
-        radio: [
-          { who: VEGA, text: 'Black sedan, coming off Ocean Drive now. That is Voss.' },
-          { who: VEGA, text: 'Hang back. His people check their mirrors.' },
-          { who: VEGA, text: 'He will lead you to the right gate. Do not lose him.' },
-        ],
         kind: 'luxury',
         route: [
           { x: -575, z: -3 },

@@ -42,11 +42,6 @@ export const LIGHTS_OUT: ScriptedMission = {
         wrong: { who: 'MOSS', text: 'Too far apart. The grid healed. Count down, then cut.' },
         seconds: 330,
         late: 'An engineer came round to check the substations.',
-        radio: moss(
-          'The grid has three weak spots, and it can carry on without any one of them.',
-          'So take them together. Eight seconds, first to last.',
-          'Get into place, then count each other down.',
-        ),
         places: [
           { x: -428, z: -420, radius: 2.5, label: 'North substation', prop: 'panel' },
           { x: 420, z: -200, radius: 2.5, label: 'East substation', prop: 'panel' },
@@ -132,11 +127,6 @@ export const THUNDER: ScriptedMission = {
         wrong: { who: 'BRANDT', text: 'One of them got a word out. Again, and together.' },
         seconds: 240,
         late: 'The convoy left early, tank and all.',
-        radio: brandt(
-          'It came in by ship this morning. It is worth more than the ship.',
-          'Two radio sets. Jam one and the other calls the army.',
-          'So: together. Then you may be as loud as you like.',
-        ),
         vehicles: [
           {
             key: 'tank',

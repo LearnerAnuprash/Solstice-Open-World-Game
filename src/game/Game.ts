@@ -82,7 +82,8 @@ import { HomeSales } from './HomeSales.js';
 import { HOME_PRICE } from '../../shared/homes.js';
 import { BRAWL_FIELDS, PATROL_CARS, TRAFFIC_CARS } from '../../shared/npcs.js';
 import { Voice, type VoiceMode } from './Voice.js';
-import { Dialogue, LINES, pick, type Speaker } from './Dialogue.js';
+import type { CoopState } from '../../shared/protocol.js';
+import { Dialogue, LINES, pick, pickFor, type Speaker } from './Dialogue.js';
 import * as THREE from 'three';
 import { Multiplayer, seedOf } from '../net/Multiplayer.js';
 import type { VoiceMode as VoiceChatMode } from '../net/VoiceChat.js';
@@ -103,6 +104,8 @@ import {
   KERB_CARS_FROM,
 } from '../../shared/protocol.js';
 import { RoadGraph } from '../world/RoadGraph.js';
+import { Briefing } from './Briefing.js';
+import { voiceOf } from './Cast.js';
 import { CrewPlay, CREW_COLOR, missionIcon } from './CrewPlay.js';
 import { RaceDay } from './RaceDay.js';
 import { RIVALS } from './PracticeRace.js';
@@ -208,7 +211,12 @@ export class Game {
       this.dialogue.say(
         {
           name,
-          voice: { body: crowdAppearance(look).body, seed: (look * 0.38196) % 1, urgent: false },
+          voice: {
+            body: crowdAppearance(look).body,
+            cast: crowdAppearance(look).body.toUpperCase(),
+            seed: (look * 0.38196) % 1,
+            urgent: false,
+          },
         },
         text,
         1,
@@ -290,6 +298,7 @@ export class Game {
   private readonly hiddenCopies = new Map<string, Vehicle>();
   /** Shared cars that came from the kerb, and which parked car each one was. */
   private readonly kerbTaken = new Map<string, number>();
+  private readonly briefing: Briefing;
   private readonly coopMark = new Waymark(this.graphics.scene);
   private readonly ownMark = new Waymark(this.graphics.scene);
   readonly input = new Input(
@@ -499,14 +508,8 @@ export class Game {
         this.character.aiming = false;
       },
       stage: (coop, begun) => {
-        this.audio.brief(begun);
-        if (begun)
-          this.missionCard.begin(
-            coop.title,
-            missionIcon(coop.id),
-            coop.objective,
-            this.net.crew?.team?.name.toUpperCase() ?? 'CREW MISSION',
-          );
+        // While it is being given out, its title waits.
+        if (!coop.brief) this.stageCard(coop, begun);
       },
       mark: (point, label) => {
         this.minimap.setWaypoint(point);
@@ -543,7 +546,7 @@ export class Game {
         // Every voice its own, the same each time.
         const seed = ([...who].reduce((n, c) => n + c.charCodeAt(0), 0) * 0.6180339) % 1;
         this.dialogue.interrupt(
-          { name: `${who} · RADIO`, voice: { body: 'male', seed, urgent: false } },
+          { name: `${who} · RADIO`, voice: { ...voiceOf(who), radio: true, seed, urgent: false } },
           text,
         );
       },
@@ -551,6 +554,39 @@ export class Game {
         if (this.assetsReady) this.referenceAssets.dressVehicle(vehicle);
       },
       toast: (text) => this.hud.toast(text),
+    });
+    this.briefing = new Briefing({
+      net: this.net,
+      scene: this.graphics.scene,
+      camera: this.graphics.camera,
+      city: this.city,
+      character: this.character,
+      dialogue: this.dialogue,
+      voice: this.voice,
+      get focus() {
+        return game.focus;
+      },
+      get onFoot() {
+        return !game.vehicle && !game.riding;
+      },
+      get inCrew() {
+        return game.crewPlay.inCrew;
+      },
+      assets: () => (this.assetsReady ? this.referenceAssets : null),
+      dress: (vehicle) => {
+        if (this.assetsReady) this.referenceAssets.dressVehicle(vehicle);
+      },
+      place: ({ x, z, angle }) => {
+        if (this.climb.active) this.climb.release(this.character, 0, 0, 0);
+        this.debugTeleport(x, z, undefined, angle);
+        this.input.clear();
+      },
+      over: () => {
+        this.camera.snap();
+        const { coop } = this.net;
+        const job = this.net.missions.find((m) => m.id === coop?.id);
+        if (coop && !job?.race && !job?.duel) this.stageCard(coop, true);
+      },
     });
     this.race = new RaceDay({
       camera: this.graphics.camera,
@@ -1175,7 +1211,7 @@ export class Game {
     if (distance2D(walker, this.position) > 25) return;
     this.lastCry = this.elapsed;
     const index = this.crowd.walkers.indexOf(walker);
-    this.dialogue.interrupt(this.walkerSpeaker(index, true), pick(LINES.hurt), 1);
+    this.streetLine(index, LINES.hurt, true, true, 1);
   }
   /** Someone on foot landed a punch on the player. */
   private punched(damage: number, from: Position2D, heavy: boolean) {
@@ -1739,6 +1775,10 @@ export class Game {
       else this.togglePause();
       return;
     }
+    if (this.briefing.active) {
+      if (action === 'interact' && !this.paused) this.briefing.skip();
+      return;
+    }
     if (action === 'map') {
       if (!this.paused) this.openMap();
       return;
@@ -2219,10 +2259,37 @@ export class Game {
       away: () => (agent.mode === 'dead' ? null : agent.position.distanceTo(this.focus)),
     };
   }
+  /** Someone on the street says one of these, cutting in on whoever is talking or not. */
+  private streetLine(
+    index: number,
+    lines: readonly string[],
+    urgent: boolean,
+    cutIn: boolean,
+    volume = 1,
+  ) {
+    const speaker = this.walkerSpeaker(index, urgent);
+    this.dialogue[cutIn ? 'interrupt' : 'say'](speaker, pickFor(lines, speaker.voice), volume);
+  }
+  /** A mission, or its next part, begins. */
+  private stageCard(coop: CoopState, begun: boolean) {
+    this.audio.brief(begun);
+    if (begun)
+      this.missionCard.begin(
+        coop.title,
+        missionIcon(coop.id),
+        coop.objective,
+        this.net.crew?.team?.name.toUpperCase() ?? 'CREW MISSION',
+      );
+  }
+  /** Standing still for now: before a bout, or listening to a mission being given out. */
+  private get held() {
+    return this.duel.still || this.briefing.active;
+  }
   private walkerSpeaker(index: number, urgent = false): Speaker {
+    const { body } = crowdAppearance(index);
     return {
       name: NAMES[index % NAMES.length],
-      voice: { body: crowdAppearance(index).body, seed: (index * 0.38196) % 1, urgent },
+      voice: { body, cast: body.toUpperCase(), seed: (index * 0.38196) % 1, urgent },
       away: () => {
         const walker = this.crowd.walkers[index];
         return !walker || walker.health <= 0 || walker.away ? null : distance2D(walker, this.focus);
@@ -2557,7 +2624,7 @@ export class Game {
     this.victim = null;
     const index = this.crowd.driverOf(car.id);
     if (index < 0 || !this.crowd.eject(index, from, to, car.angle)) return;
-    this.dialogue.interrupt(this.walkerSpeaker(index, true), pick(LINES.jacked), 1);
+    this.streetLine(index, LINES.jacked, true, true, 1);
     this.streetCrime(0);
   }
   /** Stop getting in or out: shot down, knocked over, or beaten to it. */
@@ -3228,7 +3295,7 @@ export class Game {
   private labContext() {
     const krosto = {
       name: 'DR. KROSTO',
-      voice: { body: 'male' as const, seed: 0.83, urgent: false },
+      voice: { body: 'male' as const, cast: 'KROSTO', seed: 0.83, urgent: false },
       away: () => this.lab?.position.distanceTo(this.focus) ?? null,
     };
     return {
@@ -3275,7 +3342,7 @@ export class Game {
   /** People talk: passers-by chat, and react to guns and cars. */
   private ambient(dt: number) {
     this.ambientTimer -= dt;
-    if (this.ambientTimer > 0 || this.character.vitals.dead) return;
+    if (this.ambientTimer > 0 || this.character.vitals.dead || this.briefing.active) return;
     this.ambientTimer = 0.4;
     const player = this.character.position;
     const armed =
@@ -3285,7 +3352,7 @@ export class Game {
       const index = this.crowd.nearest(player, 14);
       if (index >= 0 && (this.talkedTo.get(index) ?? -99) < this.elapsed - 8) {
         this.talkedTo.set(index, this.elapsed);
-        this.dialogue.interrupt(this.walkerSpeaker(index, true), pick(LINES.scared), 1);
+        this.streetLine(index, LINES.scared, true, true, 1);
         this.crowd.scare(player, 16);
       }
       return;
@@ -3300,7 +3367,7 @@ export class Game {
         Math.random() < 0.5
       ) {
         this.talkedTo.set(index, this.elapsed);
-        this.dialogue.say(this.walkerSpeaker(index, true), pick(LINES.car), 0.8);
+        this.streetLine(index, LINES.car, true, false, 0.8);
       }
       return;
     }
@@ -3308,7 +3375,7 @@ export class Game {
     if (index < 0 || (this.talkedTo.get(index) ?? -99) > this.elapsed - 45) return;
     this.talkedTo.set(index, this.elapsed);
     this.crowd.talk(index, 5);
-    this.dialogue.say(this.walkerSpeaker(index), pick(LINES.greeting));
+    this.streetLine(index, LINES.greeting, false, false);
   }
   /** Armed staff, police and gangs shout as they open fire. */
   private shouts() {
@@ -3340,7 +3407,7 @@ export class Game {
   }
   /** Arrest: standing still beside an officer, or boxed in while driving. */
   private arrests(dt: number) {
-    if (!this.wanted.level) return;
+    if (!this.wanted.level || this.briefing.active) return;
     const target = this.focus;
     const close = this.police.officers.some(
       (officer) =>
@@ -3410,7 +3477,7 @@ export class Game {
         this.character.arsenal.update(dt, false);
         const hitBuilding = this.vehicle.update(
           dt,
-          this.stopping
+          this.stopping || this.briefing.active
             ? this.vehicle.air
               ? SHUT_DOWN
               : PULLING_UP
@@ -3489,12 +3556,12 @@ export class Game {
         const look = this.camera.angle + this.input.orbit;
         if (this.climb.active)
           this.climbed(this.climb.update(dt, this.input, this.character, this.city, look));
-        else this.character.update(dt, this.duel.still ? this.idle : this.input, this.city, look);
+        else this.character.update(dt, this.held ? this.idle : this.input, this.city, look);
         // Both hands are on the tree while climbing; sitting on a branch frees them.
         const free = !this.climb.active || this.climb.perched;
         const trigger =
           free &&
-          !this.duel.still &&
+          !this.held &&
           !this.character.vitals.dead &&
           (this.input.firing || this.input.has('KeyF'));
         // On the ground, blades and fists fight in timed blows; up a tree, a plain jab.
@@ -3524,7 +3591,7 @@ export class Game {
         !this.vehicle && !this.riding,
         this.elapsed,
       );
-      if (this.lab) this.lab.away = !!this.net.coop?.guest;
+      if (this.lab) this.lab.away = !!this.net.coop?.guest || this.briefing.gives('KROSTO');
       this.lab?.update(dt, this.labContext());
       this.boutique.update(this.position);
       this.armoury.update(this.position);
@@ -3967,6 +4034,11 @@ export class Game {
       this.scoped = scoped;
       if (scoped) this.hud.scopeBreath(this.camera.breath, this.camera.holdingBreath);
     }
+    if (this.briefing.update(frozen ? 0 : dt)) {
+      this.character.setFirstPerson(false);
+      // Whatever is going on around them waits.
+      this.character.vitals.immunity = Math.max(this.character.vitals.immunity, 0.5);
+    }
     this.revealClimber();
     if (this.session) this.updateOnline(dt);
     this.updateOwnMark(dt);
@@ -3995,14 +4067,15 @@ export class Game {
     this.audio.loop('siren', frozen ? 0 : siren);
     this.cullVehicles();
     this.roadDrivers.update(this.drivenCars(), this.graphics.camera.position, frozen ? 0 : dt);
-    this.city.updateVisibility(this.position);
+    // A shot of somewhere else draws what is there.
+    const seen = this.briefing.active ? this.briefing.viewpoint : this.position;
+    this.city.updateVisibility(seen);
     if (this.showroom?.open)
       this.showroom.render(dt, this.graphics.renderer, {
         right: 400,
         bottom: this.rack.open ? 160 : 120,
       });
-    else if (!frozen || this.graphics.needsRender)
-      this.graphics.render(frozen ? 0 : dt, this.position);
+    else if (!frozen || this.graphics.needsRender) this.graphics.render(frozen ? 0 : dt, seen);
     this.uiTimer += dt;
     this.saveTimer += dt;
     if (this.uiTimer > 0.1) {
@@ -4172,7 +4245,7 @@ export class Game {
     const lined = coop?.id === 'race' && !!target && distance2D(target, this.position) < 45;
     // A gate shows itself, and nobody can pick out a coat through a marker.
     const plain = coop?.marks?.some((m) => m.gate || m.prop === 'podium');
-    if (!target || lined || plain) this.coopMark.hide();
+    if (!target || lined || plain || coop?.brief) this.coopMark.hide();
     else
       this.coopMark.show(
         { x: target.x, y: this.city.groundAt(target.x, target.z, 50), z: target.z },
@@ -4191,6 +4264,7 @@ export class Game {
       this.vehicle ?? this.riding,
       !!(this.vehicle ?? this.riding)?.inSeatView,
       (point) => {
+        if (this.briefing.active) return true;
         const way = this.witnessLook.copy(point).sub(camera.position);
         const distance = way.length();
         if (distance < 2) return false;

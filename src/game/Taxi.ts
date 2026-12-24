@@ -11,6 +11,7 @@ import type { Vehicle } from '../entities/Vehicle.js';
 import type { Blip } from '../ui/Minimap.js';
 import type { City } from '../world/City.js';
 import { Waymark } from '../world/Waymark.js';
+import { LINES } from './lines.js';
 
 export const TAXI_COLOR = '#ffc832';
 /** The meter: what it starts at, and what a meter of road adds. */
@@ -108,11 +109,6 @@ const HELLO = [
   '{place}. There is a tip in it if you are quick.',
 ];
 const THANKS = ['Thanks, keep the change!', 'That was quick. Cheers!', 'Perfect. Have a good one.'];
-const ROUGH = [
-  'My neck! Take it easy!',
-  'Where did you learn to drive?',
-  'Are you trying to kill us?',
-];
 const SLOW = ['Finally. I could have walked.', 'Well. We got here.'];
 const SCARED = ['Sirens? No, no. Let me out!', 'I want nothing to do with this. Stop the car!'];
 const NAMES = ['Mara', 'Devon', 'Priya', 'Hugo', 'Lena', 'Omar', 'Tess', 'Ravi', 'June', 'Felix'];
@@ -261,7 +257,7 @@ export class Taxi {
     s.rough = Math.min(1, s.rough + speed / 45);
     if (this.grumbled) return;
     this.grumbled = 6;
-    this.world.say(this.name, this.look, this.pick(ROUGH));
+    this.world.say(this.name, this.look, this.pick(LINES.rough));
   }
   private lookAgain(why: string) {
     this.world.toast(why);
@@ -399,7 +395,7 @@ export class Taxi {
     this.world.say(
       this.name,
       this.look,
-      this.pick(pay.tip > pay.base * 0.2 ? THANKS : ride.rough > 0.5 ? ROUGH : SLOW),
+      this.pick(pay.tip > pay.base * 0.2 ? THANKS : ride.rough > 0.5 ? LINES.rough : SLOW),
     );
     this.world.earn(
       total,

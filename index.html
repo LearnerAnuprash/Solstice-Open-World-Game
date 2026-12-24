@@ -542,6 +542,10 @@
             <span>The Free Firearm Sound Library</span
             ><span>freefirearmsfx.com <small>CC0</small></span>
           </p>
+          <p class="credits-pair">
+            <span>Recorded character voices</span
+            ><span>Kokoro-82M, hexgrad <small>Apache 2.0</small></span>
+          </p>
 
           <h3>CARS</h3>
           <p class="credits-pair">
@@ -883,6 +887,10 @@
           <p><kbd id="briefing-key">E</kbd><b id="briefing-action"></b></p>
         </div>
       </aside>
+      <div id="cutscene" class="cutscene hidden">
+        <p class="cutscene-head"><b id="cutscene-title"></b><span id="cutscene-who"></span></p>
+        <p class="cutscene-foot"><kbd id="cutscene-key">E</kbd><span id="cutscene-skip"></span></p>
+      </div>
       <div id="mission-title" class="mission-title hidden" role="status">
         <span id="mission-title-icon"></span>
         <small id="mission-title-over"></small>
@@ -1124,7 +1132,7 @@
         <label class="setting" for="voice-setting"
           ><span>Character voices</span
           ><select id="voice-setting">
-            <option value="speech">Device speech</option>
+            <option value="speech">Spoken</option>
             <option value="babble">Gibberish</option>
             <option value="off">Subtitles only</option>
           </select></label
