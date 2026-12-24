@@ -69,6 +69,12 @@ export const LIMITS = Object.freeze({
 
 /** Where every player starts, online and solo: by the car on Ocean Drive. */
 export const SPAWN = Object.freeze({ x: -555, z: 215, angle: 0 });
+/** Where people arrive, either side of the car there: a step apart, so nobody stands in another. */
+export const ARRIVALS: readonly { x: number; z: number }[] = Object.freeze(
+  [0, 1.6, -1.6, 3.2, -3.2, 4.8, -4.8, 6.4, -6.4, 8, -8].flatMap((dz) =>
+    [-3, 3].map((dx) => Object.freeze({ x: SPAWN.x + dx, z: SPAWN.z + dz })),
+  ),
+);
 
 /**
  * The world clock. A day of 24 game hours passes in 48 real minutes (a game minute every
@@ -524,6 +530,8 @@ export type ServerMessage =
       id: string;
       world: string;
       you: PlayerInfo;
+      /** Where they stand as they arrive. */
+      at: { x: number; z: number };
       progress: Progress;
       savedAt: number | null;
       players: PlayerInfo[];

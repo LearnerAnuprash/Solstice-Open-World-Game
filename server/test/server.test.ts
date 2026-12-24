@@ -652,6 +652,9 @@ describe('shared world', () => {
     assert.equal(world.players.size, 2);
     for (const player of world.players.values())
       assert.ok(Math.hypot(player.state.x - SPAWN.x, player.state.z - SPAWN.z) < 5, player.name);
+    const [one, two] = [...world.players.values()].map((p) => p.state);
+    assert.ok(Math.hypot(one!.x - two!.x, one!.z - two!.z) > 1.2, 'nobody stands in another');
+    assert.deepEqual(leo.welcome.at, { x: two!.x, z: two!.z });
     await maya.next('join', (m) => m.player.name === 'Leo');
     // No house is anyone's until it is bought.
     assert.deepEqual(maya.welcome.homes, []);

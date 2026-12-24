@@ -6,9 +6,10 @@ import * as THREE from 'three';
 import { CITY, ROADS } from '../core/config.js';
 import { seededRandom } from '../core/math.js';
 import { StaticBatch, type WorldUV, type ShadowCaster } from './StaticBatch.js';
-import type { Ladder, Lift } from './Ladders.js';
+import { onLadder, type Ladder, type Lift } from './Ladders.js';
 import type { PictogramName } from '../ui/Pictograms.js';
 import { StreetProps } from './StreetProps.js';
+import { Paving } from './Paving.js';
 import { terrainHeight, biomeAt, wildsName, WORLD } from './Terrain.js';
 import { SEA_LEVEL } from '../../shared/airport.js';
 import { SUBURB } from '../../shared/homes.js';
@@ -142,7 +143,7 @@ export class City {
   readonly ladders: Ladder[] = [];
   readonly lifts: Lift[] = [];
   readonly collision: CollisionWorld;
-  readonly props = new StreetProps();
+  readonly props = new StreetProps((x, z) => this.groundAt(x, z, 0));
   readonly furniture = new PropPlacer();
   readonly vegetation = new Vegetation();
   readonly villageLots: VillageLot[] = [];
@@ -159,6 +160,8 @@ export class City {
   readonly nearby: { object: THREE.Object3D; x: number; z: number; range: number }[] = [];
   /** Floors, stairs and roofs that can be stood on above the terrain. */
   readonly surfaces = new SurfaceWorld();
+  /** Pavements, lawns and plazas laid over the city's flat ground. */
+  readonly paving = new Paving();
   /** Walls and slabs of hollow buildings, for bullets, cameras and sight lines. */
   readonly solids: Solid[] = [];
   readonly rooms: Room[] = [];
@@ -324,6 +327,7 @@ export class City {
     this.createStreets();
     this.createCoast();
     createRegion(this);
+    this.footings();
     this.props.build(scene);
     this.vegetation.build(scene);
     this.batch.build(scene);
@@ -331,6 +335,19 @@ export class City {
     this.shadowCasters.push(...this.batch.casters);
     this.collision = new CollisionWorld(this.colliders);
     for (const entry of this.dynamicColliders) this.collision.track(entry);
+  }
+  /** Ladders and stair doors at street level start from the pavement, not from under it. */
+  private footings() {
+    const foot = new THREE.Vector3();
+    const raise = (x: number, y: number, z: number) => {
+      const paved = this.groundAt(x, z, y, 0);
+      return paved > y && paved - y < 0.5 ? paved : y;
+    };
+    for (const ladder of this.ladders) {
+      onLadder(ladder, ladder.bottom, foot);
+      ladder.bottom = raise(foot.x, foot.y, foot.z);
+    }
+    for (const { bottom } of this.lifts) bottom.y = raise(bottom.x, bottom.y, bottom.z);
   }
   /**
    * A lit sign material, painted once textures can be drawn; `icon` adds a logo, and
@@ -376,6 +393,19 @@ export class City {
     rotation = 0,
   ) {
     this.batch.add(BOX, mat, x, y, z, w, h, d, rotation);
+  }
+  /** Something flat laid on the ground, which is then walked and driven on. */
+  private slab(
+    x: number,
+    y: number,
+    z: number,
+    w: number,
+    h: number,
+    d: number,
+    mat: THREE.Material,
+  ) {
+    this.box(x, y, z, w, h, d, mat);
+    this.paving.add(x, z, w, d, y + h / 2);
   }
   /** A plant placement with its trunk collider. */
   plant(species: Species, x: number, z: number, scale = 1) {
@@ -489,7 +519,7 @@ export class City {
           z = -490 + j * 140;
         const park = (i === 2 && j === 4) || (i === 5 && j === 3) || (i === 0 && j === 6);
         this.blocks.push({ x, z, park });
-        this.box(x, PAVEMENT / 2, z, 113, PAVEMENT, 113, this.materials.pavement);
+        this.slab(x, PAVEMENT / 2, z, 113, PAVEMENT, 113, this.materials.pavement);
         if (park) {
           this.createPark(x, z);
           continue;
@@ -604,7 +634,7 @@ export class City {
       for (const sx of [-1, 1])
         if (!taken.has(`${sx},${facing}`)) this.garden(x + sx * 28, z + facing * 28, 50, 50);
     }
-    this.box(x, 0.29, z, 100, 0.06, 26, this.materials.grass);
+    this.slab(x, 0.29, z, 100, 0.06, 26, this.materials.grass);
     for (let k = 0; k < 5; k++)
       this.plant(
         'broadleaf',
@@ -628,7 +658,7 @@ export class City {
     for (;;) {
       if (!gapped && at > gap) {
         // A gated path through to the gardens.
-        this.box(at + 3.5, 0.3, front - facing * 9, 5, 0.06, 18, this.materials.stone);
+        this.slab(at + 3.5, 0.3, front - facing * 9, 5, 0.06, 18, this.materials.stone);
         at += 7;
         gapped = true;
       }
@@ -643,8 +673,8 @@ export class City {
   /** Lawn with trees and a path; by the sea, palms on sand-colored paving. */
   private garden(x: number, z: number, w: number, d: number, seaside = false) {
     const m = this.materials;
-    this.box(x, 0.3, z, w, 0.06, d, m.grass);
-    this.box(x, 0.34, z, 3.2, 0.04, d, m.stone);
+    this.slab(x, 0.3, z, w, 0.06, d, m.grass);
+    this.slab(x, 0.34, z, 3.2, 0.04, d, m.stone);
     for (let k = 0; k < 4; k++) {
       const tx = x + (k % 2 ? 1 : -1) * (w / 4 + (this.random() - 0.5) * 6),
         tz = z + (k < 2 ? -1 : 1) * (d / 4 + (this.random() - 0.5) * 6);
@@ -662,7 +692,7 @@ export class City {
   /** A paved plaza with tree planters and benches. */
   private plaza(x: number, z: number, w: number, d: number) {
     const m = this.materials;
-    this.box(x, 0.29, z, w, 0.06, d, m.stone);
+    this.slab(x, 0.29, z, w, 0.06, d, m.stone);
     for (const sx of [-1, 1])
       for (const sz of [-1, 1]) {
         const px = x + (sx * w) / 4,
@@ -676,7 +706,7 @@ export class City {
   /** A car park: asphalt with painted bays, the entrance on the street side in z. */
   private carPark(x: number, z: number, face: 1 | -1) {
     const m = this.materials;
-    this.box(x, 0.28, z, 48, 0.05, 48, m.road);
+    this.slab(x, 0.28, z, 48, 0.05, 48, m.road);
     for (let k = -4; k <= 4; k++) {
       this.box(x + k * 5, 0.31, z - face * 14, 0.12, 0.02, 10, m.white);
       this.box(x + k * 5, 0.31, z + face * 6, 0.12, 0.02, 10, m.white);
@@ -685,8 +715,8 @@ export class City {
   /** A green block: lawns and trees round a basketball court. */
   private court(x: number, z: number) {
     const m = this.materials;
-    this.box(x, 0.3, z, 100, 0.06, 100, m.grass);
-    this.box(x, 0.34, z, 28, 0.05, 45, m.coral);
+    this.slab(x, 0.3, z, 100, 0.06, 100, m.grass);
+    this.slab(x, 0.34, z, 28, 0.05, 45, m.coral);
     for (const side of [-1, 1]) this.box(x + side * 13, 0.37, z, 0.13, 0.02, 43, m.white);
     this.box(x, 0.37, z, 26, 0.02, 0.13, m.white);
     for (let k = 0; k < 14; k++) {
@@ -716,9 +746,9 @@ export class City {
   }
   createPark(x: number, z: number) {
     const m = this.materials;
-    this.box(x, 0.3, z, 98, 0.22, 98, m.grass);
-    this.box(x, 0.44, z, 7, 0.06, 101, m.pavement);
-    this.box(x, 0.44, z, 101, 0.06, 7, m.pavement);
+    this.slab(x, 0.3, z, 98, 0.22, 98, m.grass);
+    this.slab(x, 0.44, z, 7, 0.06, 101, m.pavement);
+    this.slab(x, 0.44, z, 101, 0.06, 7, m.pavement);
     for (let n = 0; n < 26; n++) {
       const tx = x + (this.random() - 0.5) * 90,
         tz = z + (this.random() - 0.5) * 90;
@@ -772,7 +802,7 @@ export class City {
   }
   createCoast() {
     const m = this.materials;
-    this.box(-606, 0.08, 0, 55, 0.18, 1300, m.pavement);
+    this.slab(-606, 0.08, 0, 55, 0.18, 1300, m.pavement);
     this.box(-641, -0.12, 0, 30, 0.25, 1300, m.sand);
     for (let z = -610; z <= 610; z += 25) {
       this.palm(-591, z, 12 + this.random() * 3);
@@ -780,7 +810,7 @@ export class City {
       if (z % 50 < 25) this.bench(-612, z);
     }
     // A striped seaside basketball court and a scenic boardwalk pier.
-    this.box(-603, 0.2, 320, 26, 0.05, 43, m.coral);
+    this.slab(-603, 0.2, 320, 26, 0.05, 43, m.coral);
     for (const side of [-1, 1]) this.box(-603 + side * 12, 0.24, 320, 0.13, 0.02, 40, m.white);
     this.box(-603, 0.24, 320, 24, 0.02, 0.13, m.white);
     this.box(-660, 0.2, 430, 80, 0.4, 14, m.planks);
@@ -790,24 +820,16 @@ export class City {
   groundHeight(x: number, z: number) {
     return terrainHeight(x, z);
   }
-  /** Ground under an actor whose feet are at `y`: terrain, or a floor, stair or roof. */
-  groundAt(x: number, z: number, y = 0, step = 0.65) {
-    return Math.max(terrainHeight(x, z), this.surfaces.top(x, z, y, step));
-  }
   /**
-   * Height of the ground as drawn, for things lying on it: the city's pavement is a slab a
-   * quarter of a meter thick laid over the flat ground that everyone walks on.
+   * Ground under someone whose feet are at `y`: terrain, a floor, stair or roof, or the
+   * paving laid over the city's flat ground.
    */
-  drawnGround(x: number, z: number, y = 0) {
-    const ground = this.groundAt(x, z, y);
-    if (ground > PAVEMENT) return ground;
-    for (const block of this.blocks) {
-      const reach = Math.max(Math.abs(x - block.x), Math.abs(z - block.z));
-      if (reach > 56.5) continue;
-      const lot = block.x === 350 && block.z === 350 && reach < 35;
-      return Math.max(ground, lot ? 0.34 : PAVEMENT);
-    }
-    return ground;
+  groundAt(x: number, z: number, y = 0, step = 0.65) {
+    return Math.max(this.bareGround(x, z, y, step), this.paving.top(x, z));
+  }
+  /** The same without the paving: what a car's springs answer to, which take a kerb in stride. */
+  bareGround(x: number, z: number, y = 0, step = 0.65) {
+    return Math.max(terrainHeight(x, z), this.surfaces.top(x, z, y, step));
   }
   /** The interior containing a point, if any. */
   roomAt(x: number, y: number, z: number) {
@@ -968,7 +990,7 @@ export class City {
   private salvageYard(x: number, z: number) {
     const m = this.materials,
       rng = this.random;
-    this.box(x, 0.3, z, 106, 0.08, 106, m.dirt);
+    this.slab(x, 0.3, z, 106, 0.08, 106, m.dirt);
     // Corrugated fence with a wide gate facing the street to the west.
     const fence = (cx: number, cz: number, w: number, d: number) => {
       this.box(cx, 1.6, cz, w, 3.2, d, m.corrugated);
@@ -1033,7 +1055,7 @@ export class City {
   /** A gang-held basketball lot: graffiti wall, burning barrels, old couches. */
   private gangLot(x: number, z: number) {
     const m = this.materials;
-    this.box(x, 0.31, z, 70, 0.06, 70, m.road);
+    this.slab(x, 0.31, z, 70, 0.06, 70, m.road);
     this.box(x, 0.35, z, 30, 0.02, 0.15, m.white);
     this.box(x, 0.35, z, 0.15, 0.02, 50, m.white);
     for (const dz of [-24, 24]) {

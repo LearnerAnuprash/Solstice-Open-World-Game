@@ -600,13 +600,11 @@ export class Agents {
     if (!avatar.root.visible) return;
     const tumble = agent.tumble;
     if (tumble) {
-      const ground = agent.position.y;
-      const lift = this.city.drawnGround(agent.position.x, agent.position.z, ground) - ground;
       const pose = tumble.pose(this.fall);
       placeBody(
         avatar.root,
         agent.position.x,
-        ground + Math.max(0, lift) * tumble.fallen + tumble.height,
+        agent.position.y + tumble.height,
         agent.position.z,
         agent.angle,
         pose.pitch,

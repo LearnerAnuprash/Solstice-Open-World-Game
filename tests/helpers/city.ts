@@ -1,4 +1,5 @@
 import { City } from '../../src/world/City.js';
+import { Paving } from '../../src/world/Paving.js';
 import { SurfaceWorld } from '../../src/world/Surfaces.js';
 
 /**
@@ -14,6 +15,7 @@ export function fakeCity(extra: Record<string, unknown> = {}): City {
     countryRoads: [],
     raceTracks: [],
     surfaces: new SurfaceWorld(),
+    paving: new Paving(),
     resolve: () => false,
     ...extra,
   });

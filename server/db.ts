@@ -160,6 +160,11 @@ export class Store {
         done INTEGER NOT NULL DEFAULT 0,
         founded_at INTEGER NOT NULL
       );
+      -- Crews as they were when the server last stopped, to put back together (JSON).
+      CREATE TABLE IF NOT EXISTS kept_crews (
+        crew TEXT NOT NULL,
+        kept_at INTEGER NOT NULL
+      );
       -- The missions each player has behind them in their current round.
       CREATE TABLE IF NOT EXISTS tours (
         user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -341,6 +346,18 @@ export class Store {
   }
   teamPassed(name: string) {
     this.db.prepare('UPDATE teams SET done = done + 1 WHERE name = ?').run(name);
+  }
+  /** Remember the crews while the server restarts. */
+  keepCrews(crews: readonly unknown[]) {
+    this.db.exec('DELETE FROM kept_crews');
+    const add = this.db.prepare('INSERT INTO kept_crews (crew, kept_at) VALUES (?, ?)');
+    for (const crew of crews) add.run(JSON.stringify(crew), Date.now());
+  }
+  /** The crews kept since `since`; they are handed out once. */
+  takeCrews(since: number): unknown[] {
+    const rows = this.db.prepare('SELECT crew FROM kept_crews WHERE kept_at > ?').all(since);
+    this.db.exec('DELETE FROM kept_crews');
+    return (rows as { crew: string }[]).map((row) => JSON.parse(row.crew) as unknown);
   }
   /** The missions this player has behind them in their current round. */
   tour(userId: number) {

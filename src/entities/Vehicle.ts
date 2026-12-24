@@ -177,6 +177,7 @@ const taillights = mergeGeometries([
   box(0.78, 0.11, 0.06, 0.57, 0.92, 2.29),
 ])!;
 
+type GroundHeight = (x: number, z: number) => number;
 /** The parts of the world a car needs: collisions, plus floors and ramps when present. */
 export interface VehicleWorld {
   resolve(
@@ -189,6 +190,9 @@ export interface VehicleWorld {
   /** Move a car's footprint out of everything solid; true when it touched something. */
   resolveFootprint?(footprint: Footprint, speed?: number, direction?: number, y?: number): boolean;
   groundAt?(x: number, z: number, y: number, step?: number): number;
+  /** The ground without what is laid on it, and the paving on its own (see City). */
+  bareGround?(x: number, z: number, y: number, step?: number): number;
+  readonly paving?: { top(x: number, z: number): number };
   /** An aircraft's hull, from `y` up to `rise` above it, against everything that tall. */
   resolveHull?(hull: Footprint, y: number, rise: number): boolean;
   /** What an aircraft at height `y` would come down on: ground, roof or the sea. */
@@ -760,8 +764,18 @@ export class Vehicle {
    * into fall damage. Collisions with walls never hurt the driver.
    */
   private fall(dt: number, city: VehicleWorld) {
+    const feet = this.position.y - 0.05;
     const ground = (x: number, z: number) =>
-      city.groundAt ? city.groundAt(x, z, this.position.y - 0.05, 0.9) : terrainHeight(x, z);
+      city.bareGround?.(x, z, feet, 0.9) ?? city.groundAt?.(x, z, feet, 0.9) ?? terrainHeight(x, z);
+    const paving = city.paving && ((x: number, z: number) => city.paving!.top(x, z));
+    // Kerbs lift the car but do not throw it: its flight is worked out without them.
+    if (this.position.y !== this.settled && paving) {
+      // Put here by something else (a mission, the network): on the paving, or above it.
+      const rise = this.rise(ground, paving);
+      const over = feet - ground(this.position.x, this.position.z);
+      this.kerb = Math.min(rise, Math.max(0, over));
+    }
+    this.position.y -= this.kerb;
     const below = ground(this.position.x, this.position.z) + 0.05;
     const ballistic = this.position.y + this.verticalSpeed * dt - 9.5 * dt * dt;
     if (this.airborne || below < ballistic - 0.08) {
@@ -775,26 +789,47 @@ export class Vehicle {
         damp(this.mesh.rotation.z, 0, 2, dt),
         'YXZ',
       );
+      this.kerb = paving ? this.rise(ground, paving) : 0;
       if (this.position.y <= below) {
         this.landingImpact = Math.max(0, -this.verticalSpeed);
         this.airborne = false;
         this.verticalSpeed = 0;
-        this.alignToGround(ground);
-      }
+        this.alignToGround(ground, paving);
+      } else this.position.y += this.kerb;
+      this.settled = this.position.y;
       return;
     }
     const previous = this.position.y;
-    this.alignToGround(ground);
-    this.verticalSpeed = clamp((this.position.y - previous) / dt, -40, 25);
+    this.alignToGround(ground, paving);
+    this.verticalSpeed = clamp((this.position.y - this.kerb - previous) / dt, -40, 25);
+    this.settled = this.position.y;
+  }
+  /** How far the paving under it holds the car above the bare ground. */
+  private kerb = 0;
+  /** The height this left the car at: anything else means it has been moved since. */
+  private settled = NaN;
+  /** The paving's height over the ground, taken where the axles are. */
+  private rise(ground: GroundHeight, paving: GroundHeight) {
+    const f = forward(this.angle);
+    let total = 0;
+    for (const reach of [-1.3, 1.3]) {
+      const x = this.position.x + f.x * reach,
+        z = this.position.z + f.z * reach;
+      total += Math.max(0, paving(x, z) - ground(x, z));
+    }
+    return total / 2;
   }
   /**
    * Turn the body to `angle` and tilt it to the slope under it, keeping its height: for
    * cars placed from network updates. Without this a remote car keeps the heading it had
    * when it first appeared, so it slides sideways as its driver turns.
    */
-  orient(ground: (x: number, z: number) => number = terrainHeight) {
+  orient(ground: GroundHeight = terrainHeight) {
     // In the air it is tilted as its pilot has it, not as the ground lies.
     if (this.air && !this.air.grounded) return this.air.pose();
+    this.orientTo(ground);
+  }
+  private orientTo(ground: GroundHeight) {
     const f = forward(this.angle),
       x = this.position.x,
       z = this.position.z;
@@ -805,17 +840,11 @@ export class Vehicle {
       2;
     this.mesh.rotation.set(Math.atan(slope), this.angle, Math.atan(roll), 'YXZ');
   }
-  alignToGround(ground: (x: number, z: number) => number = terrainHeight) {
-    this.position.y = ground(this.position.x, this.position.z) + 0.05;
-    const f = forward(this.angle),
-      x = this.position.x,
-      z = this.position.z;
-    const slope = (ground(x + f.x * 2, z + f.z * 2) - ground(x - f.x * 2, z - f.z * 2)) / 4;
-    const roll =
-      (ground(x + Math.cos(this.angle), z - Math.sin(this.angle)) -
-        ground(x - Math.cos(this.angle), z + Math.sin(this.angle))) /
-      2;
-    this.mesh.rotation.set(Math.atan(slope), this.angle, Math.atan(roll), 'YXZ');
+  /** Set the car down on the ground here, and on whatever `paving` lies on it. */
+  alignToGround(bare: GroundHeight = terrainHeight, paving?: GroundHeight) {
+    this.kerb = paving ? this.rise(bare, paving) : 0;
+    this.position.y = bare(this.position.x, this.position.z) + 0.05 + this.kerb;
+    this.orientTo(paving ? (x, z) => Math.max(bare(x, z), paving(x, z)) : bare);
   }
   animate(dt: number) {
     this.lightTime += dt;
@@ -887,6 +916,7 @@ export class Vehicle {
     this.stop();
     this.verticalSpeed = 0;
     this.airborne = false;
+    this.kerb = 0;
     this.air?.reset();
     this.armor?.reset();
     this.position.set(position.x, terrainHeight(position.x, position.z) + 0.05, position.z);

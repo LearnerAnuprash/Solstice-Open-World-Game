@@ -32,6 +32,7 @@ import {
   ECONOMY,
   LIMITS,
   PROTOCOL_VERSION,
+  ARRIVALS,
   SPAWN,
   WEAPON_PRICES,
   hourAt,
@@ -195,6 +196,16 @@ const STAFF_RETURN = 90_000,
 /** The vault is closed up again this long after a robbery, once the bank is empty (ms). */
 const VAULT_RESET = 60_000;
 
+/** How long after a restart a crew is put back together as its members return (ms). */
+const REGROUP = 5 * 60_000;
+/** A crew as it was when the server stopped, by account. */
+export interface KeptCrew {
+  members: number[];
+  leader: number;
+  team: CrewInfo['team'];
+  /** They were on a mission, which does not come back. */
+  onJob: boolean;
+}
 class Crew {
   readonly id = randomBytes(6).toString('base64url');
   readonly members: Player[] = [];
@@ -324,11 +335,52 @@ export class World {
   }
   join(player: Player) {
     // Everyone starts on Ocean Drive, on foot beside the car there.
-    player.state = { ...player.state, x: SPAWN.x - 3, z: SPAWN.z, y: 0, angle: SPAWN.angle };
+    const { x, z } = this.arrival();
+    player.state = { ...player.state, x, z, y: 0, angle: SPAWN.angle };
     this.players.set(player.id, player);
     this.welcome(player);
     this.broadcast({ type: 'join', player: player.info() }, player);
     this.system(`${player.name} arrived in Bay City.`);
+  }
+  /** A place to arrive that nobody is standing in. */
+  private arrival() {
+    const free = (at: { x: number; z: number }) =>
+      [...this.players.values()].every(
+        ({ state }) => Math.hypot(state.x - at.x, state.z - at.z) > 1.2,
+      );
+    return ARRIVALS.find(free) ?? ARRIVALS[this.players.size % ARRIVALS.length]!;
+  }
+  /** The crews as they stand, to be put back together after a restart. */
+  keptCrews(): KeptCrew[] {
+    const crews = new Set([...this.players.values()].flatMap((p) => p.crew ?? []));
+    return [...crews]
+      .filter((crew) => crew.members.length > 1)
+      .map((crew) => ({
+        members: crew.members.map((m) => m.userId),
+        leader: crew.leader.userId,
+        team: crew.team,
+        onJob: !!crew.mission,
+      }));
+  }
+  /** Back after the server restarted: into the crew they were in, with whoever is back too. */
+  regroup(player: Player, kept: KeptCrew) {
+    const mates = [...this.players.values()].filter(
+      (p) => p !== player && kept.members.includes(p.userId),
+    );
+    const mate = mates.find((p) => p.crew) ?? mates[0];
+    if (!mate || player.crew) return;
+    const crew = mate.crew ?? new Crew(mate);
+    if (crew.mission || crew.members.length >= LIMITS.crewSize) return;
+    mate.crew = player.crew = crew;
+    crew.members.push(player);
+    crew.team ??= kept.team;
+    crew.leader = crew.members.find((m) => m.userId === kept.leader) ?? crew.leader;
+    this.sendCrew(crew);
+    const text = kept.onJob
+      ? 'The server restarted. Your crew is back together, but the mission has to be started again.'
+      : 'The server restarted. Your crew is back together.';
+    for (const member of mates.length === 1 ? crew.members : [player])
+      member.send({ type: 'notice', text });
   }
   /** Back on a new connection, where they left off: nobody else saw them go. */
   resume(player: Player) {
@@ -349,6 +401,7 @@ export class World {
       id: player.id,
       world: this.name,
       you: player.info(),
+      at: { x: player.state.x, z: player.state.z },
       progress: player.progress,
       savedAt: player.savedAt,
       players: [...this.players.values()].filter((p) => p !== player).map((p) => p.info()),
@@ -1422,11 +1475,15 @@ export class Hub {
   private readonly timer: NodeJS.Timeout;
   private readonly store: Store;
   private readonly ice: IceProvider;
+  /** Crews from before a restart, until everyone has had time to come back. */
+  private kept: KeptCrew[];
+  private readonly started = Date.now();
   /** Players whose connection dropped, and when their place is given up. */
   private readonly lingering = new Map<Player, NodeJS.Timeout>();
   constructor(store: Store, ice: IceProvider) {
     this.store = store;
     this.ice = ice;
+    this.kept = store.takeCrews(Date.now() - REGROUP) as KeptCrew[];
     let step = 0,
       beat = 0,
       last = Date.now();
@@ -1478,6 +1535,7 @@ export class Hub {
       this.store.played(player.userId, (now - player.joinedAt) / 1000, now);
       player.joinedAt = now;
     }
+    this.store.keepCrews(this.worlds.flatMap((world) => world.keptCrews()));
     this.stopped = true;
     for (const player of this.online.values()) player.socket.close(1001);
   }
@@ -1552,6 +1610,11 @@ export class Hub {
     this.store.arrived(userId, country);
     this.listen(player, home);
     home.join(player);
+    if (this.kept.length) {
+      if (Date.now() - this.started > REGROUP) this.kept = [];
+      const crew = this.kept.find((c) => c.members.includes(userId));
+      if (crew) home.regroup(player, crew);
+    }
     return player;
   }
   private listen(player: Player, home: World) {
