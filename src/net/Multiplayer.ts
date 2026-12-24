@@ -517,6 +517,8 @@ export class Multiplayer {
     const wanted = name.toLowerCase();
     return [...this.roster.values()].find((p) => p.name.toLowerCase() === wanted) ?? null;
   }
+  /** Where the server has this player arrive. */
+  arrival: { x: number; z: number } | null = null;
   private receive(message: ServerMessage) {
     switch (message.type) {
       case 'welcome': {
@@ -538,6 +540,7 @@ export class Multiplayer {
           for (const remote of this.remotes.values()) remote.samples.length = 0;
         }
         this.self = message.you;
+        this.arrival = message.at ?? null;
         this.world = message.world;
         this.missions = message.missions;
         this.chat = [...message.chat];

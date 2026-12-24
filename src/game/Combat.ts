@@ -229,7 +229,7 @@ export class Combat {
     crowd.walkers.forEach((walker, i) => {
       if (walker.health <= 0 || walker.away) return;
       if (crowd.reference && !crowd.reference.isVisible(i)) return;
-      const y = terrainHeight(walker.x, walker.z) + (walker.tumble?.height ?? 0);
+      const y = crowd.groundUnder(walker) + (walker.tumble?.height ?? 0);
       const fallen = walker.down > 0;
       const radius = melee ? 0.8 : fallen ? 0.7 : 0.38;
       this.box.min.set(walker.x - radius, y + 0.1, walker.z - radius);
@@ -563,7 +563,7 @@ export class Combat {
   ) {
     crowd.walkers.forEach((walker, i) => {
       const damage = damageAt(
-        new THREE.Vector3(walker.x, terrainHeight(walker.x, walker.z) + 0.9, walker.z),
+        new THREE.Vector3(walker.x, crowd.groundUnder(walker) + 0.9, walker.z),
       );
       if (
         damage &&

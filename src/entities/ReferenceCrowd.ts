@@ -122,7 +122,8 @@ export class ReferenceCrowd {
     }
   }
   private place(avatar: Avatar, walker: Walker) {
-    const ground = terrainHeight(walker.x, walker.z);
+    const ground =
+      this.city?.groundAt(walker.x, walker.z, 0.6) ?? terrainHeight(walker.x, walker.z);
     if (walker.drag) {
       avatar.root.rotation.set(0, walker.angle, 0);
       avatar.root.position.set(walker.x, dragPose(walker.drag, ground).y, walker.z);
@@ -134,13 +135,11 @@ export class ReferenceCrowd {
       avatar.root.position.set(walker.x, ground + 0.02, walker.z);
       return;
     }
-    // Flat out, a body lies on the pavement as drawn, not on the ground under it.
-    const lift = (this.city?.drawnGround(walker.x, walker.z, ground) ?? ground) - ground;
     const { pitch } = tumble.pose(this.fall);
     placeBody(
       avatar.root,
       walker.x,
-      ground + 0.02 + lift * tumble.fallen + tumble.height,
+      ground + 0.02 + tumble.height,
       walker.z,
       walker.angle,
       pitch,

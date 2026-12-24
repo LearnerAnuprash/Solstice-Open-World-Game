@@ -211,7 +211,7 @@ export class Game {
   /** Shopkeepers, tellers and those with work to offer: the dead are replaced in time. */
   readonly shifts = new Shifts(this.agents);
   readonly heists: Heists;
-  readonly blood = new Blood(this.graphics.scene, (x, z, y) => this.city.drawnGround(x, z, y));
+  readonly blood = new Blood(this.graphics.scene, (x, z, y) => this.city.groundAt(x, z, y));
   readonly wounds = new Wounds(this.blood, this.audio, () => this.focus);
   /** Cars with doors that open, and people to drive them. */
   readonly doors = new CarDoors();
@@ -236,7 +236,7 @@ export class Game {
   );
   readonly pickups = new Pickups(
     this.graphics.scene,
-    (x, z, y) => this.city.drawnGround(x, z, y),
+    (x, z, y) => this.city.groundAt(x, z, y),
     (drop) => this.reachFor(drop),
   );
   /** The bank's guards and the Purple Kings, run by the server. */
@@ -798,7 +798,7 @@ export class Game {
     this.character.arsenal.onReload = (weapon) => this.audio.reload(weapon);
     this.combat.remotes = this.net;
     this.city.props.onNoise = (noise) => this.propNoise(noise);
-    this.combat.effects.ground = (x, z, y) => this.city.drawnGround(x, z, y);
+    this.combat.effects.ground = (x, z, y) => this.city.groundAt(x, z, y);
     this.combat.onHit = (kind, killed, agent) => this.crime(kind, killed, agent);
     this.character.onBlock = (sword, broken) => {
       this.audio.block(sword, broken);
@@ -1480,8 +1480,7 @@ export class Game {
     this.starter.parked = true;
     this.starter.stop();
     this.vehicle = null;
-    const x = SPAWN.x - 3,
-      z = SPAWN.z;
+    const { x, z } = this.net.arrival ?? { x: SPAWN.x - 3, z: SPAWN.z };
     this.character.position.set(x, this.city.groundAt(x, z, 1) + 0.3, z);
     this.character.angle = SPAWN.angle;
     this.character.mesh.rotation.set(0, SPAWN.angle, 0);
@@ -1551,14 +1550,41 @@ export class Game {
     this.referenceAssets.clothes.warm(this.graphics.renderer);
     const hide = this.crowd.reference?.revealForWarmup();
     const dry = this.blood.revealForWarmup();
+    const dismiss = this.rehearse();
     await this.graphics.renderer.compileAsync(this.graphics.scene, this.graphics.camera);
     report('light', 0.7);
     await painted();
     hide?.();
     dry();
     this.graphics.render(0, this.position);
+    dismiss();
     report('light', 1);
     requestAnimationFrame((time) => this.frame(time));
+  }
+  /**
+   * Whatever only a chase brings is built and drawn once while loading, and every model's
+   * doors are cut, so the first cruiser, helicopter or tank does not stop the game. Returns
+   * how to send them away again.
+   */
+  private rehearse() {
+    const known = new Set<string>();
+    for (const car of this.vehicles) {
+      if (known.has(car.kind)) continue;
+      known.add(car.kind);
+      this.doors.prepare(car);
+    }
+    const { camera, scene } = this.graphics;
+    const ahead = camera.getWorldDirection(new THREE.Vector3()).setY(0).normalize();
+    const stand = { x: this.position.x + ahead.x * 25, z: this.position.z + ahead.z * 25 };
+    const extras = POLICE_KINDS.filter((kind) => !known.has(kind)).map((kind) => {
+      const car = new Vehicle(scene, -1, 0xffffff, stand, 0, kind);
+      this.referenceAssets.dressVehicle(car);
+      this.doors.prepare(car);
+      return car;
+    });
+    return () => {
+      for (const car of extras) car.mesh.removeFromParent();
+    };
   }
   /**
    * Whether PLAY goes through the character creator first: solo always, online only for a

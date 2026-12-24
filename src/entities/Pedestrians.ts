@@ -3,7 +3,6 @@ import { ReferenceCrowd } from './ReferenceCrowd.js';
 import type { ReferenceAssets } from '../assets/ReferenceAssets.js';
 import { seededRandom, distance2D } from '../core/math.js';
 import type { City } from '../world/City.js';
-import { terrainHeight } from '../world/Terrain.js';
 import { impactDamage } from '../game/Vitals.js';
 import type { Vehicle } from './Vehicle.js';
 import type { Position2D } from '../core/types.js';
@@ -464,7 +463,7 @@ export class Pedestrians {
         if (
           Math.abs(ox * cos - oz * sin) > halfWidth ||
           Math.abs(ox * sin + oz * cos) > halfLength ||
-          Math.abs(vehicle.position.y - terrainHeight(walker.x, walker.z)) > 2
+          Math.abs(vehicle.position.y - this.groundUnder(walker)) > 2
         )
           continue;
         const struck = this.hit(
@@ -507,7 +506,7 @@ export class Pedestrians {
     const localZ = fallen ? -y : z;
     this.transform.position.set(
       walker.x + c * x + s * localZ,
-      terrainHeight(walker.x, walker.z) + localY + 0.28 + (walker.tumble?.height ?? 0),
+      this.groundUnder(walker) + localY + 0.28 + (walker.tumble?.height ?? 0),
       walker.z - s * x + c * localZ,
     );
     this.transform.rotation.set(fallen ? Math.PI / 2 : swing, walker.angle, 0, 'YXZ');
@@ -798,6 +797,10 @@ export class Pedestrians {
     this.tint(index);
   }
   /** `clock`: seconds on the shared world clock (the game's own time when playing solo). */
+  /** Height of what someone on the street is standing on. */
+  groundUnder(walker: Position2D) {
+    return this.city.groundAt(walker.x, walker.z, 0.6);
+  }
   update(dt: number, player: Position2D, vehicleSpeed: number, clock: number) {
     this.walkers.forEach((walker, i) => {
       if (walker.away) return;
