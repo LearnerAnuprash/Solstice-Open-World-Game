@@ -1,6 +1,5 @@
 import * as THREE from 'three';
 import type { City } from './City.js';
-import { terrainHeight } from './Terrain.js';
 import { RING } from '../../shared/duel.js';
 
 /**
@@ -10,7 +9,7 @@ import { RING } from '../../shared/duel.js';
  */
 export function buildDuelRing(city: City) {
   const { x, z, radius } = RING;
-  const floor = terrainHeight(x, z);
+  const floor = city.groundAt(x, z);
   const paint = (color: number, roughness = 0.9, metalness = 0) =>
     new THREE.MeshStandardMaterial({ color, roughness, metalness });
   const sand = paint(0xb98f5a, 1),

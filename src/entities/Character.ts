@@ -217,8 +217,7 @@ export class Character {
     const ground = city.groundAt(this.position.x, this.position.z, feet);
     // Thrown off a roof or a bridge, they fall to what is below, no faster than anyone.
     const drop = Math.max(ground, feet - 14 * dt);
-    const lift = Math.max(0, city.drawnGround(this.position.x, this.position.z, ground) - ground);
-    this.lifted = tumble.height + lift * tumble.fallen;
+    this.lifted = tumble.height;
     this.position.y = drop + 0.3 + this.lifted;
     this.grounded = true;
     this.verticalSpeed = 0;

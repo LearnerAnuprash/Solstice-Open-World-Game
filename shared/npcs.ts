@@ -31,15 +31,15 @@ export const STREETS: readonly number[] = Object.freeze(
 export const NPC_RANGE = Object.freeze({
   /** Guards, Kings and mercenaries: as far as a sniper's shot counts. */
   gunmen: 260,
-  traffic: 420,
+  traffic: 340,
   creatures: 480,
 });
 
 // ----- traffic --------------------------------------------------------------------------
 
-export const TRAFFIC_CARS = 36;
+export const TRAFFIC_CARS = 96;
 /** Traffic cars that are police cruisers on patrol, by id: the police the streets can see. */
-export const PATROL_CARS: readonly number[] = [6, 18, 30];
+export const PATROL_CARS: readonly number[] = [6, 18, 30, 48, 78];
 /** Numbers per angry pedestrian in a `brawl` message: index, x, z, angle, mode, attacks. */
 export const BRAWL_FIELDS = 6;
 /** Numbers per car in a traffic snapshot: id, x, z, angle, speed, route target. */
@@ -238,6 +238,6 @@ export function pocketsOf(index: number, patrolman = false) {
   return { gun: patrolman || trait < 40, cash: 10 + (trait % 3) };
 }
 /** People on the streets; the drivers of the traffic come after them. */
-export const STREET_PEOPLE = 112;
+export const STREET_PEOPLE = 480;
 /** Is this index the driver of a police cruiser on patrol? */
 export const isPatrolman = (index: number) => PATROL_CARS.includes(index - STREET_PEOPLE + 1);

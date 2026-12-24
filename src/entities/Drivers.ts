@@ -12,7 +12,7 @@ import type { Vehicle } from './Vehicle.js';
 /** How many drivers are full, animated people at each quality; the rest are plain figures. */
 export const DRIVER_LIMIT = { high: 9, medium: 7, low: 5 } as const;
 /** Beyond this many meters a head and shoulders behind the glass is all there is to see. */
-const DETAIL = 48,
+const DETAIL = 32,
   SIGHT = 220;
 
 /**
@@ -34,7 +34,7 @@ export class RoadDrivers {
   constructor(
     private readonly scene: THREE.Scene,
     private readonly crowd: Pedestrians,
-    count = 36,
+    count = 130,
   ) {
     const figure = (geometry: THREE.BufferGeometry) => {
       const mesh = new THREE.InstancedMesh(

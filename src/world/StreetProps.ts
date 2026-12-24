@@ -70,6 +70,10 @@ export interface PropNoise extends Position2D {
  */
 export class StreetProps {
   readonly objects: Prop[] = [];
+  constructor(
+    /** Height of the ground, or the pavement, they stand on. */
+    private readonly ground: (x: number, z: number) => number = terrainHeight,
+  ) {}
   private grid = new Map<string, Prop[]>();
   private readonly root = new THREE.Object3D();
   private readonly matrix = new THREE.Matrix4();
@@ -174,11 +178,7 @@ export class StreetProps {
   private pose(prop: Prop) {
     // Tipped over, it lies on its side rather than on its middle line.
     const lift = prop.broken ? BUILD[prop.kind].half * Math.sin(Math.min(prop.fall, 1.57)) : 0;
-    this.root.position.set(
-      prop.x,
-      terrainHeight(prop.x, prop.z) + 0.12 + prop.height + lift,
-      prop.z,
-    );
+    this.root.position.set(prop.x, this.ground(prop.x, prop.z) + prop.height + lift, prop.z);
     this.root.quaternion.setFromAxisAngle(this.axis.set(0, 1, 0), prop.angle);
     if (prop.broken)
       this.root.quaternion.premultiply(
@@ -246,13 +246,13 @@ export class StreetProps {
     const { tall } = BUILD[prop.kind];
     const x = prop.x - Math.sin(prop.direction) * tall,
       z = prop.z - Math.cos(prop.direction) * tall;
-    return Math.PI / 2 - Math.atan2(terrainHeight(x, z) - terrainHeight(prop.x, prop.z), tall);
+    return Math.PI / 2 - Math.atan2(this.ground(x, z) - this.ground(prop.x, prop.z), tall);
   }
   private sound(prop: Prop, what: PropNoise['what'], force: number) {
     this.onNoise?.({
       kind: prop.kind,
       x: prop.x,
-      y: terrainHeight(prop.x, prop.z) + (what === 'hit' ? 0.6 : 0.2),
+      y: this.ground(prop.x, prop.z) + (what === 'hit' ? 0.6 : 0.2),
       z: prop.z,
       what,
       force,

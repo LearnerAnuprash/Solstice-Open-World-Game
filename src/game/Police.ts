@@ -359,7 +359,10 @@ export class Police {
     }
     unit.pathAge += dt;
     const floor = car.position.y;
-    car.alignToGround((x, z) => this.city.groundAt(x, z, floor + 0.5));
+    car.alignToGround(
+      (x, z) => this.city.bareGround(x, z, floor + 0.5),
+      (x, z) => this.city.paving.top(x, z),
+    );
     car.animate(dt);
   }
   private readonly slot = { x: 0, z: 0 };
@@ -673,7 +676,10 @@ export class Police {
         z: at.z - Math.sin(along) * off,
         angle: along + (i ? 1 : -1) * 1.3,
       });
-      unit.car.alignToGround((px, pz) => this.city.groundAt(px, pz, 400));
+      unit.car.alignToGround(
+        (px, pz) => this.city.bareGround(px, pz, 400),
+        (px, pz) => this.city.paving.top(px, pz),
+      );
       this.deploy(unit, level, true);
     });
   }

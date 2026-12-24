@@ -6,7 +6,7 @@
 import type { DuelState, FighterState } from './duel.ts';
 import { teamName } from './teams.ts';
 
-export const PROTOCOL_VERSION = 12;
+export const PROTOCOL_VERSION = 13;
 
 /** Money rules both sides keep. */
 export const ECONOMY = Object.freeze({
@@ -50,7 +50,7 @@ export const LIMITS = Object.freeze({
    * The street crowd: every client walks the same people on the same clock. After those on
    * the streets come the drivers of the traffic.
    */
-  pedestrians: 112 + 36,
+  pedestrians: 480 + 96,
   /** Police and pedestrian news only reaches players this close (m). */
   newsRange: 450,
   /** Police in one snapshot: cruisers and officers. */
@@ -68,7 +68,15 @@ export const LIMITS = Object.freeze({
 });
 
 /** Where every player starts, online and solo: by the car on Ocean Drive. */
+/** Ids from here on are cars parked at the kerb; below are traffic and the city's own. */
+export const KERB_CARS_FROM = 1000;
 export const SPAWN = Object.freeze({ x: -555, z: 215, angle: 0 });
+/** Where people arrive, either side of the car there: a step apart, so nobody stands in another. */
+export const ARRIVALS: readonly { x: number; z: number }[] = Object.freeze(
+  [0, 1.6, -1.6, 3.2, -3.2, 4.8, -4.8, 6.4, -6.4, 8, -8].flatMap((dz) =>
+    [-3, 3].map((dx) => Object.freeze({ x: SPAWN.x + dx, z: SPAWN.z + dz })),
+  ),
+);
 
 /**
  * The world clock. A day of 24 game hours passes in 48 real minutes (a game minute every
@@ -524,6 +532,8 @@ export type ServerMessage =
       id: string;
       world: string;
       you: PlayerInfo;
+      /** Where they stand as they arrive. */
+      at: { x: number; z: number };
       progress: Progress;
       savedAt: number | null;
       players: PlayerInfo[];
@@ -860,7 +870,7 @@ export function parseCar(v: unknown): CarInfo | null {
       ? v.passengers.filter((id): id is string => str(id, 64)).slice(0, 3)
       : [],
     ...(v.mission === true ? { mission: true } : {}),
-    ...(finite(v.source) && Number.isInteger(v.source) && v.source >= 0 && v.source < 200
+    ...(finite(v.source) && Number.isInteger(v.source) && v.source >= 0 && v.source < 6000
       ? { source: v.source }
       : {}),
   };

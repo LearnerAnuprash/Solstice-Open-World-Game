@@ -3,12 +3,11 @@ import { ReferenceCrowd } from './ReferenceCrowd.js';
 import type { ReferenceAssets } from '../assets/ReferenceAssets.js';
 import { seededRandom, distance2D } from '../core/math.js';
 import type { City } from '../world/City.js';
-import { terrainHeight } from '../world/Terrain.js';
 import { impactDamage } from '../game/Vitals.js';
 import type { Vehicle } from './Vehicle.js';
 import type { Position2D } from '../core/types.js';
 import type { PedEvent } from '../../shared/protocol.js';
-import { BRAWL_FIELDS, pocketsOf } from '../../shared/npcs.js';
+import { BRAWL_FIELDS, STREET_PEOPLE, pocketsOf } from '../../shared/npcs.js';
 import { UNIFORMS, type OutfitStyle } from '../../shared/outfits.js';
 import { ELBOW_ROOM, brawlBlow, type MeleeMove } from '../game/Melee.js';
 import { angleDelta, clamp } from '../core/math.js';
@@ -93,6 +92,14 @@ export interface Walker {
   /** A driver still in their car (or long gone): not on the street at all. */
   away: boolean;
   dress: OutfitStyle | null;
+  /** Which way round the block they walk: 1 or -1. */
+  way: 1 | -1;
+  /** How far in from the kerb they keep, in meters, so people pass each other. */
+  lane: number;
+  /** Standing about with someone rather than walking, and the way they face. */
+  still: number | null;
+  /** The one of a pair who does the talking. */
+  chatty: boolean;
 }
 
 /** Whoever the angry people here are after: this game's own player. */
@@ -150,7 +157,7 @@ export class Pedestrians {
   constructor(
     private readonly scene: THREE.Scene,
     private readonly city: City,
-    count = 112,
+    count = STREET_PEOPLE,
   ) {
     this.count = count;
     const rng = seededRandom(932);
@@ -177,12 +184,27 @@ export class Pedestrians {
     const colors = [0xc87f83, 0xe0d4b8, 0x8fb8ae, 0x6f91aa, 0x9a94b4, 0xc4a073];
     for (let i = 0; i < count; i++) {
       const block =
-        i < 20
+        i < 48
           ? city.blocks.filter((b) => b.x < -400)[i % 8]
           : city.blocks[Math.floor(rng() * city.blocks.length)];
       const base = rng() * LAP,
         speed = 1 + rng() * 0.8;
-      this.walkers.push(this.person(i, block.x, block.z, base, speed, rng() * 7));
+      const walker = this.person(i, block.x, block.z, base, speed, rng() * 7);
+      walker.way = rng() < 0.5 ? 1 : -1;
+      walker.lane = walker.way > 0 ? 1 + rng() * 0.9 : rng() * 0.6;
+      this.walkers.push(walker);
+      // One pair in six people has stopped to talk, face to face along the pavement.
+      const partner = this.walkers[i - 1];
+      if (i % 6 === 1 && partner) {
+        Object.assign(walker, { cx: partner.cx, cz: partner.cz, way: 1, lane: 1.4 });
+        Object.assign(partner, { way: 1, lane: 1.4 });
+        // Clear of the corners, where the lane is cut short.
+        partner.base = Math.floor(partner.base / 106) * 106 + 12 + (partner.base % 106) * 0.76;
+        walker.base = partner.base + 1.05;
+        partner.still = 0;
+        walker.still = Math.PI;
+        partner.chatty = true;
+      }
       const color = new THREE.Color(colors[i % colors.length]);
       this.colors.push(color);
       this.body.setColorAt(i, color);
@@ -230,6 +252,10 @@ export class Pedestrians {
       drag: null,
       away: false,
       dress: null,
+      way: 1,
+      lane: 0,
+      still: null,
+      chatty: false,
     } satisfies Walker as Walker;
   }
   /**
@@ -464,7 +490,7 @@ export class Pedestrians {
         if (
           Math.abs(ox * cos - oz * sin) > halfWidth ||
           Math.abs(ox * sin + oz * cos) > halfLength ||
-          Math.abs(vehicle.position.y - terrainHeight(walker.x, walker.z)) > 2
+          Math.abs(vehicle.position.y - this.groundUnder(walker)) > 2
         )
           continue;
         const struck = this.hit(
@@ -507,7 +533,7 @@ export class Pedestrians {
     const localZ = fallen ? -y : z;
     this.transform.position.set(
       walker.x + c * x + s * localZ,
-      terrainHeight(walker.x, walker.z) + localY + 0.28 + (walker.tumble?.height ?? 0),
+      this.groundUnder(walker) + localY + 0.28 + (walker.tumble?.height ?? 0),
       walker.z - s * x + c * localZ,
     );
     this.transform.rotation.set(fallen ? Math.PI / 2 : swing, walker.angle, 0, 'YXZ');
@@ -569,8 +595,9 @@ export class Pedestrians {
       Math.abs(walker.z - choices[3]),
     ];
     const side = distances.indexOf(Math.min(...distances));
-    const offsetX = clamp(walker.x - walker.cx + 53, 0, 106);
-    const offsetZ = clamp(walker.z - walker.cz + 53, 0, 106);
+    const share = 53 / this.inside(walker);
+    const offsetX = clamp((walker.x - walker.cx) * share + 53, 0, 106);
+    const offsetZ = clamp((walker.z - walker.cz) * share + 53, 0, 106);
     return side === 0
       ? 424 - offsetZ
       : side === 1
@@ -578,6 +605,16 @@ export class Pedestrians {
         : side === 2
           ? offsetX
           : 318 - offsetX;
+  }
+  /** Hold a point on the lap to this person's own line along the pavement. */
+  private keepLane(walker: Walker, point: Position2D) {
+    // The whole lap drawn in a little, so nobody marks time at a corner.
+    const share = this.inside(walker) / 53;
+    point.x = walker.cx + (point.x - walker.cx) * share;
+    point.z = walker.cz + (point.z - walker.cz) * share;
+  }
+  private inside(walker: Walker) {
+    return Math.max(50.3, 53 - walker.lane - 2.6 * walker.aside);
   }
   private readonly point = { x: 0, z: 0, angle: 0 };
   /** Where `progress` meters round the lap is, and which way it runs there. */
@@ -798,6 +835,10 @@ export class Pedestrians {
     this.tint(index);
   }
   /** `clock`: seconds on the shared world clock (the game's own time when playing solo). */
+  /** Height of what someone on the street is standing on. */
+  groundUnder(walker: Position2D) {
+    return this.city.groundAt(walker.x, walker.z, 0.6);
+  }
   update(dt: number, player: Position2D, vehicleSpeed: number, clock: number) {
     this.walkers.forEach((walker, i) => {
       if (walker.away) return;
@@ -820,6 +861,8 @@ export class Pedestrians {
     walker.hitCooldown = Math.max(0, walker.hitCooldown - dt);
     walker.fear = Math.max(0, walker.fear - dt);
     walker.recoil = Math.max(0, walker.recoil - dt);
+    // Meters a second the clock carries them: nobody standing about goes anywhere by it.
+    const stroll = walker.still === null ? walker.speed : 0;
     walker.pace = 0;
     if (walker.flinch) {
       walker.flinch.time += dt;
@@ -839,7 +882,7 @@ export class Pedestrians {
     if (walker.drag) {
       const drag = walker.drag;
       drag.time += dt;
-      walker.lag -= walker.speed * dt;
+      walker.lag -= stroll * dt;
       const out = clamp((drag.time - GRAB) / PULL, 0, 1);
       walker.x = drag.from.x + (drag.to.x - drag.from.x) * out;
       walker.z = drag.from.z + (drag.to.z - drag.from.z) * out;
@@ -857,7 +900,7 @@ export class Pedestrians {
     }
     // Off the lap, the clock runs on without them.
     const strayed = !!walker.tumble || walker.mood !== 'calm' || !!walker.puppet;
-    if (strayed) walker.lag -= walker.speed * dt;
+    if (strayed) walker.lag -= stroll * dt;
     if (walker.tumble) {
       const tumble = walker.tumble;
       tumble.step(dt, walker, this.keepOut);
@@ -892,6 +935,7 @@ export class Pedestrians {
       walker.anger -= dt;
       const progress = this.nearestLap(walker);
       const point = this.lapPoint(walker, wrap(progress));
+      this.keepLane(walker, point);
       // After a dozen seconds something is in the way: they go straight there.
       const d = this.go(walker, point.x, point.z, walker.injured ? 1.2 : 2, dt, walker.anger > 0);
       if (d > 0.3) return;
@@ -901,12 +945,12 @@ export class Pedestrians {
         if (distance2D(walker, player) > 90) return this.renew(walker, i);
       }
       walker.mood = 'calm';
-      walker.lag = around(progress - walker.base - walker.speed * clock);
+      walker.lag = around(walker.way * (progress - walker.base) - stroll * clock);
       walker.mine = false;
     }
     if (walker.talking > 0) {
       // Stand and face the player while talking; the clock runs on without them.
-      walker.lag -= walker.speed * dt;
+      walker.lag -= stroll * dt;
       walker.talking = Math.max(0, walker.talking - dt);
       this.face(walker, Math.atan2(-(player.x - walker.x), -(player.z - walker.z)), dt * 6);
       return;
@@ -914,23 +958,31 @@ export class Pedestrians {
     // Dodging a car only steps aside; running from gunfire also gets them ahead.
     const afraid = walker.fear > 0;
     const dodging = afraid || (distance2D(walker, player) < 10 && Math.abs(vehicleSpeed) > 5);
-    const pace = walker.injured ? 0.45 : afraid ? 3 : 1;
-    walker.lag += walker.speed * (pace - 1) * dt;
+    let pace = walker.injured ? 0.45 * stroll : afraid ? 3 * walker.speed : stroll;
+    walker.lag += (pace - stroll) * dt;
+    let back = 1;
     // Calm again: drift back onto the shared clock at up to half walking pace.
     if (!afraid && !walker.injured) {
-      const back = around(walker.lag);
-      const step = Math.min(Math.abs(back), walker.speed * 0.5 * dt);
-      walker.lag = back - Math.sign(back) * step;
+      const late = around(walker.lag);
+      const step = Math.min(Math.abs(late), walker.speed * 0.5 * dt);
+      walker.lag = late - Math.sign(late) * step;
+      if (walker.still !== null && step > 1e-4) {
+        // Walking back to whoever they were talking to.
+        pace = walker.speed * 0.5;
+        back = -Math.sign(late);
+      }
     }
     // A step in from the curb takes most of a second; it is never a jump.
     walker.aside = clamp(walker.aside + (dodging ? 1.5 : -0.7) * dt, 0, 1);
-    walker.pace = walker.speed * pace + (dodging && walker.aside < 1 ? 2 : 0);
-    walker.progress = wrap(walker.base + walker.speed * clock + walker.lag);
+    walker.pace = pace + (dodging && walker.aside < 1 ? 2 : 0);
+    walker.progress = wrap(walker.base + walker.way * (stroll * clock + walker.lag));
     walker.phase += walker.pace * dt * 4;
     const point = this.lapPoint(walker, walker.progress);
-    const inside = 53 - 2.6 * walker.aside;
-    walker.x = clamp(point.x, walker.cx - inside, walker.cx + inside);
-    walker.z = clamp(point.z, walker.cz - inside, walker.cz + inside);
+    this.keepLane(walker, point);
+    walker.x = point.x;
+    walker.z = point.z;
+    if (walker.way * back < 0) point.angle += Math.PI;
+    if (walker.still !== null && pace < 0.01) point.angle += walker.still;
     // Turning a corner, or back onto the pavement, takes a moment too.
     if (dt) this.face(walker, point.angle, dt * 7);
     else walker.angle = point.angle;
