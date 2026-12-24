@@ -25,6 +25,7 @@ export default defineConfig({
     'fighting.spec.ts',
     'horses.spec.ts',
     'wildlife.spec.ts',
+    'fair.spec.ts',
   ],
   workers: 1,
   reporter: 'list',

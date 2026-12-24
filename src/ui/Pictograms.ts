@@ -22,6 +22,7 @@ export type PictogramName =
   | 'village'
   | 'peak'
   | 'airport'
+  | 'fair'
   | 'cabin'
   | 'lookout'
   | 'swords'
@@ -343,6 +344,33 @@ const DRAW: Record<PictogramName, (c: Pen) => void> = {
     }
     c.fill();
     c.restore();
+  },
+  /** A big wheel on its stand. */
+  fair(c) {
+    c.lineWidth = 0.15;
+    c.beginPath();
+    c.arc(0, -0.15, 0.66, 0, TAU);
+    c.stroke();
+    c.lineWidth = 0.09;
+    c.beginPath();
+    for (let i = 0; i < 4; i++) {
+      const a = (i / 4) * Math.PI;
+      c.moveTo(Math.cos(a) * 0.66, -0.15 + Math.sin(a) * 0.66);
+      c.lineTo(-Math.cos(a) * 0.66, -0.15 - Math.sin(a) * 0.66);
+    }
+    c.stroke();
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * TAU;
+      c.beginPath();
+      c.arc(Math.cos(a) * 0.76, -0.15 + Math.sin(a) * 0.76, 0.16, 0, TAU);
+      c.fill();
+    }
+    c.lineWidth = 0.15;
+    c.beginPath();
+    c.moveTo(-0.55, 0.98);
+    c.lineTo(0, -0.15);
+    c.lineTo(0.55, 0.98);
+    c.stroke();
   },
   peak(c) {
     c.beginPath();

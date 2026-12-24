@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { buildDuelRing } from './DuelRing.js';
+import { Fairground } from './fair/Fairground.js';
 import type { City } from './City.js';
 import {
   WORLD,
@@ -305,6 +306,7 @@ export function createRegion(city: City) {
   // Last of all, so that nothing already on the map moves for it.
   for (const road of buildAirport(city)) addRoad(city, roadSamples(road));
   buildDuelRing(city);
+  city.fair = new Fairground(city);
 }
 
 /**

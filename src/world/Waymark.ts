@@ -72,6 +72,8 @@ function ring() {
  * under it. Used for crew missions, taxi fares and the player's own marker.
  */
 export class Waymark {
+  /** Set while the player is taking a picture or playing at the fair: none are drawn. */
+  static quiet = false;
   private readonly group = new THREE.Group();
   private ground!: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>;
   private light!: THREE.Mesh<THREE.CylinderGeometry, THREE.MeshBasicMaterial>;
@@ -114,6 +116,8 @@ export class Waymark {
         map: this.texture,
         sizeAttenuation: false,
         depthTest: false,
+        // From across the country it is a sign still, not a grey disc.
+        fog: false,
         ...shine,
       }),
     );
@@ -132,7 +136,7 @@ export class Waymark {
     if (typeof document === 'undefined') return;
     if (!this.built) this.build();
     this.look = look;
-    this.group.visible = true;
+    this.group.visible = !Waymark.quiet;
     this.group.position.set(at.x, at.y, at.z);
     const radius = Math.max(1.6, Math.min(7, look.radius ?? 3));
     this.ground.scale.set(radius, 1, radius);

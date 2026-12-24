@@ -70,6 +70,7 @@ export class Input {
       KeyP: 'players',
       KeyJ: 'jobs',
       KeyG: 'emote',
+      KeyK: 'photo',
     };
     window.addEventListener('keydown', (event) => {
       if (['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement?.tagName ?? '')) return;

@@ -1181,6 +1181,12 @@ export class AudioEngine {
     }
   }
   /** Where voices are mixed in, once audio has started. */
+  /** Where the fair's own sounds go: the game's context, under its volume. */
+  effectsOutput() {
+    return this.context && this.master
+      ? { audio: this.context, out: this.master as AudioNode }
+      : null;
+  }
   voiceOutput() {
     return this.context && this.speech ? { audio: this.context, out: this.speech } : null;
   }

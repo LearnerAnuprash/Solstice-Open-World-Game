@@ -1,4 +1,6 @@
 import { paintBrands } from './Brands.js';
+import type { Fairground } from './fair/Fairground.js';
+import { FAIR, inFair } from '../../shared/fair.js';
 import type { Footprint } from '../core/Footprint.js';
 import type { VillageLot } from './MedievalVillage.js';
 import type { Bounds, Position2D, CityBlock, Building, Solid } from '../core/types.js';
@@ -88,6 +90,7 @@ const SURFACES: Partial<Record<string, [SurfaceName, number, number?]>> = {
   countryRoad: ['asphalt_02', 0.5],
   runway: ['asphalt_02', 0.4],
   tarmac: ['concrete_pavement', 0.4],
+  pavers: ['concrete_pavement', 0.6],
   roofing: ['bitumen', 0],
   marble: ['marble_01', 0.35],
   plaster: ['plastered_wall', 0],
@@ -163,6 +166,8 @@ export class City {
   readonly nearby: { object: THREE.Object3D; x: number; z: number; range: number }[] = [];
   /** Floors, stairs and roofs that can be stood on above the terrain. */
   readonly surfaces = new SurfaceWorld();
+  /** The Solstice Mela, south of the city (see world/fair). */
+  fair: Fairground | null = null;
   /** Pavements, lawns and plazas laid over the city's flat ground. */
   readonly paving = new Paving();
   /** Walls and slabs of hollow buildings, for bullets, cameras and sight lines. */
@@ -254,6 +259,12 @@ export class City {
         polygonOffsetFactor: -4,
         polygonOffsetUnits: -16,
       }),
+      // The fair's brick walks.
+      pavers: material(
+        0xd2a07c,
+        { roughness: 0.92, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -8 },
+        { u: 4, v: 4 },
+      ),
       dirt: material(0x8d7458, { roughness: 1, side: THREE.DoubleSide }, { u: 3, v: 3 }),
       glass: material(0xa9c4cf, {
         transparent: true,
@@ -1278,6 +1289,7 @@ export class City {
    * goods, apply surface photos, and place furniture. Geometry is already built.
    */
   dress(assets: WorldAssets) {
+    this.fair?.dress();
     const image = (name: SurfaceName, map: 'diff' | 'nor_gl' = 'diff') =>
       (assets.texture(name, map)?.image as CanvasImageSource | undefined) ?? null;
     const photos: Record<FacadeName, SurfaceName> = {
@@ -1362,6 +1374,7 @@ export class City {
   district(position: Position2D) {
     if (Math.hypot(position.x - SUBURB.x, position.z - SUBURB.z) < SUBURB.radius)
       return SUBURB.name;
+    if (inFair(position, 6)) return FAIR.name;
     const wilds = wildsName(position);
     if (wilds) return wilds;
     const biome = biomeAt(position);

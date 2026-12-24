@@ -29,38 +29,40 @@ npm run dev
 
 ### Controls
 
-| Key                | Action                                                                                                                                                                                   |
-| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| W A S D / arrows   | Drive or walk                                                                                                                                                                            |
-| Shift              | Nitro in a car, sprint on foot, hold your breath in the sniper scope                                                                                                                     |
-| Space              | Handbrake in a car, jump on foot, leap at or push off a tree                                                                                                                             |
-| Helicopter         | W S tilt forward and back, A D turn, left and right arrows slide, Space climb, Shift descend, let go to hover. The city keeps two at the airport                                         |
-| Plane              | W S throttle, A D steer and bank, Space nose up, Shift nose down, left and right arrows rudder. Take off past 120 km/h; the wheels fold and drop by themselves. Two stand at the airport |
-| Parachute          | Jump out of an aircraft with E twice, then Space opens it: A D steer, W dive, S slow down to land                                                                                        |
-| E                  | Get in or out of a vehicle (at speed, jump out), climb a tree or ladder, take the stairs to a roof, shop, rob, drill, rest                                                               |
-| Q                  | Ride along as a passenger (online). Behind the rider on a bike, pick a gun and shoot in any direction                                                                                    |
-| Y                  | Join a crew that invites you. In your car at a race's start line, start the race                                                                                                         |
-| Mouse              | Look around                                                                                                                                                                              |
-| Right mouse (hold) | Aim, look through the sniper scope, or guard with a sword or fists. Raise your guard just before a blow lands to parry it                                                                |
-| Left mouse         | Shoot or strike. Hold to charge a blow and let go in the gold for a critical hit; click in rhythm for combos                                                                             |
-| Z                  | Kick                                                                                                                                                                                     |
-| T                  | Change sword style. In a taxi, go on or off duty: one paid fare after another                                                                                                            |
-| F                  | Take hold of someone close: left click hits, F throws. In a helicopter or plane, drop flares against missiles                                                                            |
-| B                  | Put the sword or bow on your back, or take it back in hand                                                                                                                               |
-| Bow                | Hold the left mouse button to draw, let go to shoot. Aim for the head: it counts for much more                                                                                           |
-| X                  | Dodge roll                                                                                                                                                                               |
-| Mouse wheel        | Switch between the weapons you carry                                                                                                                                                     |
-| 1 to 9             | Pick a weapon you carry (1 is always your fists)                                                                                                                                         |
-| R                  | Reload. In a race, put your car back on the road                                                                                                                                         |
-| C                  | Change the camera: close, far or first person                                                                                                                                            |
-| H                  | Horn, or the emergency lights in a police car or ambulance. On foot, whistle for your horse                                                                                              |
-| Horse              | E mount, Q ride behind (online), W on, Shift gallop, Space jump, S pull up. T twice buys it; H whistles for your own                                                                     |
-| Tab (hold)         | Map                                                                                                                                                                                      |
-| G                  | Emotes: dance, sit, talk, kneel, crouch                                                                                                                                                  |
-| Enter              | Chat (online): `/c` for your crew, `/w name` to whisper, `/help` for help                                                                                                                |
-| P / J              | Player list and crew / co-op jobs (online)                                                                                                                                               |
-| V (hold)           | Talk to your crew anywhere and to players nearby (online)                                                                                                                                |
-| Escape             | Release the mouse, open the pause menu                                                                                                                                                   |
+| Key                | Action                                                                                                                                                                                                                                      |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| W A S D / arrows   | Drive or walk                                                                                                                                                                                                                               |
+| Shift              | Nitro in a car, sprint on foot, hold your breath in the sniper scope                                                                                                                                                                        |
+| Space              | Handbrake in a car, jump on foot, leap at or push off a tree                                                                                                                                                                                |
+| Helicopter         | W S tilt forward and back, A D turn, left and right arrows slide, Space climb, Shift descend, let go to hover. The city keeps two at the airport                                                                                            |
+| Plane              | W S throttle, A D steer and bank, Space nose up, Shift nose down, left and right arrows rudder. Take off past 120 km/h; the wheels fold and drop by themselves. Two stand at the airport                                                    |
+| Parachute          | Jump out of an aircraft with E twice, then Space opens it: A D steer, W dive, S slow down to land                                                                                                                                           |
+| E                  | Get in or out of a vehicle (at speed, jump out), climb a tree or ladder, take the stairs to a roof, shop, rob, drill, rest                                                                                                                  |
+| Q                  | Ride along as a passenger (online). Behind the rider on a bike, pick a gun and shoot in any direction                                                                                                                                       |
+| Y                  | Join a crew that invites you. In your car at a race's start line, start the race                                                                                                                                                            |
+| Mouse              | Look around                                                                                                                                                                                                                                 |
+| Right mouse (hold) | Aim, look through the sniper scope, or guard with a sword or fists. Raise your guard just before a blow lands to parry it                                                                                                                   |
+| Left mouse         | Shoot or strike. Hold to charge a blow and let go in the gold for a critical hit; click in rhythm for combos                                                                                                                                |
+| Z                  | Kick                                                                                                                                                                                                                                        |
+| T                  | Change sword style. In a taxi, go on or off duty: one paid fare after another                                                                                                                                                               |
+| F                  | Take hold of someone close: left click hits, F throws. In a helicopter or plane, drop flares against missiles                                                                                                                               |
+| B                  | Put the sword or bow on your back, or take it back in hand                                                                                                                                                                                  |
+| Bow                | Hold the left mouse button to draw, let go to shoot. Aim for the head: it counts for much more                                                                                                                                              |
+| X                  | Dodge roll                                                                                                                                                                                                                                  |
+| Mouse wheel        | Switch between the weapons you carry                                                                                                                                                                                                        |
+| 1 to 9             | Pick a weapon you carry (1 is always your fists)                                                                                                                                                                                            |
+| R                  | Reload. In a race, put your car back on the road                                                                                                                                                                                            |
+| C                  | Change the camera: close, far or first person                                                                                                                                                                                               |
+| H                  | Horn, or the emergency lights in a police car or ambulance. On foot, whistle for your horse                                                                                                                                                 |
+| Horse              | E mount, Q ride behind (online), W on, Shift gallop, Space jump, S pull up. T twice buys it; H whistles for your own                                                                                                                        |
+| Tab (hold)         | Map                                                                                                                                                                                                                                         |
+| G                  | Emotes: dance, sit, talk, kneel, crouch                                                                                                                                                                                                     |
+| K                  | Take out the camera, at the fair. Click takes the picture, F turns it round for a selfie, G changes the pose. Your pictures hang on the photo wall there                                                                                    |
+| The fair           | Solstice Mela, south of the city (the big wheel on the map). E rides, plays, bets and buys. Click takes a bite, R gives away what you carry, X or E leaves a game or ride. The rides, the dodgems and the well of death show their own keys |
+| Enter              | Chat (online): `/c` for your crew, `/w name` to whisper, `/help` for help                                                                                                                                                                   |
+| P / J              | Player list and crew / co-op jobs (online)                                                                                                                                                                                                  |
+| V (hold)           | Talk to your crew anywhere and to players nearby (online)                                                                                                                                                                                   |
+| Escape             | Release the mouse, open the pause menu                                                                                                                                                                                                      |
 
 ### Support the game
 
@@ -93,38 +95,40 @@ npm run dev
 
 ### 操作按键
 
-| 按键             | 作用                                                                                                                          |
-| ---------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| W A S D / 方向键 | 驾驶或行走                                                                                                                    |
-| Shift            | 驾车时使用氮气加速，步行时冲刺，使用狙击镜时屏住呼吸                                                                          |
-| 空格键           | 驾车时拉手刹，步行时跳跃，跳向树干或从树上跳开                                                                                |
-| 直升机           | W S 前倾和后倾，A D 转向，左右方向键侧移，空格上升，Shift 下降，松开按键即悬停。机场停着两架                                  |
-| 飞机             | W S 油门，A D 转向和倾斜，空格抬头，Shift 低头，左右方向键控制方向舵。时速超过 120 公里即可起飞，起落架自动收放。机场停着两架 |
-| 降落伞           | 在空中按两次 E 跳出飞机，再按空格开伞：A D 转向，W 俯冲，S 减速着陆                                                           |
-| E                | 上下车（高速行驶时跳车）、爬树或爬梯子、走楼梯上屋顶、购物、抢劫、钻开金库、休息                                              |
-| Q                | 作为乘客搭车（在线）。坐在摩托车后座时，可以拿出枪朝任意方向射击                                                              |
-| Y                | 接受队伍邀请；开车停在赛车起点时，开始比赛                                                                                    |
-| 移动鼠标         | 环顾四周                                                                                                                      |
-| 按住鼠标右键     | 瞄准、使用狙击镜，或用剑或拳头格挡。在对方击中前一刻举起格挡即可招架                                                          |
-| 鼠标左键         | 射击或攻击。按住蓄力，在金色区间松开即可打出暴击；有节奏地点击可连击                                                          |
-| Z                | 踢击                                                                                                                          |
-| T                | 切换剑术流派；在出租车里开始或停止接单，一单接一单赚车费                                                                      |
-| F                | 抓住身边的人：左键击打，再按 F 摔出去；在直升机或飞机上投放干扰弹躲避导弹                                                     |
-| B                | 把剑或弓背到背上，或重新拿到手中                                                                                              |
-| 弓箭             | 按住鼠标左键拉弓，松开射箭。瞄准头部伤害高得多                                                                                |
-| X                | 翻滚闪避                                                                                                                      |
-| 鼠标滚轮         | 切换携带的武器                                                                                                                |
-| 1 到 9           | 选择携带的武器（1 始终是拳头）                                                                                                |
-| R                | 装弹；比赛中把车放回路上                                                                                                      |
-| C                | 切换镜头：近距离、远距离或第一人称                                                                                            |
-| H                | 鸣笛；在警车或救护车上开关警灯；步行时吹口哨叫马                                                                              |
-| 骑马             | E 上马，Q 坐在后面（在线），W 前进，Shift 疾驰，空格键跳跃，S 勒马。按两次 T 买下它；按 H 吹口哨叫来自己的马                  |
-| 按住 Tab         | 地图                                                                                                                          |
-| G                | 动作表情：跳舞、坐下、交谈、跪下、蹲下                                                                                        |
-| Enter            | 聊天（在线）：`/c` 发给队友，`/w 名字` 私聊，`/help` 查看帮助                                                                 |
-| P / J            | 玩家列表和队伍 / 合作任务（在线）                                                                                             |
-| 按住 V           | 与队友（不限距离）和附近的玩家语音（在线）                                                                                    |
-| Escape           | 释放鼠标，打开暂停菜单                                                                                                        |
+| 按键             | 作用                                                                                                                                            |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| W A S D / 方向键 | 驾驶或行走                                                                                                                                      |
+| Shift            | 驾车时使用氮气加速，步行时冲刺，使用狙击镜时屏住呼吸                                                                                            |
+| 空格键           | 驾车时拉手刹，步行时跳跃，跳向树干或从树上跳开                                                                                                  |
+| 直升机           | W S 前倾和后倾，A D 转向，左右方向键侧移，空格上升，Shift 下降，松开按键即悬停。机场停着两架                                                    |
+| 飞机             | W S 油门，A D 转向和倾斜，空格抬头，Shift 低头，左右方向键控制方向舵。时速超过 120 公里即可起飞，起落架自动收放。机场停着两架                   |
+| 降落伞           | 在空中按两次 E 跳出飞机，再按空格开伞：A D 转向，W 俯冲，S 减速着陆                                                                             |
+| E                | 上下车（高速行驶时跳车）、爬树或爬梯子、走楼梯上屋顶、购物、抢劫、钻开金库、休息                                                                |
+| Q                | 作为乘客搭车（在线）。坐在摩托车后座时，可以拿出枪朝任意方向射击                                                                                |
+| Y                | 接受队伍邀请；开车停在赛车起点时，开始比赛                                                                                                      |
+| 移动鼠标         | 环顾四周                                                                                                                                        |
+| 按住鼠标右键     | 瞄准、使用狙击镜，或用剑或拳头格挡。在对方击中前一刻举起格挡即可招架                                                                            |
+| 鼠标左键         | 射击或攻击。按住蓄力，在金色区间松开即可打出暴击；有节奏地点击可连击                                                                            |
+| Z                | 踢击                                                                                                                                            |
+| T                | 切换剑术流派；在出租车里开始或停止接单，一单接一单赚车费                                                                                        |
+| F                | 抓住身边的人：左键击打，再按 F 摔出去；在直升机或飞机上投放干扰弹躲避导弹                                                                       |
+| B                | 把剑或弓背到背上，或重新拿到手中                                                                                                                |
+| 弓箭             | 按住鼠标左键拉弓，松开射箭。瞄准头部伤害高得多                                                                                                  |
+| X                | 翻滚闪避                                                                                                                                        |
+| 鼠标滚轮         | 切换携带的武器                                                                                                                                  |
+| 1 到 9           | 选择携带的武器（1 始终是拳头）                                                                                                                  |
+| R                | 装弹；比赛中把车放回路上                                                                                                                        |
+| C                | 切换镜头：近距离、远距离或第一人称                                                                                                              |
+| H                | 鸣笛；在警车或救护车上开关警灯；步行时吹口哨叫马                                                                                                |
+| 骑马             | E 上马，Q 坐在后面（在线），W 前进，Shift 疾驰，空格键跳跃，S 勒马。按两次 T 买下它；按 H 吹口哨叫来自己的马                                    |
+| 按住 Tab         | 地图                                                                                                                                            |
+| G                | 动作表情：跳舞、坐下、交谈、跪下、蹲下                                                                                                          |
+| K                | 在游乐会拿出相机：点击拍照，F 切换自拍，G 换姿势。照片会挂在那里的照片墙上                                                                      |
+| 游乐会           | Solstice Mela 在城市南边（地图上的摩天轮图标）。E 乘坐、玩游戏、下注和购买；点击咬一口；R 送掉手里的东西；X 或 E 离开。每个项目会显示自己的按键 |
+| Enter            | 聊天（在线）：`/c` 发给队友，`/w 名字` 私聊，`/help` 查看帮助                                                                                   |
+| P / J            | 玩家列表和队伍 / 合作任务（在线）                                                                                                               |
+| 按住 V           | 与队友（不限距离）和附近的玩家语音（在线）                                                                                                      |
+| Escape           | 释放鼠标，打开暂停菜单                                                                                                                          |
 
 ### 支持本游戏
 
@@ -157,38 +161,40 @@ npm run dev
 
 ### नियन्त्रणहरू
 
-| कि                         | काम                                                                                                                                                               |
-| -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| W A S D / एरो कि           | गाडी चलाउने वा हिँड्ने                                                                                                                                                |
-| Shift                      | गाडीमा नाइट्रो, पैदल हुँदा दौडने, स्नाइपर स्कोप हेर्दा सास रोक्ने                                                                                                            |
-| Space                      | गाडीमा ह्यान्डब्रेक, पैदल हुँदा उफ्रने, रूखमा हाम फाल्ने वा रूखबाट हाम फाल्ने                                                                                                    |
-| हेलिकप्टर                    | W S ले अगाडि र पछाडि ढल्काउने, A D ले घुमाउने, बायाँ र दायाँ एरोले छेउतिर सर्ने, Space ले माथि, Shift ले तल, छोडेपछि हावामै अडिने। विमानस्थलमा दुईवटा छन्                             |
-| विमान                      | W S ले थ्रोटल, A D ले मोड्ने र ढल्काउने, Space ले नाक माथि, Shift ले नाक तल, बायाँ र दायाँ एरोले रडर। १२० किमी/घण्टा नाघेपछि उड्ने; पाङ्ग्रा आफैँ भित्रिने र निस्कने। विमानस्थलमा दुईवटा छन् |
-| प्यारासुट                    | उडिरहेको विमानबाट दुई पटक E थिचेर हाम फाल्ने, अनि Space ले खोल्ने: A D ले मोड्ने, W ले छिटो झर्ने, S ले ढिलो गरी ओर्लने                                                            |
-| E                          | गाडी चढ्ने वा ओर्लने (वेगमा हाम फाल्ने), रूख वा भर्‍याङ चढ्ने, सिँढीबाट छतमा जाने, किन्ने, लुट्ने, ड्रिल गर्ने, आराम गर्ने                                                               |
-| Q                          | यात्रु भएर गाडीमा बस्ने (अनलाइन)। मोटरसाइकलको पछाडिको सिटमा बसेर बन्दुक निकालेर जुनसुकै दिशामा गोली चलाउन सकिन्छ                                                              |
-| Y                          | टोलीको निमन्त्रणा स्वीकार गर्ने। दौडको सुरु रेखामा गाडीभित्र हुँदा दौड सुरु गर्ने                                                                                                |
-| माउस चलाउने                 | वरिपरि हेर्ने                                                                                                                                                        |
-| माउसको दायाँ बटन (थिचिराख्ने) | निसाना लगाउने, स्नाइपर स्कोप हेर्ने, वा तरबार वा मुक्काले बचाउ गर्ने। प्रहार लाग्नु ठीक अघि बचाउ उठाउँदा प्रहार पन्छाइन्छ                                                           |
-| माउसको बायाँ बटन            | गोली हान्ने वा प्रहार गर्ने। थिचिराखेर शक्ति जम्मा गर्ने र सुनौलो भागमा छोड्दा क्रिटिकल प्रहार हुन्छ; तालमा क्लिक गर्दा लगातार प्रहार हुन्छ                                            |
-| Z                          | लात हान्ने                                                                                                                                                          |
-| T                          | तरबारको शैली बदल्ने। ट्याक्सीमा काम सुरु वा बन्द गर्ने: एकपछि अर्को यात्रु, हरेकको भाडा पाइन्छ                                                                                   |
-| F                          | नजिकको मान्छेलाई समात्ने: बायाँ क्लिकले हान्ने, F ले फाल्ने। हेलिकप्टर वा विमानमा मिसाइलबाट बच्न फ्लेयर छोड्ने                                                                       |
-| B                          | तरबार वा धनु पिठ्यूँमा राख्ने, वा फेरि हातमा लिने                                                                                                                         |
-| धनुवाण                      | बायाँ माउस थिचिराखेर तान्ने, छोडेर हान्ने। टाउकोमा ताक्नुहोस्: धेरै बढी चोट लाग्छ                                                                                              |
-| X                          | गुल्टिएर छल्ने                                                                                                                                                        |
-| माउसको ह्वील                | आफूसँग भएका हतियार बदल्ने                                                                                                                                             |
-| 1 देखि 9                    | आफूसँग भएको हतियार छान्ने (1 सधैँ मुक्का हो)                                                                                                                              |
-| R                          | गोली भर्ने। दौडमा गाडीलाई फेरि सडकमा राख्ने                                                                                                                            |
-| C                          | क्यामेरा बदल्ने: नजिक, टाढा वा फर्स्ट पर्सन                                                                                                                              |
-| H                          | हर्न; प्रहरीको गाडी वा एम्बुलेन्समा आपत्कालीन बत्ती बाल्ने वा निभाउने। पैदल हुँदा सिट्ठी बजाएर घोडा बोलाउने                                                                       |
-| घोडा                       | E चढ्ने, Q पछाडि बस्ने (अनलाइन), W अघि बढ्ने, Shift दौडाउने, Space उफ्रने, S रोक्ने। T दुई पटक थिचेर किन्ने; H ले सिट्ठी बजाएर आफ्नो घोडा बोलाउने                                    |
-| Tab (थिचिराख्ने)             | नक्सा                                                                                                                                                              |
-| G                          | हाउभाउ: नाच्ने, बस्ने, कुरा गर्ने, घुँडा टेक्ने, टुक्रुक्क बस्ने                                                                                                                    |
-| Enter                      | च्याट (अनलाइन): `/c` आफ्नो टोलीलाई, `/w नाम` एक जनालाई मात्र, `/help` मद्दत                                                                                           |
-| P / J                      | खेलाडीको सूची र टोली / मिलेर गर्ने काम (अनलाइन)                                                                                                                        |
-| V (थिचिराख्ने)               | टोलीसँग जहाँबाट पनि र नजिकका खेलाडीसँग बोल्ने (अनलाइन)                                                                                                                  |
-| Escape                     | माउस छोड्ने, पज मेनु खोल्ने                                                                                                                                             |
+| कि                         | काम                                                                                                                                                                         |
+| -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| W A S D / एरो कि           | गाडी चलाउने वा हिँड्ने                                                                                                                                                          |
+| Shift                      | गाडीमा नाइट्रो, पैदल हुँदा दौडने, स्नाइपर स्कोप हेर्दा सास रोक्ने                                                                                                                      |
+| Space                      | गाडीमा ह्यान्डब्रेक, पैदल हुँदा उफ्रने, रूखमा हाम फाल्ने वा रूखबाट हाम फाल्ने                                                                                                              |
+| हेलिकप्टर                    | W S ले अगाडि र पछाडि ढल्काउने, A D ले घुमाउने, बायाँ र दायाँ एरोले छेउतिर सर्ने, Space ले माथि, Shift ले तल, छोडेपछि हावामै अडिने। विमानस्थलमा दुईवटा छन्                                       |
+| विमान                      | W S ले थ्रोटल, A D ले मोड्ने र ढल्काउने, Space ले नाक माथि, Shift ले नाक तल, बायाँ र दायाँ एरोले रडर। १२० किमी/घण्टा नाघेपछि उड्ने; पाङ्ग्रा आफैँ भित्रिने र निस्कने। विमानस्थलमा दुईवटा छन्           |
+| प्यारासुट                    | उडिरहेको विमानबाट दुई पटक E थिचेर हाम फाल्ने, अनि Space ले खोल्ने: A D ले मोड्ने, W ले छिटो झर्ने, S ले ढिलो गरी ओर्लने                                                                      |
+| E                          | गाडी चढ्ने वा ओर्लने (वेगमा हाम फाल्ने), रूख वा भर्‍याङ चढ्ने, सिँढीबाट छतमा जाने, किन्ने, लुट्ने, ड्रिल गर्ने, आराम गर्ने                                                                         |
+| Q                          | यात्रु भएर गाडीमा बस्ने (अनलाइन)। मोटरसाइकलको पछाडिको सिटमा बसेर बन्दुक निकालेर जुनसुकै दिशामा गोली चलाउन सकिन्छ                                                                        |
+| Y                          | टोलीको निमन्त्रणा स्वीकार गर्ने। दौडको सुरु रेखामा गाडीभित्र हुँदा दौड सुरु गर्ने                                                                                                          |
+| माउस चलाउने                 | वरिपरि हेर्ने                                                                                                                                                                  |
+| माउसको दायाँ बटन (थिचिराख्ने) | निसाना लगाउने, स्नाइपर स्कोप हेर्ने, वा तरबार वा मुक्काले बचाउ गर्ने। प्रहार लाग्नु ठीक अघि बचाउ उठाउँदा प्रहार पन्छाइन्छ                                                                     |
+| माउसको बायाँ बटन            | गोली हान्ने वा प्रहार गर्ने। थिचिराखेर शक्ति जम्मा गर्ने र सुनौलो भागमा छोड्दा क्रिटिकल प्रहार हुन्छ; तालमा क्लिक गर्दा लगातार प्रहार हुन्छ                                                      |
+| Z                          | लात हान्ने                                                                                                                                                                    |
+| T                          | तरबारको शैली बदल्ने। ट्याक्सीमा काम सुरु वा बन्द गर्ने: एकपछि अर्को यात्रु, हरेकको भाडा पाइन्छ                                                                                             |
+| F                          | नजिकको मान्छेलाई समात्ने: बायाँ क्लिकले हान्ने, F ले फाल्ने। हेलिकप्टर वा विमानमा मिसाइलबाट बच्न फ्लेयर छोड्ने                                                                                 |
+| B                          | तरबार वा धनु पिठ्यूँमा राख्ने, वा फेरि हातमा लिने                                                                                                                                   |
+| धनुवाण                      | बायाँ माउस थिचिराखेर तान्ने, छोडेर हान्ने। टाउकोमा ताक्नुहोस्: धेरै बढी चोट लाग्छ                                                                                                        |
+| X                          | गुल्टिएर छल्ने                                                                                                                                                                  |
+| माउसको ह्वील                | आफूसँग भएका हतियार बदल्ने                                                                                                                                                       |
+| 1 देखि 9                    | आफूसँग भएको हतियार छान्ने (1 सधैँ मुक्का हो)                                                                                                                                        |
+| R                          | गोली भर्ने। दौडमा गाडीलाई फेरि सडकमा राख्ने                                                                                                                                      |
+| C                          | क्यामेरा बदल्ने: नजिक, टाढा वा फर्स्ट पर्सन                                                                                                                                        |
+| H                          | हर्न; प्रहरीको गाडी वा एम्बुलेन्समा आपत्कालीन बत्ती बाल्ने वा निभाउने। पैदल हुँदा सिट्ठी बजाएर घोडा बोलाउने                                                                                 |
+| घोडा                       | E चढ्ने, Q पछाडि बस्ने (अनलाइन), W अघि बढ्ने, Shift दौडाउने, Space उफ्रने, S रोक्ने। T दुई पटक थिचेर किन्ने; H ले सिट्ठी बजाएर आफ्नो घोडा बोलाउने                                              |
+| Tab (थिचिराख्ने)             | नक्सा                                                                                                                                                                        |
+| G                          | हाउभाउ: नाच्ने, बस्ने, कुरा गर्ने, घुँडा टेक्ने, टुक्रुक्क बस्ने                                                                                                                              |
+| K                          | मेलामा क्यामेरा निकाल्ने: क्लिक गरेर फोटो खिच्ने, F ले सेल्फी, G ले पोज फेर्ने। तपाईंका फोटो त्यहीँको फोटो भित्तामा टाँसिन्छन्                                                                     |
+| मेला                        | Solstice Mela सहरको दक्षिणमा छ (नक्सामा ठूलो पाङ्ग्राको चिन्ह)। E ले चढ्ने, खेल्ने, बाजी राख्ने र किन्ने; क्लिकले एक गाँस खाने; R ले हातको कुरा अरूलाई दिने; X वा E ले छोड्ने। हरेक खेलले आफ्ना किहरू देखाउँछ |
+| Enter                      | च्याट (अनलाइन): `/c` आफ्नो टोलीलाई, `/w नाम` एक जनालाई मात्र, `/help` मद्दत                                                                                                     |
+| P / J                      | खेलाडीको सूची र टोली / मिलेर गर्ने काम (अनलाइन)                                                                                                                                  |
+| V (थिचिराख्ने)               | टोलीसँग जहाँबाट पनि र नजिकका खेलाडीसँग बोल्ने (अनलाइन)                                                                                                                            |
+| Escape                     | माउस छोड्ने, पज मेनु खोल्ने                                                                                                                                                       |
 
 ### खेललाई सहयोग गर्नुहोस्
 
@@ -249,6 +255,8 @@ npm run dev
 | Caballo                            | E montar, Q subir detrás (en línea), W avanzar, Shift galopar, Espacio saltar, S frenar. Dos veces T para comprarlo; H silba al tuyo                                                                             |
 | Tab (mantener)                     | Mapa                                                                                                                                                                                                             |
 | G                                  | Gestos: bailar, sentarse, hablar, arrodillarse, agacharse                                                                                                                                                        |
+| K                                  | Sacar la cámara en la feria: clic para hacer la foto, F para un selfi, G para cambiar de pose. Tus fotos se cuelgan en el muro de fotos                                                                          |
+| La feria                           | Solstice Mela, al sur de la ciudad (la noria del mapa). E para subir, jugar, apostar y comprar; clic para dar un bocado; R para regalar lo que llevas; X o E para salir. Cada atracción muestra sus teclas       |
 | Enter                              | Chat (en línea): `/c` para tu equipo, `/w nombre` para susurrar, `/help` para ver la ayuda                                                                                                                       |
 | P / J                              | Lista de jugadores y equipo / trabajos cooperativos (en línea)                                                                                                                                                   |
 | V (mantener)                       | Hablar con tu equipo a cualquier distancia y con los jugadores cercanos (en línea)                                                                                                                               |
@@ -315,6 +323,8 @@ Les touches correspondent à leur position sur un clavier QWERTY : sur un clavie
 | Cheval                 | E monter, Q monter derrière (en ligne), W avancer, Maj galoper, Espace sauter, S ralentir. T deux fois pour l’acheter ; H siffle le vôtre                                                                                     |
 | Tab (maintenir)        | Carte                                                                                                                                                                                                                         |
 | G                      | Gestes : danser, s'asseoir, parler, s'agenouiller, s'accroupir                                                                                                                                                                |
+| K                      | Sortir l'appareil photo à la fête foraine : clic pour la photo, F pour un selfie, G pour changer de pose. Vos photos sont accrochées au mur de photos                                                                         |
+| La fête foraine        | Solstice Mela, au sud de la ville (la grande roue sur la carte). E pour monter, jouer, parier et acheter ; clic pour croquer ; R pour donner ce que vous portez ; X ou E pour quitter. Chaque attraction affiche ses touches  |
 | Entrée                 | Discussion (en ligne) : `/c` pour votre équipe, `/w nom` pour chuchoter, `/help` pour l'aide                                                                                                                                  |
 | P / J                  | Liste des joueurs et équipe / missions en coopération (en ligne)                                                                                                                                                              |
 | V (maintenir)          | Parler à votre équipe à toute distance et aux joueurs proches (en ligne)                                                                                                                                                      |

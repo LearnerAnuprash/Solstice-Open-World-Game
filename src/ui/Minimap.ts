@@ -3,6 +3,7 @@ import type { Position2D } from '../core/types.js';
 import type { Vehicle } from '../entities/Vehicle.js';
 import { WORLD, VILLAGES } from '../world/Terrain.js';
 import { AIRPORT } from '../../shared/airport.js';
+import { FAIR } from '../../shared/fair.js';
 import { BEYOND, drawPlan, paintLand } from './MapPaint.js';
 import { drawPictogram, type PictogramName } from './Pictograms.js';
 import { element } from './dom.js';
@@ -131,6 +132,13 @@ export const LEGEND: readonly {
     icon: 'lab',
     title: 'Krosto Labs',
     detail: 'Dr. Krosto, his chemicals and his pizza.',
+  },
+  {
+    color: '#ff8fc0',
+    label: '✺',
+    icon: 'fair',
+    title: 'The fair',
+    detail: 'Solstice Mela: rides, games, food, photographs and fireworks at night.',
   },
   {
     color: '#a9d4ff',
@@ -344,6 +352,15 @@ export class Minimap {
       icon: 'airport',
       title: 'Bay City International',
       detail: 'Runway, helipads and hangars, out in the bay.',
+    });
+    this.staticIcons.push({
+      x: FAIR.x,
+      z: FAIR.z,
+      color: '#ff8fc0',
+      icon: 'fair',
+      title: titleCase(FAIR.name),
+      detail:
+        'Rides, games, food and photographs · fireworks at 21:00, 22:00, 23:00, 00:00 and 02:00.',
     });
     this.staticIcons.push({
       x: 2420,

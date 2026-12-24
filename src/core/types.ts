@@ -64,6 +64,8 @@ export type Action =
   | 'jobs'
   | 'emote'
   | 'passenger'
+  /** K: the camera, at the fair. */
+  | 'photo'
   /** B: the sword (or the bow) onto the back, and into the hand again. */
   | 'sling'
   /** F, with nothing that shoots in hand: take hold of someone, and throw them. */

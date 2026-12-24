@@ -1080,8 +1080,12 @@ export class Avatar {
     this.rotateWorld(bone, this.delta);
   }
   /** Straighten the fingers the animation holds curled: the whole hand, or one to point with. */
-  straighten(side: 'l' | 'r', weight: number, which: 'hand' | 'index' = 'hand') {
-    const fingers = which === 'hand' ? ['thumb', 'index', 'middle', 'ring', 'pinky'] : ['index'];
+  straighten(side: 'l' | 'r', weight: number, which: 'hand' | 'index' | 'peace' = 'hand') {
+    const fingers = {
+      hand: ['thumb', 'index', 'middle', 'ring', 'pinky'],
+      index: ['index'],
+      peace: ['index', 'middle'],
+    }[which];
     for (const finger of fingers)
       for (const part of ['01', '02', '03']) {
         const joint = this.joints.get(`${finger}_${part}_${side}`);

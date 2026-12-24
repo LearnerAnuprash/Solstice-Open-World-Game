@@ -1,4 +1,5 @@
 // End-to-end checks of the server: run with `npm run test:server`.
+import { FAIR } from '../../shared/fair.ts';
 import { HORSES, HORSE_CARS_FROM, HORSE_PRICE } from '../../shared/horses.ts';
 import { WILD, WILD_FIELDS } from '../../shared/wildlife.ts';
 import { after, before, describe, test } from 'node:test';
@@ -773,6 +774,44 @@ describe('shared world', () => {
     assert.deepEqual(instance.store.homes(), [{ lot: 'heights-3', owner: 'Maya' }]);
     leoPlayer.granted.cash -= 100_000;
     mayaPlayer.granted.cash -= 100_000;
+  });
+
+  test('a photograph taken at the fair hangs there for everyone', async () => {
+    const photo = {
+      clock: 500,
+      hour: 17.5,
+      eye: [FAIR.x, FAIR.elevation + 1.6, FAIR.z],
+      yaw: 1,
+      pitch: 0.1,
+      fov: 50,
+      people: [],
+    };
+    // Not from across town.
+    maya.send({ type: 'photo', photo });
+    await new Promise((r) => setTimeout(r, 100));
+    assert.equal(instance.store.photos().length, 0);
+    maya.move(FAIR.x + 2, FAIR.z);
+    leo.move(FAIR.x - 2, FAIR.z);
+    await new Promise((r) => setTimeout(r, 60));
+    maya.send({ type: 'photo', photo });
+    const heard = await leo.next('photo');
+    assert.equal(heard.photo.by, 'Maya');
+    assert.deepEqual(heard.photo.eye, photo.eye);
+    assert.equal((await maya.next('photo')).photo.id, heard.photo.id);
+    // A rocket is seen by the others; the buyer has let theirs off already.
+    maya.send({ type: 'rocket', x: FAIR.x, z: FAIR.z, seed: 41 });
+    assert.equal((await leo.next('rocket')).seed, 41);
+    // The wall holds eighteen: the oldest come down.
+    const { userId } = [...instance.hub.worlds[0].players.values()].find((p) => p.name === 'Maya')!;
+    for (let i = 0; i < 20; i++)
+      instance.store.addPhoto(userId, { ...photo, clock: i, eye: [0, 0, 0] });
+    const id = instance.store.addPhoto(userId, {
+      ...photo,
+      eye: [FAIR.x, FAIR.elevation + 2, FAIR.z],
+    });
+    const hung = instance.store.photos();
+    assert.equal(hung.length, 1);
+    assert.equal(hung[0]!.id, id);
   });
 
   test('a horse is bought once, carries only its owner, and comes to their whistle', async () => {
