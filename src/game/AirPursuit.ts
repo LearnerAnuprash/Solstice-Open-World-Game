@@ -67,6 +67,8 @@ const FUEL = 55,
 /** Seconds they are gone to refuel or rearm: the time to get away. */
 const REFUEL = 20,
   REARM = 32;
+/** Seconds in the air before the first jet: it has to be scrambled. */
+export const SCRAMBLE = 25;
 /** Seconds between two lots of flares. */
 export const FLARE_REST = 9;
 
@@ -87,6 +89,8 @@ export class AirPursuit {
   private readonly want = new THREE.Vector3();
   private readonly from = new THREE.Vector3();
   private readonly beam: THREE.Mesh;
+  /** Seconds the player has been flying from the police; landing for a moment does not reset it. */
+  private aloft = 0;
   /** Seconds until the player can throw flares again. */
   flareRest = 0;
   threat: AirThreat = null;
@@ -218,9 +222,12 @@ export class AirPursuit {
     const speed = prey?.velocity;
     const airborne = !!prey?.air && !prey.air.grounded;
     this.flareRest = Math.max(0, this.flareRest - dt);
+    if (!level) this.aloft = 0;
+    else this.aloft = clamp(this.aloft + (airborne ? dt : -dt), 0, SCRAMBLE);
     for (const kind of ['policeheli', 'policejet'] as const) {
       this.rest[kind] = Math.max(0, this.rest[kind] - dt);
-      const wanted = airResponse(level, heat, airborne)[kind];
+      const grounded = kind === 'policejet' && this.aloft < SCRAMBLE;
+      const wanted = grounded ? 0 : airResponse(level, heat, airborne)[kind];
       const here = this.crafts.filter((c) => c.kind === kind && !c.falling && !c.leaving);
       // More than the moment calls for: the rest go home.
       for (const craft of here.slice(wanted)) craft.leaving = true;

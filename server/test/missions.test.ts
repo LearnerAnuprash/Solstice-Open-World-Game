@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { MISSIONS, type Job } from '../coop.ts';
 import type { Place, Stage } from '../stages.ts';
+import { FREIGHT, FREIGHT_SIZE } from '../../shared/airport.ts';
 import { alongPath, pathLength } from '../../shared/protocol.ts';
 import { rig } from './rig.ts';
 
@@ -189,4 +190,20 @@ describe('the scripted missions', () => {
       }
     }
   });
+});
+
+test('nobody at the airport is posted inside the freight, and its low pallets are shot over', () => {
+  for (const mission of MISSIONS) {
+    const script = 'script' in mission ? mission.script : undefined;
+    for (const stage of script?.stages ?? [])
+      for (const squad of 'squads' in stage ? (stage.squads ?? []) : [])
+        for (const { x, z } of squad.spots)
+          for (const f of FREIGHT)
+            assert.ok(
+              Math.abs(f.x - x) > FREIGHT_SIZE.x / 2 + 0.5 ||
+                Math.abs(f.z - z) > FREIGHT_SIZE.z / 2 + 0.5,
+              `${mission.title}: ${x}, ${z}`,
+            );
+  }
+  assert.ok(FREIGHT.some((f) => f.low) && FREIGHT.some((f) => !f.low));
 });

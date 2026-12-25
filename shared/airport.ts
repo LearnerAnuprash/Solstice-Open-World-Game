@@ -44,6 +44,61 @@ export const AIRPORT = Object.freeze({
   fuel: { x: -1060, z: -262 },
 } as const);
 
+/** A freight container's or a loaded pallet's size on the ground, m. */
+export const FREIGHT_SIZE = { x: 2.5, z: 3.2 } as const;
+/**
+ * Air freight waiting at the north end of the apron: containers on dollies, as tall as a man
+ * and more, and netted pallets (`low`) that can be shot over. It is the only cover out there,
+ * for the crews of Wheels Up and Steel Thunder and for whoever guards the plane or the tank,
+ * and leaves both a way out. The server's gunmen go by the same list.
+ */
+export const FREIGHT: readonly { x: number; z: number; low?: boolean }[] = [
+  { x: -1104, z: -229, low: true },
+  { x: -1104, z: -232.8 },
+  { x: -1104, z: -252, low: true },
+  { x: -1104, z: -255.8 },
+  { x: -1123, z: -231 },
+  { x: -1123, z: -249.5, low: true },
+  { x: -1137, z: -230.5, low: true },
+  { x: -1137, z: -250.5 },
+  { x: -1147.5, z: -260, low: true },
+  { x: -1148, z: -216 },
+  { x: -1151.3, z: -216, low: true },
+  { x: -1128, z: -272 },
+];
+
+/**
+ * The bush strip in the desert south of Sundust, along x: how long and how wide to its flares,
+ * the low stacks beside it that can be shot over, and what stands under its shelter.
+ */
+export const DESERT_STRIP: {
+  readonly x: number;
+  readonly z: number;
+  readonly long: number;
+  readonly half: number;
+  readonly stores: readonly { x: number; z: number }[];
+  readonly shelter: readonly { x: number; z: number; w: number; d: number; low?: boolean }[];
+} = {
+  x: 1980,
+  z: 1940,
+  long: 200,
+  half: 15,
+  stores: [
+    { x: 1990, z: 1896.5 },
+    { x: 2011, z: 1896.5 },
+  ],
+  shelter: [
+    { x: 2058, z: 1904.3, w: 9, d: 0.2 },
+    { x: 2054.7, z: 1905.7, w: 1.6, d: 2, low: true },
+    { x: 2060.4, z: 1905.6, w: 2.2, d: 1.8, low: true },
+  ],
+};
+
+/** On the desert strip, beside it as far as the shelter, or on the way in to either end. */
+export const onStrip = (x: number, z: number) =>
+  Math.abs(x - DESERT_STRIP.x) < DESERT_STRIP.long / 2 + 60 &&
+  Math.abs(z - DESERT_STRIP.z + 12) < DESERT_STRIP.half + 28;
+
 /** The sea's surface, and the bottom of the bay. */
 export const SEA_LEVEL = -0.35;
 export const SEABED = -7;

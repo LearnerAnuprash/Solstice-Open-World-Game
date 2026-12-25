@@ -90,22 +90,23 @@ export class FarPeople {
   constructor(
     private readonly scene: THREE.Scene,
     private readonly capacity: number,
-    private readonly origin: THREE.Vector3,
   ) {}
   get ready() {
     return !!this.mesh;
   }
   prepare(
     assets: ReferenceAssets,
-    staff: OutfitStyle,
+    /** What those who work at each place wear. */
+    staff: readonly OutfitStyle[],
     raise: (avatar: Avatar, stance: Stance) => void,
   ) {
     if (this.mesh) return;
     const baked: [string, THREE.BufferGeometry, THREE.BufferGeometry][] = [];
     let corners = 0;
-    for (const look of [...LOOKS, -1, -2]) {
+    const working = staff.flatMap((_, i) => [-1 - i * 2, -2 - i * 2]);
+    for (const look of [...LOOKS, ...working]) {
       const avatar = new Avatar(assets, crowdAppearance(look < 0 ? -look : look), null);
-      avatar.setOutfit(look < 0 ? staff : festive(look));
+      avatar.setOutfit(look < 0 ? staff[(-1 - look) >> 1]! : festive(look));
       avatar.setPlain(true);
       const stride = avatar.animator?.clips.get('Walk_Loop')?.duration ?? 1;
       for (const stance of STANCES) {
@@ -145,7 +146,6 @@ export class FarPeople {
     mesh.receiveShadow = true;
     mesh.frustumCulled = false;
     mesh.sortObjects = false;
-    mesh.position.copy(this.origin);
     for (const [key, near, far] of baked) {
       this.shapes.set(key, [mesh.addGeometry(near), mesh.addGeometry(far)]);
       near.dispose();
@@ -162,15 +162,18 @@ export class FarPeople {
     this.mesh = mesh;
     this.scene.add(mesh);
   }
-  begin() {
+  /** From here on: those at the place whose middle this is. */
+  begin(origin: THREE.Vector3) {
     this.used = 0;
+    this.mesh?.position.copy(origin);
   }
-  add(look: number, staff: boolean, stance: Stance, matrix: THREE.Matrix4, distance: number) {
+  /** `staff`: which place's uniform, or −1 for a visitor. */
+  add(look: number, staff: number, stance: Stance, matrix: THREE.Matrix4, distance: number) {
     const { mesh } = this;
     if (!mesh || this.used >= this.capacity) return;
     const at = this.used++,
       id = this.ids[at]!;
-    const wear = staff ? -1 - (look % 2) : look % VISITORS;
+    const wear = staff >= 0 ? -1 - staff * 2 - (look % 2) : look % VISITORS;
     const shape = this.shapes.get(`${wear}/${stance}`)![distance < CLOSE ? 0 : 1];
     if (this.worn[at] !== shape) mesh.setGeometryIdAt(id, (this.worn[at] = shape));
     if (this.tinted[at] !== look) {

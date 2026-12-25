@@ -205,6 +205,38 @@ export type GunmanKind = 0 | 1 | 2 | 3 | 4;
 
 /** A wall as minX, maxX, minZ, maxZ; `low` ones stop feet but not bullets. */
 export type Wall = readonly [number, number, number, number, boolean?];
+/** The airliner lying in the Kestrel Peaks: where, and its three lengths of hull (from the middle). */
+export const WRECK = {
+  x: 1080,
+  z: -2800,
+  hulls: [
+    { x: -9, z: 0, yaw: 0.35, from: -4.2, to: 2.5 },
+    { x: 0, z: 1.5, yaw: -0.15, from: -3.5, to: 3.5 },
+    { x: 10, z: -2, yaw: 0.5, from: -2.5, to: 5.4 },
+  ],
+} as const;
+/** What of it stands in the way: the hulls, then the torn wing and the engine, which are low. */
+export const WRECK_WALLS: readonly Wall[] = [
+  ...WRECK.hulls.flatMap(({ x, z, yaw, from, to }) => {
+    const steps = Math.ceil((to - from) / 0.9);
+    return Array.from({ length: steps }, (_, i): Wall => {
+      const t = from + 0.45 + (i / (steps - 1)) * (to - from - 0.9),
+        // The tail runs out to a point.
+        half = t > 3.4 ? 0.6 : 1.05;
+      const cx = WRECK.x + x + Math.cos(yaw) * t,
+        cz = WRECK.z + z - Math.sin(yaw) * t;
+      return [cx - half, cx + half, cz - half, cz + half];
+    });
+  }),
+  ...Array.from({ length: 8 }, (_, i): Wall => {
+    const s = 0.6 + i * 1.18,
+      half = 1.05 - i * 0.06;
+    const cx = WRECK.x + 1.4 + s * 0.75,
+      cz = WRECK.z + 3.6 + s * 0.75;
+    return [cx - half, cx + half, cz - half, cz + half, true];
+  }),
+  [WRECK.x - 5.4, WRECK.x - 3.6, WRECK.z + 5.2, WRECK.z + 6.8, true],
+];
 /** Solstice Bank's walls, as built by src/world/Venues.ts (a system test keeps them so). */
 export const BANK_WALLS: readonly Wall[] = [
   [-230, -212.6, -177.24, -176.7],

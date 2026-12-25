@@ -15,7 +15,9 @@ export class Input {
   zoom = 0;
   dragging = false;
   locked = false;
-  firing = false;
+  /** The left button is down; and a click no frame has seen yet, however short it was. */
+  private held = false;
+  private clicked = false;
   aiming = false;
   /** Mouse look speed: 1 is the old default, which most players found too fast. */
   sensitivity = DEFAULT_SENSITIVITY;
@@ -114,7 +116,12 @@ export class Input {
       if (event.button === 0 && !this.capturing) this.firing = true;
       if (event.button === 2) this.aiming = true;
       this.dragging = true;
-      if (!this.locked) this.surface.setPointerCapture(event.pointerId);
+      if (this.locked) return;
+      try {
+        this.surface.setPointerCapture(event.pointerId);
+      } catch {
+        // The pointer was locked, or let go, in the meantime: there is nothing to hold on to.
+      }
     });
     // Mouse events fire for each button, including left click while right click is held.
     this.surface.addEventListener('mousedown', (event) => {
@@ -124,9 +131,9 @@ export class Input {
     });
     window.addEventListener('mouseup', (event) => {
       if (event.button === 0) this.capturing = false;
-      if (event.button === 0) this.firing = false;
+      if (event.button === 0) this.held = false;
       if (event.button === 2) this.aiming = false;
-      this.dragging = this.firing || this.aiming;
+      this.dragging = this.held || this.aiming;
     });
     this.surface.addEventListener('pointermove', (event) => {
       if (this.dragging && !this.locked && canCapture())
@@ -136,9 +143,9 @@ export class Input {
       if (this.locked && canCapture()) this.look(event.movementX, event.movementY);
     });
     window.addEventListener('pointerup', (event) => {
-      if (event.button === 0) this.firing = false;
+      if (event.button === 0) this.held = false;
       if (event.button === 2) this.aiming = false;
-      this.dragging = this.aiming || this.firing;
+      this.dragging = this.held || this.aiming;
     });
     this.surface.addEventListener('pointercancel', () => this.clear());
     this.surface.addEventListener('contextmenu', (event) => event.preventDefault());
@@ -168,6 +175,16 @@ export class Input {
       }
       this.suppressUnlock = false;
     });
+  }
+  get firing() {
+    return this.held || this.clicked;
+  }
+  set firing(down: boolean) {
+    this.held = this.clicked = down;
+  }
+  /** A frame has acted on the buttons: a click that came and went before it is over now. */
+  settle() {
+    this.clicked = false;
   }
   private look(dx: number, dy: number) {
     if (this.map) {

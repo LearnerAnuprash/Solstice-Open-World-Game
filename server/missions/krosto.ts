@@ -6,6 +6,7 @@ import type { ScriptedMission } from './index.ts';
 import { AIRPORT_WALLS } from './airfield.ts';
 
 const say = (...lines: string[]): Line[] => lines.map((text) => ({ who: 'KROSTO', text }));
+const at = (when: number, text: string): Line => ({ who: 'KROSTO', text, when });
 /** Outside the lab's door. */
 const LAB = { x: 321, z: -153 };
 const SMG = 4,
@@ -36,10 +37,10 @@ export const VOLATILE: ScriptedMission = {
         seconds: 420,
         late: 'The reaction went cold before the chemicals came.',
         places: [
-          { x: -443, z: 210, radius: 3, label: 'Hospital solvent', prop: 'crate' },
-          { x: 210, z: 309, radius: 3, label: 'School lab acid', prop: 'crate' },
-          { x: -1066, z: -262, radius: 3, label: 'Fuel additive', prop: 'crate' },
-          { x: 68, z: -311, radius: 3, label: 'Seized powder', prop: 'case' },
+          { x: -443, z: 210, radius: 3, label: 'Hospital solvent', prop: 'solvent' },
+          { x: 210, z: 309, radius: 3, label: 'School lab acid', prop: 'acid' },
+          { x: -1066, z: -262, radius: 3, label: 'Fuel additive', prop: 'fuel' },
+          { x: 68, z: -311, radius: 3, label: 'Seized powder', prop: 'evidence' },
         ],
       },
       {
@@ -127,6 +128,7 @@ export const ANTIDOTE: ScriptedMission = {
   meet: 'Meet outside Krosto Labs, armed, with a car',
   success: 'Pine Hollow smells of mint, and nobody is asking why.',
   script: {
+    sprayer: true,
     walls: VILLAGE_WALLS,
     stages: [
       {
@@ -148,8 +150,8 @@ export const ANTIDOTE: ScriptedMission = {
         wrong: { who: 'KROSTO', text: 'Too slow, the pressure fell! Both valves, together!' },
         radio: say('Two valves, one on each side. Together, or it sulks.'),
         places: [
-          { x: 1041, z: -927, radius: 2, label: 'West valve', prop: 'panel' },
-          { x: 1059, z: -927, radius: 2, label: 'East valve', prop: 'panel' },
+          { x: 1041, z: -927, radius: 2, label: 'West valve', prop: 'valve' },
+          { x: 1059, z: -927, radius: 2, label: 'East valve', prop: 'valve' },
         ],
       },
       {
@@ -158,13 +160,14 @@ export const ANTIDOTE: ScriptedMission = {
         objective: 'Stay by the machine and keep the Vantor men off it',
         place: { x: 1050, z: -927, radius: 14, label: "Krosto's machine", prop: 'machine' },
         work: 100,
-        what: 'Brewing',
+        what: 'The machine',
         radio: say(
           'It is brewing! Please do not lean on it.',
           'Trucks on the road. That is Vantor Chemical. They want my machine.',
           'I turned down their offer. It was a very rude offer.',
-          'Half full! Creatures on one side, lawyers with rifles on the other.',
-          'Nearly there. Do not let it get lonely.',
+        ).concat(
+          at(0.5, 'Half full! Creatures on one side, lawyers with rifles on the other.'),
+          at(0.86, 'Nearly there. Do not let it get lonely.'),
         ),
         waves: [raid(1), raid(1, SMG), raid(2), raid(2, RIFLE)],
       },
@@ -215,6 +218,8 @@ export const ANTIDOTE: ScriptedMission = {
 };
 
 const HANGAR = { x: -1110, z: 474 };
+/** Where they have him tied up in it. */
+const CHAIR = { x: -1102, z: 482 };
 const king = (x: number, z: number, gun?: number): Spot => ({
   x,
   z,
@@ -263,7 +268,7 @@ export const PROFESSOR: ScriptedMission = {
         ),
         places: [
           { x: -1060, z: -268, radius: 3, label: 'Search the fuel depot', prop: 'crate' },
-          { x: -1058, z: 30, radius: 3, label: 'Search the terminal', prop: 'case' },
+          { x: -1062, z: 42, radius: 3, label: 'Search the terminal', prop: 'case' },
           { x: -1126, z: 384, radius: 3, label: 'Search the first hangar', prop: 'papers' },
         ],
       },
@@ -272,6 +277,7 @@ export const PROFESSOR: ScriptedMission = {
         title: 'Take the south hangar',
         objective: 'He is in the south hangar. Take out the Kings holding him',
         place: { ...HANGAR, radius: 45, label: 'South hangar' },
+        captive: { name: 'Dr. Krosto', ...CHAIR, angle: Math.PI / 2 },
         radio: say(
           'I hear you! I am in the last hangar, the one that smells of paint.',
           'There are several of them. I have been marking their chemistry.',
@@ -298,7 +304,7 @@ export const PROFESSOR: ScriptedMission = {
         do: 'carry',
         title: 'Bring Dr. Krosto home',
         objective: 'Bring Dr. Krosto home to his lab, alive',
-        from: { x: -1102, z: 482 },
+        from: CHAIR,
         place: { ...LAB, radius: 12, label: 'Krosto Labs' },
         what: 'Dr. Krosto',
         guest: true,

@@ -52,9 +52,10 @@ export class Skydive {
     if (this.opening) {
       this.open = Math.min(1, this.open + dt / 0.9);
       const o = this.open;
-      const sink = ahead > 0 ? 8.5 : ahead < 0 ? 3.2 : 5.4;
+      // Hands off, it flies more than three metres on for each one down.
+      const sink = ahead > 0 ? 8.5 : ahead < 0 ? 3.2 : 3.6;
       body.fall = damp(body.fall, -sink, 0.6 + o * 3.4, dt);
-      this.forward = damp(this.forward, ahead > 0 ? 14 : ahead < 0 ? 4.5 : 9.5, 1.4, dt);
+      this.forward = damp(this.forward, ahead > 0 ? 14 : ahead < 0 ? 4.5 : 12.5, 1.4, dt);
       this.turn = damp(this.turn, steer * 1.25, 3.5, dt);
       body.angle += this.turn * dt * o;
       this.pitch = damp(this.pitch, ahead > 0 ? 0.16 : ahead < 0 ? -0.14 : 0, 3, dt);

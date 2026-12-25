@@ -22,6 +22,9 @@
  *             Assets_Reference/unpacked/ (see unpack-supplied-assets.mjs), nothing is fetched
  *   paintMask a photographed atlas's body color: { color, tolerance, high } finds the paint
  *   steering  regular expression matching the steering wheel (becomes the STEERING pivot)
+ *   paintMask.unbadge  patches [x, y, w, h, dx, dy] over real makers' badges, copied from dx, dy away
+ *   badges    boxes [x, y, z, x, y, z] in meters on the finished car: pieces lying wholly inside
+ *             one are a real maker's badge, and are cut out
  *   standardize  convert the source's physical materials to cheaper standard ones
  */
 const POLY = 'https://static.poly.pizza/';
@@ -61,7 +64,11 @@ export const VEHICLE_SOURCES = [
     rotateY: 0,
     wheels: '^wheel_(fl|fr|rl|rr)$',
     paint: ['Body_Color'],
-    drop: '^(brake|brakes|nuts|steering_.*|carpet|wipers|centre)$',
+    drop: '^(brake|brakes|nuts|steering_.*|carpet|wipers|centre|yellow_trim)(_\\d+)?$',
+    badges: [
+      [-0.14, 0.7, 1.9, 0.14, 1.1, 2.4],
+      [-0.14, 0.1, -2.4, 0.14, 0.45, -1.9],
+    ],
     simplify: 0.22,
     glass: ['Glass_Gray', 'Projector_Glass'],
     lamps: { head: ['Projector_Glass', 'Turn_Signal_LED'], tail: ['Taillight_Glass'] },
@@ -110,6 +117,7 @@ export const VEHICLE_SOURCES = [
     length: 4.3,
     rotateY: Math.PI,
     wheels: '_WHEEL$',
+    drop: '^Logos',
     paint: ['Body_paint'],
     glass: ['Glass'],
     lamps: { head: ['Emission.001'] },
@@ -143,6 +151,7 @@ export const VEHICLE_SOURCES = [
     length: 4.27,
     rotateY: Math.PI,
     wheels: '^Wheel_',
+    drop: '^(D|C)_Plane',
     glass: ['glass'],
     lamps: { head: ['Yellow_Lights'], tail: ['Red_lights'] },
   },
@@ -190,8 +199,18 @@ export const VEHICLE_SOURCES = [
   },
   supplied('compact', 1, 4.1, { color: '#6e7f86', tolerance: 0.06, high: 2.1 }),
   supplied('van', 2, 5.2, { color: '#546679', tolerance: 0.05, high: 1.6 }),
-  supplied('sedan', 3, 4.62, { color: '#a6b1b3', tolerance: 0.05, high: 1.6 }),
-  supplied('coupe', 4, 4.75, { color: '#d5d2cb', tolerance: 0.05, high: 1.3 }),
+  supplied('sedan', 3, 4.62, {
+    color: '#a6b1b3',
+    tolerance: 0.05,
+    high: 1.6,
+    unbadge: [[214, 47, 19, 7, -19, 0]],
+  }),
+  supplied('coupe', 4, 4.75, {
+    color: '#d5d2cb',
+    tolerance: 0.05,
+    high: 1.3,
+    unbadge: [[469, 130, 6, 17, 0, -17]],
+  }),
   supplied('suv', 5, 5.1, { color: '#c4c8cb', tolerance: 0.05, high: 1.35 }),
 ];
 

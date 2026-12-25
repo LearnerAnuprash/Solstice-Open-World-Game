@@ -8,7 +8,7 @@ import { markedGeometry } from '../src/entities/Livery.js';
 import { Vehicle } from '../src/entities/Vehicle.js';
 import { Police, Wanted } from '../src/game/Police.js';
 import { WEAPONS } from '../src/game/Weapons.js';
-import { AirPursuit } from '../src/game/AirPursuit.js';
+import { AirPursuit, SCRAMBLE } from '../src/game/AirPursuit.js';
 import { FADES, LIES } from '../src/entities/Agents.js';
 import { RemotePolice } from '../src/net/RemotePolice.js';
 import { LIMITS, passengerSeats } from '../shared/protocol.js';
@@ -238,17 +238,24 @@ test('whoever takes to the air is chased there: helicopters, then jets, more the
   air.onShot = () => shots++;
   // Jets go home to rearm between attacks, so count the most there were at once.
   let jets = 0,
+    near = Infinity,
+    helis = 0,
     seen = 0,
     steps = 0;
+  // The jets are still on the ground: that is the time to get away.
+  run(SCRAMBLE - 1);
+  expect(air.crafts.map((c) => c.kind)).toEqual(['policeheli', 'policeheli']);
   run(40, () => {
+    for (const { kind, car } of air.flying)
+      if (kind === 'policeheli') near = Math.min(near, car.position.distanceTo(prey.position));
+    helis = Math.max(helis, air.flying.filter((c) => c.kind === 'policeheli').length);
     jets = Math.max(jets, air.flying.filter((c) => c.kind === 'policejet').length);
     steps++;
     if (air.sees(prey.position)) seen++;
   });
-  expect(air.crafts.filter((c) => c.kind === 'policeheli')).toHaveLength(2);
+  expect(helis).toBe(2);
+  expect(near).toBeLessThan(130);
   expect(jets).toBe(2);
-  const heli = air.crafts.find((c) => c.kind === 'policeheli')!;
-  expect(heli.car.position.distanceTo(prey.position)).toBeLessThan(130);
   expect(shots).toBeGreaterThan(20);
   expect(prey.air!.condition).toBeLessThan(100);
   expect(seen / steps).toBeGreaterThan(0.4);
@@ -287,7 +294,7 @@ function dogfight() {
   straight.air.onBurst = (_at, hit) => (hits += Number(hit));
   straight.air.onMissile = () => fired++;
   straight.air.onThreat = (threat) => warned.add(threat);
-  straight.run(70, () => (straight.prey.air!.condition = 100));
+  straight.run(SCRAMBLE + 110, () => (straight.prey.air!.condition = 100));
   expect(fired).toBeGreaterThan(1);
   expect(hits).toBeGreaterThan(0);
   expect([...warned]).toEqual(expect.arrayContaining(['lock', 'missile']));
@@ -296,7 +303,7 @@ function dogfight() {
     launched = 0;
   careful.air.onBurst = (_at, hit) => (burnt += Number(hit));
   careful.air.onMissile = () => launched++;
-  careful.run(70, () => {
+  careful.run(SCRAMBLE + 110, () => {
     careful.prey.air!.condition = 100;
     careful.air.flareRest = 0;
     if (careful.air.threat === 'missile') careful.air.flares(careful.prey);

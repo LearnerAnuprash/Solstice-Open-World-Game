@@ -1,10 +1,11 @@
 import { angleDelta } from '../core/math.js';
 import { ArmoredTruck } from '../entities/ArmoredTruck.js';
-import { bullion, holdall, Strongbox } from './Loot.js';
+import { carryPrize, prize, Strongbox } from './Loot.js';
 import * as THREE from 'three';
 import { Waymark } from '../world/Waymark.js';
 import type { PictogramName } from '../ui/Pictograms.js';
 import {
+  passengerSeats,
   truckAt,
   type TruckState,
   type CoopState,
@@ -13,7 +14,10 @@ import {
 } from '../../shared/protocol.js';
 import { Vehicle } from '../entities/Vehicle.js';
 import type { VehicleKind } from '../entities/VehicleTypes.js';
+import type { Escorted } from './Escort.js';
 import type { MissionScene } from './MissionScene.js';
+import type { Character } from '../entities/Character.js';
+import type { Avatar } from '../entities/Avatar.js';
 import type { Monsters } from '../entities/Monsters.js';
 import type { Multiplayer } from '../net/Multiplayer.js';
 import type { City } from '../world/City.js';
@@ -21,6 +25,7 @@ import type { Blip } from '../ui/Minimap.js';
 import type { Position2D } from '../core/types.js';
 import { missionPay } from '../core/format.js';
 import type { Prompt } from './Heists.js';
+import { BOOM, sprayBoom } from './MissionProps.js';
 import type { Offer } from '../ui/MissionCard.js';
 import { chainBonus, payShare, startable } from '../../shared/teams.js';
 import { circleOf, inCircle } from '../../shared/briefings.js';
@@ -37,11 +42,15 @@ export interface CrewWorld {
   readonly focus: Position2D;
   readonly onFoot: boolean;
   /** Where this player is, up and down included, and which way they face. */
+  readonly character: Character;
   readonly body: { x: number; y: number; z: number; angle: number };
+  readonly seatedIn: Vehicle | null;
   readonly holding: boolean;
   readonly stage: MissionScene;
   readonly arsenal: Arsenal;
   readonly camera: THREE.PerspectiveCamera;
+  /** Spray let go at a point by something moving so fast. */
+  mist(at: THREE.Vector3, vx: number, vz: number): void;
   /** A voice on the radio. */
   radio(who: string, text: string): void;
   dress(vehicle: Vehicle): void;
@@ -116,24 +125,30 @@ export class CrewPlay {
   private truck: Vehicle | null = null;
   /** What the armored truck looks like; a motorcade's cars are ordinary ones. */
   private armor: ArmoredTruck | null = null;
-  /** What a carrier who fell has dropped: a bag of money, or gold. */
+  /** What the mission is about, lying where it is or where a carrier who fell has dropped it. */
   private readonly loot = new THREE.Group();
-  private readonly bag = holdall();
-  private readonly gold = bullion();
+  private lying = '';
+  private bearer: { avatar: Avatar; id: string; drop: () => void } | null = null;
   private readonly strongbox = new Strongbox();
   private alarmed = '';
   /** A mission has lent the player a weapon. */
   private loaned = false;
   private time = 0;
   constructor(private readonly world: CrewWorld) {
-    this.loot.add(this.bag, this.gold);
     this.loot.visible = false;
     world.scene.add(this.loot, this.strongbox.group);
   }
   /** The place at hand where this player can work, holding E. */
   private get job(): MissionMark | null {
-    if (!this.net.online || !this.world.onFoot) return null;
-    const { x, y, z } = this.world.body;
+    return this.world.onFoot ? this.jobAt(this.world.body) : null;
+  }
+  /** How a crewmate at work here goes about it. */
+  taskAt(at: { x: number; y: number; z: number }) {
+    const job = this.jobAt(at);
+    return job && this.world.stage.taskFor(job, at);
+  }
+  private jobAt({ x, y, z }: { x: number; y: number; z: number }): MissionMark | null {
+    if (!this.net.online) return null;
     return (
       this.net.coop?.marks?.find(
         (m) =>
@@ -300,17 +315,26 @@ export class CrewPlay {
     const line = coop?.radio;
     if (line && line.id !== this.heard) this.world.radio(line.who, line.text);
     this.heard = line?.id ?? '';
-    this.world.stage.update(dt, coop, this.world.focus, this.carrierAt(coop));
+    this.world.stage.update(dt, coop, this.world.focus, this.escort(coop));
     this.updateTruck(dt);
     this.world.monsters.siege = coop?.siege ?? null;
     const loot = coop?.loot;
     this.loot.visible = !!loot && !coop?.guest;
     if (loot) {
-      this.gold.visible = coop!.id === 'armored';
-      this.bag.visible = !this.gold.visible;
+      if (this.lying !== coop!.id) {
+        this.lying = coop!.id;
+        this.loot.clear();
+        this.loot.add(prize(coop!.id));
+      }
       this.loot.position.set(loot.x, this.world.city.groundAt(loot.x, loot.z, 2), loot.z);
       this.loot.rotation.y = loot.x + loot.z;
     }
+    this.burden(coop);
+    this.spray(coop, dt);
+    const { character } = this.world;
+    const { job } = this;
+    character.task =
+      job && this.world.holding ? this.world.stage.taskFor(job, character.position) : null;
     if (coop?.id === 'turf' && coop.phase > 0) {
       const { x, z } = KINGS_STASH;
       this.strongbox.group.position.set(x, this.world.city.groundAt(x, z, 2), z);
@@ -319,6 +343,62 @@ export class CrewPlay {
     } else this.strongbox.hide();
   }
   private heard = '';
+  private sprayer: { car: Vehicle; boom: THREE.Object3D; was: THREE.Vector3 } | null = null;
+  private drops = 0;
+  private readonly nozzle = new THREE.Vector3();
+  /** The helicopter that sprays the village: its boom, and the mist while it is in the air. */
+  private spray(coop: CoopState | null, dt: number) {
+    const car = coop?.spray && coop.car ? this.net.cars.get(coop.car)?.vehicle : undefined;
+    if (this.sprayer && this.sprayer.car !== car) {
+      this.sprayer.boom.removeFromParent();
+      this.sprayer = null;
+    }
+    if (!car) return;
+    if (!this.sprayer) {
+      const boom = sprayBoom();
+      car.mesh.add(boom);
+      this.sprayer = { car, boom, was: car.position.clone() };
+    }
+    const { x, y, z } = car.position;
+    if (coop!.spray !== 'on' || y - this.world.city.groundAt(x, z, y) < 6) return;
+    // Other players' machines have no speed of their own here: only places.
+    const went = this.nozzle
+      .copy(car.position)
+      .sub(this.sprayer.was)
+      .divideScalar(dt || 1);
+    this.sprayer.was.copy(car.position);
+    const [vx, vz] = went.length() < 90 ? [went.x, went.z] : [0, 0];
+    this.drops = Math.min(8, this.drops + dt * 60);
+    for (; this.drops >= 1; this.drops--) {
+      this.nozzle.set((Math.random() * 2 - 1) * BOOM.half, BOOM.y - 0.1, BOOM.z);
+      this.world.mist(car.mesh.localToWorld(this.nozzle), vx, vz);
+    }
+  }
+  /** Whoever has the prize is seen to have it. */
+  private burden(coop: CoopState | null) {
+    const who = coop && !coop.guest && !coop.brief && this.carrierAt(coop) ? coop.carrier : null;
+    const avatar = !who
+      ? null
+      : who === this.net.self?.id
+        ? this.world.character.avatar
+        : this.net.avatarOf(who);
+    if (this.bearer?.avatar === avatar && this.bearer?.id === coop?.id) return;
+    this.bearer?.drop();
+    this.bearer = avatar ? { avatar, id: coop!.id, drop: carryPrize(avatar, coop!.id) } : null;
+  }
+  /** How somebody being brought home goes along: on foot behind the carrier, or in their car. */
+  private escort(coop: CoopState | null): Escorted | null {
+    if (!coop?.guest || !coop.carrier) return null;
+    const own = coop.carrier === this.net.self?.id;
+    const vehicle = own ? this.world.seatedIn : this.net.carWith(coop.carrier);
+    if (vehicle) {
+      const seat = (this.net.carOf(vehicle)?.info.passengers.length ?? 0) + 1;
+      return seat > passengerSeats(vehicle.kind) ? null : { rides: vehicle, seat };
+    }
+    if (own) return { follows: this.world.body };
+    const lead = this.net.walking(coop.carrier);
+    return lead && { follows: lead };
+  }
   /** Where whoever carries the mission's prize walks; null while they are in a car. */
   private carrierAt(coop: CoopState | null) {
     if (!coop?.carrier) return null;
@@ -462,6 +542,9 @@ export class CrewPlay {
     this.loaned = false;
     this.heard = '';
     this.loot.visible = false;
+    this.burden(null);
+    this.spray(null, 0);
+    this.world.character.task = null;
     if (this.truck) {
       this.truck.mesh.removeFromParent();
       this.truck = null;

@@ -30,6 +30,8 @@ export interface Place {
 export interface Line {
   who: string;
   text: string;
+  /** While defending: said once this share of the work is done, not in its turn. */
+  when?: number;
 }
 export interface Squad {
   kind: GunmanKind;
@@ -102,6 +104,8 @@ interface Use extends Common {
 interface Clear extends Common {
   do: 'clear';
   place: Place;
+  /** Who they are holding there. */
+  captive?: { name: string; x: number; z: number; angle: number };
 }
 /** Keep someone at a place while it works, and attackers off it. */
 interface Defend extends Common {
@@ -190,6 +194,8 @@ export interface Script {
   /** Walls its gunmen keep out of and cannot see through. */
   walls?: readonly Wall[];
   stages: readonly Stage[];
+  /** Its aircraft carries a spray boom, which runs while flying through gates. */
+  sprayer?: boolean;
   /** What stands somewhere from the first stage to the last. */
   scenery?: readonly Place[];
 }
@@ -290,6 +296,7 @@ export class ScriptRun {
     this.lines = [];
     let at = now + 700;
     for (const line of stage.radio ?? []) {
+      if (line.when !== undefined) continue;
       this.lines.push({ ...line, at });
       at += (spokenFor(line.who, line.text) + 0.5) * 1000;
     }
@@ -431,7 +438,10 @@ export class ScriptRun {
       case 'defend': {
         const { place } = stage;
         const manned = crew.some((m) => this.at(m, place));
+        const before = this.bar;
         if (manned) this.bar = Math.min(1, this.bar + TICK / stage.work);
+        for (const { when, ...line } of stage.radio ?? [])
+          if (when !== undefined && before < when && this.bar >= when) this.radio(line, now);
         const near = this.world.count(this.squadName(), place, 13);
         this.health = Math.max(0, this.health - near * 0.012);
         if (!this.health) return this.fail(`${stage.what} was destroyed.`);
@@ -624,6 +634,7 @@ export class ScriptRun {
     state.objective = stage.objective;
     if (this.lent !== undefined) state.lend = this.lent;
     if (stage.dark) state.dark = true;
+    if (this.script.sprayer) state.spray = stage.do === 'fly' ? 'on' : 'fitted';
     if (stage.seconds)
       state.remaining = Math.min(
         state.remaining,
@@ -695,6 +706,7 @@ export class ScriptRun {
         head(stage.place);
         state.progress = `${down} / ${this.posted} down`;
         state.bar = down / Math.max(1, this.posted);
+        if (stage.captive) state.captive = stage.captive;
         return;
       }
       case 'hunt':

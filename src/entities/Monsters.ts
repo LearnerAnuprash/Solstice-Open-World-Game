@@ -375,11 +375,13 @@ export class Monsters {
     const origin = from.clone().add(new THREE.Vector3(0, 1, 0));
     return this.city.rayDistance(origin, direction.normalize(), distance) >= distance;
   }
-  nearest(focus: Position2D) {
+  /** The nearest creature that matters to someone there: not one far below an aircraft. */
+  nearest(focus: Position2D & { y?: number }) {
     return this.creatures
       .filter(
         (creature) =>
           creature.health > 0 &&
+          Math.abs((focus.y ?? creature.position.y) - creature.position.y) < 18 &&
           Math.hypot(creature.position.x - focus.x, creature.position.z - focus.z) < 55,
       )
       .sort(

@@ -1,5 +1,6 @@
 // Four missions flown from Bay City: stolen, smuggled, searched for and jumped out of.
-import { GUNMAN_AGENT, GUNMAN_MERC } from '../../shared/npcs.ts';
+import { GUNMAN_AGENT, GUNMAN_MERC, WRECK, WRECK_WALLS } from '../../shared/npcs.ts';
+import { DESERT_STRIP } from '../../shared/airport.ts';
 import type { Line, Place } from '../stages.ts';
 import type { Spot } from '../gunmen.ts';
 import type { ScriptedMission } from './index.ts';
@@ -13,8 +14,13 @@ const lines =
   (...said: string[]): Line[] =>
     said.map((text) => ({ who, text }));
 const gate = (x: number, z: number, y: number, radius: number): Place => ({ x, z, y, radius });
-/** The dry flats south of Sundust: long and level enough to land on. */
-const STRIP: Place = { x: 1980, z: 1800, radius: 60, label: 'Desert strip' };
+/** The whole of the desert strip counts: a plane set down at its near end needs most of it. */
+const STRIP: Place = {
+  x: DESERT_STRIP.x,
+  z: DESERT_STRIP.z,
+  radius: DESERT_STRIP.long / 2,
+  label: 'Desert strip',
+};
 
 const marlow = lines('MARLOW');
 export const WHEELS: ScriptedMission = {
@@ -83,8 +89,8 @@ export const WHEELS: ScriptedMission = {
           'One without the other and the tower will ask questions.',
         ),
         places: [
-          { x: -1144, z: -236, radius: 2.5, label: 'Pump the fuel', prop: 'panel' },
-          { x: -1172, z: -248, radius: 2.5, label: 'Pull the chocks', prop: 'crate' },
+          { x: -1144, z: -236, radius: 2.5, label: 'Pump the fuel', prop: 'pump' },
+          { x: -1172, z: -248, radius: 2.5, label: 'Pull the chocks', prop: 'chocks' },
         ],
       },
       {
@@ -112,8 +118,8 @@ export const WHEELS: ScriptedMission = {
           gate(-1290, 760, 60, 26),
           gate(-1000, 1350, 105, 26),
           gate(-400, 1760, 120, 26),
-          gate(600, 1800, 110, 26),
-          gate(1300, 1800, 80, 26),
+          gate(600, 1920, 110, 26),
+          gate(1300, 1940, 80, 26),
         ],
       },
       {
@@ -122,6 +128,10 @@ export const WHEELS: ScriptedMission = {
         objective: 'Wheels down: land at the desert strip and stop',
         vehicle: 'plane',
         place: STRIP,
+        // The buyer's, waiting by the shelter.
+        vehicles: [
+          { key: 'buyer', kind: 'suv', color: 0x23262a, x: 2044, y: 2, z: 1918, angle: WEST },
+        ],
         radio: marlow(
           'Flat ground, straight ahead. Throttle back, nose level, wheels down.',
           'If it bends, the price bends with it.',
@@ -138,9 +148,9 @@ const LOW: readonly Place[] = [
   gate(-1000, 1300, 40, 18),
   gate(-400, 1780, 50, 18),
   gate(200, 1800, 38, 18),
-  gate(700, 1800, 46, 18),
-  gate(1050, 1800, 54, 18),
-  gate(1500, 1800, 40, 18),
+  gate(700, 1880, 46, 18),
+  gate(1050, 1940, 54, 18),
+  gate(1500, 1940, 40, 18),
 ];
 export const RADAR: ScriptedMission = {
   id: 'radar',
@@ -213,21 +223,21 @@ export const RADAR: ScriptedMission = {
           'I did not tell anyone. Somebody told someone.',
         ),
         places: [
-          { x: 1980, z: 1764, radius: 2.5, label: 'Load the crate', prop: 'crate' },
-          { x: 2000, z: 1764, radius: 2.5, label: 'Load the crate', prop: 'crate' },
-          { x: 2020, z: 1764, radius: 2.5, label: 'Load the crate', prop: 'crate' },
+          { x: 1980, z: 1904, radius: 2.5, label: 'Load the crate', prop: 'crate' },
+          { x: 2000, z: 1904, radius: 2.5, label: 'Load the crate', prop: 'crate' },
+          { x: 2020, z: 1904, radius: 2.5, label: 'Load the crate', prop: 'crate' },
         ],
         squads: [
           {
             kind: GUNMAN_MERC,
             alerted: true,
             spots: [
-              { x: 1975, z: 1745, angle: Math.PI, from: { x: 1960, z: 1705 } },
-              { x: 2005, z: 1742, angle: Math.PI, from: { x: 2000, z: 1700 } },
-              { x: 2030, z: 1748, angle: Math.PI, from: { x: 2050, z: 1705 }, gun: SMG },
-              { x: 1990, z: 1738, angle: Math.PI, from: { x: 1980, z: 1698 }, gun: RIFLE },
-              { x: 2018, z: 1740, angle: Math.PI, from: { x: 2030, z: 1698 } },
-              { x: 1962, z: 1750, angle: Math.PI, from: { x: 1940, z: 1710 } },
+              { x: 1975, z: 1885, angle: Math.PI, from: { x: 1960, z: 1845 } },
+              { x: 2005, z: 1882, angle: Math.PI, from: { x: 2000, z: 1840 } },
+              { x: 2030, z: 1888, angle: Math.PI, from: { x: 2050, z: 1845 }, gun: SMG },
+              { x: 1990, z: 1878, angle: Math.PI, from: { x: 1980, z: 1838 }, gun: RIFLE },
+              { x: 2018, z: 1880, angle: Math.PI, from: { x: 2030, z: 1838 } },
+              { x: 1962, z: 1890, angle: Math.PI, from: { x: 1940, z: 1850 } },
             ],
             count: { base: 1, each: 1 },
           },
@@ -267,7 +277,6 @@ export const RADAR: ScriptedMission = {
 
 const ada = lines('ADA');
 const HOLLOW: Place = { x: 1090, z: -860, radius: 16, label: 'Pine Hollow' };
-const WRECK = { x: 1080, z: -2800 };
 const UP: readonly Place[] = [
   gate(1100, -1300, 135, 24),
   gate(1100, -1800, 205, 24),
@@ -286,7 +295,7 @@ export const BLACK_BOX: ScriptedMission = {
   title: 'Black Box',
   tagline: 'A plane went down in the Kestrel Peaks. You are not the first to look.',
   description:
-    "A courier plane is lying in the snow high in the Kestrel Peaks, and whoever finds its recorder first decides what happened. Fly up through the passes and set down beside it. Hired men are already picking it over. See them off, search the wreck, and hold the ground while the recorder's data is copied, because more are climbing up. Then get off the mountain with it.",
+    "A courier plane is lying in a high valley of the Kestrel Peaks, and whoever finds its recorder first decides what happened. Fly up through the passes and set down beside it. Hired men are already picking it over. See them off, search the wreck, and hold the ground while the recorder's data is copied, because more are climbing up. Then get off the mountain with it.",
   place: 'Pine Hollow',
   reward: 3500,
   xp: 550,
@@ -296,7 +305,8 @@ export const BLACK_BOX: ScriptedMission = {
   meet: 'Meet in Pine Hollow, armed',
   success: 'The recorder says what really happened. Somebody will pay for that too.',
   script: {
-    scenery: [{ ...WRECK, radius: 1, prop: 'wreck' }],
+    walls: WRECK_WALLS,
+    scenery: [{ x: WRECK.x, z: WRECK.z, radius: 1, prop: 'wreck' }],
     stages: [
       {
         do: 'board',
@@ -326,7 +336,7 @@ export const BLACK_BOX: ScriptedMission = {
       {
         do: 'park',
         title: 'Set down by the wreck',
-        objective: 'Land on the snow below the wreck',
+        objective: 'Land on the slope below the wreck',
         vehicle: 'heli',
         place: { x: 1100, z: -2735, radius: 22, label: 'Landing spot' },
         radio: ada('There is the tail. Put down short of it, on the flat.'),
@@ -335,7 +345,7 @@ export const BLACK_BOX: ScriptedMission = {
         do: 'clear',
         title: 'See off the men at the wreck',
         objective: 'Take out the mercenaries searching the wreck',
-        place: { ...WRECK, radius: 40, label: 'The wreck' },
+        place: { x: WRECK.x, z: WRECK.z, radius: 40, label: 'The wreck' },
         radio: ada('Armed, and not from any airline. They will not share.'),
         squads: [
           {
@@ -363,23 +373,26 @@ export const BLACK_BOX: ScriptedMission = {
           'It could be anywhere along her. Take a piece each.',
         ),
         places: [
-          { x: 1068, z: -2800, radius: 2.5, label: 'Search the cockpit', prop: 'case' },
+          { x: 1069, z: -2796.4, radius: 2.5, label: 'Search the cockpit', prop: 'case' },
           { x: 1080, z: -2793, radius: 2.5, label: 'Search the hold', prop: 'crate' },
-          { x: 1095, z: -2804, radius: 2.5, label: 'Search the tail', prop: 'recorder' },
+          { x: 1096, z: -2802.4, radius: 2.5, label: 'Search the tail', prop: 'recorder' },
         ],
       },
       {
         do: 'defend',
         title: 'Hold the wreck while the data copies',
         objective: 'Stay with the recorder until its data is copied',
-        place: { x: 1095, z: -2804, radius: 12, label: 'The recorder', prop: 'recorder' },
+        place: { x: 1096, z: -2802.4, radius: 12, label: 'The recorder', prop: 'recorder' },
         work: 75,
         what: 'The recorder',
         radio: ada(
           'Got it. I am copying it from here. Do not move it.',
           'More of them, coming up on foot from below.',
-          'Half way. It is a very long flight to listen to.',
-        ),
+        ).concat({
+          who: 'ADA',
+          text: 'Half way. It is a very long flight to listen to.',
+          when: 0.5,
+        }),
         waves: [
           { kind: GUNMAN_MERC, spots: [climber(1066, -2788), climber(1110, -2790)] },
           { kind: GUNMAN_MERC, spots: [climber(1112, -2818, SMG), climber(1080, -2822)] },
@@ -513,9 +526,9 @@ export const SKYFALL: ScriptedMission = {
         tell: { text: 'The hatches open in this order: {answer}' },
         radio: juno('Three hatches. The order went to one of you. Say it out loud.'),
         places: [
-          { x: -246, z: -330.5, y: ROOF, radius: 1.8, label: 'West hatch', prop: 'panel' },
-          { x: -238.5, z: -330.5, y: ROOF, radius: 1.8, label: 'Middle hatch', prop: 'panel' },
-          { x: -231, z: -330.5, y: ROOF, radius: 1.8, label: 'East hatch', prop: 'panel' },
+          { x: -246, z: -330.5, y: ROOF, radius: 1.8, label: 'West hatch', prop: 'hatch' },
+          { x: -238.5, z: -330.5, y: ROOF, radius: 1.8, label: 'Middle hatch', prop: 'hatch' },
+          { x: -231, z: -330.5, y: ROOF, radius: 1.8, label: 'East hatch', prop: 'hatch' },
         ],
       },
       {

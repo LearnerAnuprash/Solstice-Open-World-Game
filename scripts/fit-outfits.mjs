@@ -1065,26 +1065,27 @@ function labCoat(body, fitted) {
     hipCenter.divideScalar(total);
   }
   const clouds = [b.position, under.position, position_];
-  const reachAt = (angle, lowY, highY, includeArms) => {
+  const reachAt = (angle, lowY, highY, coatOnly) => {
     const dx = Math.sin(angle),
       dz = Math.cos(angle);
     let best = 0.08;
     clouds.forEach((cloud, which) => {
+      if (coatOnly && which !== 2) return;
       for (let i = 0; i < cloud.length / 3; i++) {
         const y = cloud[i * 3 + 1];
         if (y < lowY || y > highY) continue;
-        if (which === 0 && !includeArms && weightOf(i, arms) + weightOf(i, hands) > 0.3) continue;
+        if (which === 0 && weightOf(i, arms) + weightOf(i, hands) > 0.3) continue;
         if (which === 2 && arm[i] > 0.3) continue;
         const x = cloud[i * 3] - hipCenter.x,
           z = cloud[i * 3 + 2] - hipCenter.y;
         const along = x * dx + z * dz;
-        if (Math.abs(-x * dz + z * dx) < 0.04 && along > best) best = along;
+        if (Math.abs(-x * dz + z * dx) < (coatOnly ? 0.025 : 0.04) && along > best) best = along;
       }
     });
     return best;
   };
   const skirtRows = 14,
-    skirtColumns = 56;
+    skirtColumns = 84;
   const opening = (t) => 0.04 + 0.13 * t;
   const angleOf = (c, t) => opening(t) + (c / skirtColumns) * (Math.PI * 2 - opening(t) * 2);
   const radii = [];
@@ -1094,8 +1095,15 @@ function labCoat(body, fitted) {
     const row = [];
     for (let c = 0; c <= skirtColumns; c++)
       row.push(
-        reachAt(angleOf(c, t), y - 0.04, y + (r === 0 ? 0.03 : 0.04), false) +
-          (r === 0 ? 0.008 : 0.022 + 0.02 * t),
+        // It starts on the upper coat itself, so no ledge shows at the waist.
+        r === 0
+          ? reachAt(angleOf(c, t), y - 0.02, y + 0.02, true) + 0.002
+          : reachAt(angleOf(c, t), y - 0.04, y + 0.04, false) +
+              0.006 +
+              0.018 * smoothstep(0, 0.3, t) +
+              0.02 * t +
+              // Room over the thighs, which come up against the cloth in a stride.
+              0.022 * Math.max(0, Math.cos(angleOf(c, t))) * smoothstep(0.1, 0.5, t),
       );
     if (r > 0)
       for (let c = 0; c <= skirtColumns; c++)
@@ -1122,7 +1130,13 @@ function labCoat(body, fitted) {
     const y = skirtTop + (hem - skirtTop) * t;
     for (let c = 0; c <= skirtColumns; c++) {
       const angle = angleOf(c, t);
-      const radius = radii[r][c] * (1 + 0.05 * t * t);
+      // Cloth hanging from the waist falls in folds, deeper toward the hem and never inward,
+      // where the legs are; none at the front edges, which are stitched flat.
+      const edge = smoothstep(0, 0.35, Math.min(angle, Math.PI * 2 - angle) - opening(t));
+      const fold =
+        0.5 + 0.5 * Math.cos(angle * 11 + 0.9 * Math.sin(angle * 3) + 0.5 * Math.sin(t * 4));
+      const radius =
+        radii[r][c] * (1 + 0.05 * t * t) + 0.026 * fold * fold * edge * smoothstep(0.1, 0.9, t);
       const x = hipCenter.x + Math.sin(angle) * radius,
         z = hipCenter.y + Math.cos(angle) * radius;
       skirt.position.push(x, y, z);

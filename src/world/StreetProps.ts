@@ -70,6 +70,8 @@ export interface PropNoise extends Position2D {
  */
 export class StreetProps {
   readonly objects: Prop[] = [];
+  /** What of them is electric. */
+  readonly lights: THREE.MeshStandardMaterial[] = [];
   constructor(
     /** Height of the ground, or the pavement, they stand on. */
     private readonly ground: (x: number, z: number) => number = terrainHeight,
@@ -130,6 +132,7 @@ export class StreetProps {
       emissive: 0xff2233,
       emissiveIntensity: 1,
     });
+    this.lights.push(glow, red);
     type Part = [number, number, number, number, number, number, THREE.Material];
     const shapes: Record<PropKind, Part[]> = {
       lamp: [

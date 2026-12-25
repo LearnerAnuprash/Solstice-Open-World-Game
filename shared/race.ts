@@ -312,6 +312,10 @@ export const GRID: readonly (RacePoint & { angle: number })[] = [0, 1, 2, 3].map
   // Forward is (−sin, −cos) of a car's angle; right of it is (−dz, dx).
   return { x: p.x - d.z * side, z: p.z + d.x * side, angle: Math.atan2(-d.x, -d.z) };
 });
+/** The road just past the line, kept free for the start. */
+export const CLEAR_AHEAD: readonly RacePoint[] = [2, 12, 22, 32, 42].map((d) =>
+  along(LOOP, LOOP_S, START + d),
+);
 export const START_LINE = gate(coast, 0);
 export const FINISH_LINE = gate(coast, coast.length);
 

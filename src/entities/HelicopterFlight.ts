@@ -128,7 +128,7 @@ export class HelicopterFlight extends Aircraft {
     this.tail.rotation.x += power * 57 * dt;
     const blur = clamp((power - 0.35) / 0.5, 0, 1);
     this.disc.visible = this.tailDisc.visible = blur > 0;
-    (this.disc.material as THREE.MeshBasicMaterial).opacity = blur * 0.8;
+    (this.disc.material as THREE.MeshStandardMaterial).opacity = blur * 0.8;
     // The rotor tips toward where it pulls, before the body follows.
     const { throttle, slide, steer } = this.lastControls;
     const flying = v.controlled ? 1 : 0;

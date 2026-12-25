@@ -193,7 +193,7 @@ export class HUD {
     clearTimeout(this.weaponTimer);
     this.weaponTimer = setTimeout(() => this.weaponBar.classList.remove('visible'), 2400);
   }
-  updateProgress(progression: Progression, monsters: Monsters, focus: Position2D) {
+  updateProgress(progression: Progression, monsters: Monsters, focus: Position2D & { y: number }) {
     const ui = this.progress;
     setText(ui.level, `LV ${progression.level}`);
     setStyle(
@@ -330,6 +330,9 @@ export class HUD {
     if (label) setText(label, text);
   }
   banner(title: string, detail = '', tone: 'good' | 'bad' | 'neutral' = 'neutral') {
+    // A mission's card has the middle of the screen: say it at the side instead.
+    if (!element('mission-title').classList.contains('hidden'))
+      return this.toast([title, detail].filter(Boolean).join(' · '));
     clearTimeout(this.bannerTimer);
     const banner = element('banner');
     banner.className = `banner ${tone}`;

@@ -15,7 +15,14 @@ import {
   type RacerState,
   type TruckState,
 } from '../shared/protocol.ts';
-import { PURSE_PER_RACER, RaceTracker, START_LINE, purse } from '../shared/race.ts';
+import {
+  CLEAR_AHEAD,
+  GRID,
+  PURSE_PER_RACER,
+  RaceTracker,
+  START_LINE,
+  purse,
+} from '../shared/race.ts';
 import type { WildKind } from '../shared/wildlife.ts';
 import { GUNMAN_GUARD, GUNMAN_KING, type GunmanKind, type Wall } from '../shared/npcs.ts';
 import { Duel, PURSE_PER_FIGHTER, RING, type FighterState } from '../shared/duel.ts';
@@ -50,6 +57,8 @@ export interface MissionWorld {
   car(id: string): CarInfo | undefined;
   spawnCar(car: Omit<CarInfo, 'id' | 'driver' | 'passengers'>): string;
   removeCar(id: string): void;
+  /** Take away the empty cars left within `radius` of a point, but for the ones to `keep`. */
+  clearCars(at: { x: number; z: number }, radius: number, keep: readonly string[]): void;
   /** Solstice Bank's vault, the same one for everybody in the world. */
   bank: BankView;
   /** Post guards or Kings in a group; they go for `foes` as soon as they see them. */
@@ -447,6 +456,9 @@ export class CoopMission {
         time: null,
         out: false,
       }));
+      // Whatever was left standing on the grid, or just past the line, would be hit at the start.
+      const keep = this.racers.map((r) => r.car);
+      for (const at of [...GRID, ...CLEAR_AHEAD]) this.world.clearCars(at, 6, keep);
     }
     if (job === 'duel') this.duel = new Duel(this.crew, this.world.clock(now));
     if (job === 'siege' && this.phase >= 1) {

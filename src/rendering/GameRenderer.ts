@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { updateShown } from './Matrices.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
@@ -20,6 +21,8 @@ const PIXELS: Record<Quality, readonly [number, number]> = {
 };
 const SHADOW_SIZE: Record<Quality, number> = { high: 2048, medium: 1024, low: 512 };
 
+/** How bright something has to be to glow in the dark. */
+const LAMP = 1.1;
 /** Smooth noise, and a few octaves of it, for the clouds and the sea. */
 const NOISE = `
   float hash(vec2 p){p=fract(p*vec2(.1031,.1130));p+=dot(p,p.yx+33.33);return fract((p.x+p.y)*p.x*37.);}
@@ -189,7 +192,7 @@ export class GameRenderer {
     });
     this.composer = new EffectComposer(this.renderer, target);
     this.composer.addPass(new RenderPass(this.scene, this.camera));
-    this.bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.22, 0.6, 1.1);
+    this.bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.22, 0.6, LAMP);
     this.composer.addPass(this.bloom);
     this.composer.addPass(new OutputPass());
     this.scene.fog = this.fog;
@@ -220,6 +223,14 @@ export class GameRenderer {
     this.sun.intensity = mix(from.sunPower, to.sunPower);
     this.sunHeight = mix(light.from === 'sunset' ? 65 : 160, light.to === 'sunset' ? 65 : 160);
     this.ambient.intensity = mix(from.ambient, to.ambient);
+    // White paint in full sun is bright, not a lamp: only what outshines it glows.
+    this.bloom.threshold = Math.max(
+      LAMP,
+      (this.sun.intensity + this.ambient.intensity) / Math.PI + this.scene.environmentIntensity,
+    );
+    // By day, glints fade into their glow instead of switching it on.
+    const highPass = this.bloom.highPassUniforms as Record<string, THREE.IUniform<number>>;
+    highPass.smoothWidth!.value = 0.01 + (this.bloom.threshold - LAMP) * 0.5;
     color(this.fog.color, from.fog, to.fog);
     this.fog.density = mix(from.fogDensity, to.fogDensity);
     this.renderer.toneMappingExposure = mix(from.exposure, to.exposure);
@@ -373,7 +384,11 @@ export class GameRenderer {
     }
     this.govern(dt);
     // Bloom needs the composer; without it, drawing straight to the screen saves a pass.
+    updateShown(this.scene);
+    this.scene.matrixWorldAutoUpdate = false;
     if (this.quality === 'high') this.composer.render();
     else this.renderer.render(this.scene, this.camera);
+    // Anyone else who draws the scene (photographs) goes the ordinary way.
+    this.scene.matrixWorldAutoUpdate = true;
   }
 }

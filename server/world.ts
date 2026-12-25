@@ -991,7 +991,13 @@ export class World {
       player.send({ type: 'crew', crew: null });
       player.send({ type: 'coop', mission: null });
     }
-    if (!crew.members.length) return;
+    if (!crew.members.length) {
+      // The last of them: nobody is left for the tick to find, so what their mission put in
+      // the world (vehicles, armed men, the alarm in the vault) goes now.
+      crew.mission?.cleanup();
+      crew.mission = null;
+      return;
+    }
     if (crew.leader === player) crew.leader = crew.members[0];
     for (const member of crew.members)
       member.send({ type: 'notice', text: `${player.name} left the crew.` });
@@ -1024,6 +1030,14 @@ export class World {
           delete car.mission;
           car.owner = car.driver ?? car.passengers[0];
           this.broadcast({ type: 'car', car: publicCar(car) });
+        }
+      },
+      clearCars: (at: { x: number; z: number }, radius: number, keep: readonly string[]) => {
+        for (const car of [...this.cars.values()]) {
+          // Not a horse someone paid for, nor another crew's getaway car.
+          if (car.driver || car.passengers.length || car.mission || car.kind === 'horse') continue;
+          if (keep.includes(car.id) || Math.hypot(car.x - at.x, car.z - at.z) > radius) continue;
+          this.dropCar(car.id);
         }
       },
       bank: this.bank,

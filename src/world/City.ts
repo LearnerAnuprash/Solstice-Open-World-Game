@@ -8,6 +8,7 @@ import type { Footprint } from '../core/Footprint.js';
 import type { VillageLot } from './MedievalVillage.js';
 import type { Bounds, Position2D, CityBlock, Building, Solid } from '../core/types.js';
 import * as THREE from 'three';
+import { thin } from './fair/Kit.js';
 import { CITY, ROADS } from '../core/config.js';
 import { seededRandom } from '../core/math.js';
 import { StaticBatch, type WorldUV, type ShadowCaster } from './StaticBatch.js';
@@ -17,6 +18,7 @@ import { StreetProps } from './StreetProps.js';
 import { Paving } from './Paving.js';
 import { terrainHeight, biomeAt, wildsName, WORLD } from './Terrain.js';
 import { SEA_LEVEL } from '../../shared/airport.js';
+import type { Gathering } from './fair/FairCrowd.js';
 import { SUBURB } from '../../shared/homes.js';
 import { createRegion } from './Region.js';
 import { CollisionWorld } from './CollisionWorld.js';
@@ -110,6 +112,7 @@ const SURFACES: Partial<Record<string, [SurfaceName, number, number?]>> = {
   corrugated: ['corrugated_iron', 0],
   rock: ['rock_06', 0.9],
   dirt: ['brown_mud_dry', 0],
+  graded: ['brown_mud_dry', 0],
 };
 export class City {
   scene: THREE.Scene;
@@ -174,6 +177,10 @@ export class City {
     /** Hidden nearer than this, where something finer stands in its place. */
     beyond?: number;
   }[] = [];
+  /** Scenery with something going round in it, moved while it is drawn. */
+  /** Places besides the fair with a crowd of their own; the fair's crowd serves them all. */
+  readonly gatherings: Gathering[] = [];
+  readonly moving: { group: THREE.Object3D; update(dt: number): void }[] = [];
   /** Floors, stairs and roofs that can be stood on above the terrain. */
   readonly surfaces = new SurfaceWorld();
   /** Lantern City, the walled fair south of the city (see world/fair). */
@@ -292,6 +299,12 @@ export class City {
         polygonOffsetFactor: -4,
         polygonOffsetUnits: -16,
       }),
+      // The desert strip.
+      graded: material(
+        0xf2d9b4,
+        { roughness: 1, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -4 },
+        { u: 6, v: 6 },
+      ),
       // The fair's brick walks.
       pavers: material(
         0xd2a07c,
@@ -1182,6 +1195,7 @@ export class City {
     for (const entry of this.nearby) {
       const away = Math.hypot(entry.x - focus.x, entry.z - focus.z);
       entry.object.visible = away < entry.range && away >= (entry.beyond ?? 0);
+      if (entry.object.visible && entry.object instanceof THREE.Mesh) thin(entry.object, away);
     }
     // The sun's shadow box is 230 m wide; low sunset light reaches a little further.
     for (const caster of this.shadowCasters)
@@ -1192,8 +1206,33 @@ export class City {
   update(dt: number) {
     burn(dt);
     for (const rotor of this.turbines) rotor.rotation.z -= dt * 0.9;
+    for (const thing of this.moving) if (thing.group.visible) thing.update(dt);
   }
   /** Lit windows, as much as it is night (0 to 1). */
+  /** Is the city's electricity on? */
+  power = true;
+  /** What each light runs at while there is power, noted when it goes. */
+  private readonly unlit = new Map<THREE.MeshStandardMaterial, number>();
+  /** Cut the city's power, or bring it back: street lamps, signals, signs, neon and ceilings. */
+  setPower(on: boolean) {
+    if (on === this.power) return;
+    this.power = on;
+    if (on) {
+      for (const [light, intensity] of this.unlit) light.emissiveIntensity = intensity;
+      this.unlit.clear();
+      return;
+    }
+    const { pink, cyan, lamp, lightPanel, cooler, screen } = this.materials;
+    for (const light of [
+      ...[pink, cyan, lamp, lightPanel, cooler, screen].filter((m) => !!m),
+      ...this.signs.map((sign) => sign.material),
+      ...this.props.lights,
+    ]) {
+      if (this.unlit.has(light)) continue;
+      this.unlit.set(light, light.emissiveIntensity);
+      light.emissiveIntensity = 0;
+    }
+  }
   setNight(night: number) {
     darken(night);
     for (const mat of [
@@ -1273,6 +1312,16 @@ export class City {
       if (['stone', 'plaster', 'marble', 'concreteFloor', 'stair'].includes(key))
         mat.color.setHex(tint);
     }
+    // The rock's photo is blotched black with lichen, which on a boulder reads as camouflage:
+    // most of its color is evened out, and its relief kept.
+    this.materials.rock.onBeforeCompile = (shader) => {
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <map_fragment>',
+        `#include <map_fragment>
+         float weathered = dot(diffuseColor.rgb, vec3(0.3, 0.6, 0.1));
+         diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.34, 0.225, 0.14) * (0.72 + weathered), 0.78);`,
+      );
+    };
     // The facade's photo is of near-black slabs: pale limestone takes its joints and none of
     // its color, which comes from weathered plaster.
     const { stone, plaster } = this.materials;
@@ -1325,6 +1374,32 @@ export class City {
 }
 
 /**
+ * One photographed ground without its repeats showing: two lies of it, turned and shifted
+ * against each other, change places by noise, and far off a much larger print of it takes
+ * over from the one underfoot. `textureGrad`, as it is read inside branches.
+ */
+const GROUND_LAYER = /* glsl */ `
+  float groundHash(vec2 p){ p=fract(p*vec2(123.34,456.21)); p+=dot(p,p+45.32); return fract(p.x*p.y); }
+  float groundNoise(vec2 p){
+    vec2 i=floor(p), f=fract(p); f=f*f*(3.-2.*f);
+    return mix(mix(groundHash(i),groundHash(i+vec2(1,0)),f.x),mix(groundHash(i+vec2(0,1)),groundHash(i+vec2(1,1)),f.x),f.y);
+  }
+  vec3 groundLies(sampler2D layer, vec2 uv, vec2 dx, vec2 dy, float pick){
+    const mat2 turn=mat2(.788,.616,-.616,.788);
+    float k=smoothstep(.4,.6,pick);
+    vec3 a=k<1.?textureGrad(layer,uv,dx,dy).rgb:vec3(0.);
+    vec3 b=k>0.?textureGrad(layer,turn*uv*.83+.37,turn*dx*.83,turn*dy*.83).rgb:vec3(0.);
+    return mix(a,b,k);
+  }
+  vec3 groundLayer(sampler2D layer, vec2 uv, float broad, float pick, float wide, float away){
+    vec2 dx=dFdx(vWorld.xz)/7., dy=dFdy(vWorld.xz)/7.;
+    float share=mix(broad,.85,away);
+    vec3 under=groundLies(layer,uv,dx,dy,pick);
+    vec3 over=groundLies(layer,uv*.155,dx*.155,dy*.155,wide);
+    return mix(under,over,share);
+  }`;
+
+/**
  * Terrain splatting: blend photographed grass, forest floor, sand and rock by the
  * per-vertex weights the region builder stores, with large-scale variation to hide
  * tiling.
@@ -1352,7 +1427,8 @@ function dressTerrain(mat: THREE.MeshStandardMaterial, assets: WorldAssets) {
     shader.fragmentShader = shader.fragmentShader
       .replace(
         '#include <common>',
-        '#include <common>\nuniform sampler2D layer0; uniform sampler2D layer1; uniform sampler2D layer2; uniform sampler2D layer3;\nvarying vec4 vSplat;\nvarying float vSnow;\nvarying vec3 vWorld;',
+        '#include <common>\nuniform sampler2D layer0; uniform sampler2D layer1; uniform sampler2D layer2; uniform sampler2D layer3;\nvarying vec4 vSplat;\nvarying float vSnow;\nvarying vec3 vWorld;' +
+          GROUND_LAYER,
       )
       .replace(
         '#include <color_fragment>',
@@ -1360,12 +1436,18 @@ function dressTerrain(mat: THREE.MeshStandardMaterial, assets: WorldAssets) {
         vec2 st = vWorld.xz / 7.0;
         vec2 far = vWorld.xz / 41.0;
         float macro = 0.82 + 0.18 * sin(vWorld.x * 0.013) * cos(vWorld.z * 0.011);
-        vec3 grass = mix(texture2D(layer0, st).rgb, texture2D(layer0, far).rgb, 0.4);
-        vec3 forest = mix(texture2D(layer1, st).rgb, texture2D(layer1, far).rgb, 0.35);
-        vec3 sand = texture2D(layer2, st * 0.8).rgb;
-        vec3 rock = mix(texture2D(layer3, st * 0.6).rgb, texture2D(layer3, far).rgb, 0.4);
+        // Slow noise, for which of two lies of the texture shows where, and broad patches.
+        float pick = groundNoise(vWorld.xz / 9.0) * 0.65 + groundNoise(vWorld.xz / 3.7) * 0.35;
+        float wide = groundNoise(vWorld.xz / 63.0) * 0.6 + groundNoise(vWorld.zx / 23.0) * 0.4;
+        macro *= 0.9 + 0.2 * wide;
+        float away = smoothstep(25.0, 190.0, length(vViewPosition));
         vec4 w = vSplat / max(0.001, vSplat.x + vSplat.y + vSplat.z + vSplat.w);
-        vec3 ground = grass * w.x + forest * w.y + sand * w.z + rock * w.w;
+        vec3 ground = vec3(0.0);
+        // Most ground is of one kind: only what is there is read.
+        if (w.x > 0.004) ground += w.x * groundLayer(layer0, st, 0.4, pick, wide, away);
+        if (w.y > 0.004) ground += w.y * groundLayer(layer1, st, 0.35, pick, wide, away);
+        if (w.z > 0.004) ground += w.z * groundLayer(layer2, st * 0.8, 0.1, pick, wide, away);
+        if (w.w > 0.004) ground += w.w * groundLayer(layer3, st * 0.6, 0.4, pick, wide, away);
         diffuseColor.rgb = ground * macro * mix(vec3(1.0), vColor.rgb * 1.6, 0.35);
         // Snow over the rock: wind-blown, thinner where the rock shows through.
         float drift = 0.8 + 0.2 * texture2D(layer3, st * 0.35).r;

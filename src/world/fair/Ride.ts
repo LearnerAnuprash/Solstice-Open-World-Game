@@ -6,7 +6,7 @@ import {
   type RideInfo,
   type RideTime,
 } from '../../../shared/fair.js';
-import { FINISHES, Kit, bulbCloud, type Bulb } from './Kit.js';
+import { FINISHES, Kit, bulbCloud, plainShadow, type Bulb } from './Kit.js';
 
 /** Slow at both ends, 0 to 1 as `v` goes from `a` to `b`. */
 export const ease = (a: number, b: number, v: number) => {
@@ -114,6 +114,7 @@ export class Fleet {
       const fleet = new THREE.InstancedMesh(mesh.geometry, mesh.material, colors.length);
       fleet.name = mesh.name;
       fleet.castShadow = mesh.castShadow;
+      plainShadow(fleet);
       fleet.receiveShadow = true;
       fleet.frustumCulled = false;
       fleet.instanceMatrix.setUsage(THREE.DynamicDrawUsage);

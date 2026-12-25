@@ -6,7 +6,7 @@ import type { PlaneFlight } from '../src/entities/PlaneFlight.js';
 import { Traffic } from '../src/entities/Traffic.js';
 import { Vehicle } from '../src/entities/Vehicle.js';
 import { City } from '../src/world/City.js';
-import { AIRPORT, onRunway } from '../shared/airport.js';
+import { AIRPORT, DESERT_STRIP, onRunway } from '../shared/airport.js';
 import { MISSIONS } from '../server/coop.js';
 import { withoutPainting } from './helpers/city.js';
 
@@ -194,6 +194,19 @@ test('free fall is deadly fast; a canopy opened in time is a walk', () => {
   expect(safe.drift).toBeGreaterThan(80);
 });
 
+test('from the roof in Skyfall, the beach is in reach of a canopy opened early', () => {
+  const body = { position: new THREE.Vector3(-262, 113, -310), angle: 0, fall: 0 };
+  const { place } = MISSIONS.find(({ id }) => id === 'skyfall')!.script!.stages.at(-1) as {
+    place: { x: number; z: number; radius: number };
+  };
+  body.angle = Math.atan2(-(place.x - body.position.x), -(place.z - body.position.z));
+  const dive = new Skydive(-6, 0);
+  dive.pull();
+  while (body.position.y > 2) dive.step(1 / 60, body, { throttle: 0, steer: 0 }, body.angle);
+  const flown = Math.hypot(body.position.x + 262, body.position.z + 310);
+  expect(flown).toBeGreaterThan(Math.hypot(place.x + 262, place.z + 310) - place.radius);
+});
+
 /** Every stage of a crew mission flown in a plane, by its real physics, from standing. */
 const flights = MISSIONS.flatMap(({ title, script }) => {
   const stages = script?.stages ?? [];
@@ -212,7 +225,7 @@ for (const { title, stage, i } of flights)
     const south = first!.z > 0;
     const { vehicle, air, step } = home
       ? craft({ x: runway.x, z: south ? runway.fromZ + 30 : runway.toZ - 30 }, south ? Math.PI : 0)
-      : craft({ x: 2080, z: 1800 }, Math.PI / 2);
+      : craft({ x: DESERT_STRIP.x + 90, z: DESERT_STRIP.z }, Math.PI / 2);
     let next = 0,
       seen = 0,
       from = vehicle.position.clone();

@@ -16,6 +16,7 @@ import {
   type Beast,
   type WildKind,
 } from '../shared/wildlife.js';
+import { DESERT_STRIP } from '../shared/airport.js';
 import { CONTRACT, HUNT_START, OLD_SCAR, tally } from '../shared/hunt.js';
 import { withoutPainting } from './helpers/city.js';
 
@@ -51,6 +52,16 @@ test('every animal lives in the open, on dry land, in a coat of its own kind', (
       city.resolve(at, 0.5, 0, 0, terrainHeight(at.x, at.z)),
       `${name}: inside something`,
     ).toBe(false);
+  }
+});
+test('no herd grazes on the strip in the desert, where planes come down', () => {
+  for (const beast of new WildlifeSim(seeded()).beasts) {
+    // They turn for home at 1.3 times their range.
+    const range = WILD[beast.kind].roam * 1.3;
+    for (let x = DESERT_STRIP.x - 150; x <= DESERT_STRIP.x + 150; x += 10)
+      expect(gap(beast.home, { x, z: DESERT_STRIP.z }), beast.kind).toBeGreaterThan(
+        range + DESERT_STRIP.half,
+      );
   }
 });
 test('a deer lifts its head, then bolts, and comes home in the end', () => {

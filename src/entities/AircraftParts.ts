@@ -78,7 +78,9 @@ export function aircraftMaterials(text: string) {
       roughness: 0.35,
       emissive: 0x000000,
     }),
-    blur: new THREE.MeshBasicMaterial({
+    // Lit like the blades themselves, or the painted tips would glow at night.
+    blur: new THREE.MeshStandardMaterial({
+      roughness: 0.8,
       map: blurTexture(),
       transparent: true,
       opacity: 0,

@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import type { City } from '../world/City.js';
 import { TRAFFIC_KINDS, type VehicleKind } from './VehicleTypes.js';
 import { Vehicle } from './Vehicle.js';
+import { shove } from './Tank.js';
 import { ROADS, VEHICLE_COLORS } from '../core/config.js';
 import { angleDelta, damp, distance2D, forward } from '../core/math.js';
 import type { Position2D } from '../core/types.js';
@@ -288,10 +289,7 @@ export class Traffic {
       if (!push) continue;
       // A tank shoves whatever is in its way aside.
       if (vehicle.armor && !other.armor) {
-        other.position.x -= push.x;
-        other.position.z -= push.z;
-        other.speed *= 0.3;
-        vehicle.speed *= 0.97;
+        shove(vehicle, other, push);
         hit = true;
         continue;
       }

@@ -103,9 +103,9 @@ export class RoadGlow {
     this.pools.visible = false;
     scene.add(this.pools);
   }
-  /** `cars` are being driven; `night` runs 0 to 1. */
-  update(cars: readonly Vehicle[], eye: THREE.Vector3, night: number) {
-    this.pools.visible = night > 0.05 && this.pools.count > 0;
+  /** `cars` are being driven; `night` runs 0 to 1; `power` is what the street lamps run on. */
+  update(cars: readonly Vehicle[], eye: THREE.Vector3, night: number, power = true) {
+    this.pools.visible = power && night > 0.05 && this.pools.count > 0;
     this.poolMaterial.opacity = 0.62 * night;
     let count = 0;
     if (night > 0.15)
