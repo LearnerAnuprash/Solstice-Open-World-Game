@@ -33,7 +33,7 @@ interface Corner {
   ny: number;
   nz: number;
 }
-interface Triangle {
+export interface Triangle {
   corners: [Corner, Corner, Corner];
   /** Linear color, and how much of it is the car's own paint. */
   color: [number, number, number];
@@ -63,7 +63,7 @@ function pixelsOf(texture: THREE.Texture | null): Pixels | null {
 }
 
 /** Every triangle of a model that shows from outside, with the color it has there. */
-function trianglesOf(model: THREE.Object3D, paintable: boolean) {
+export function trianglesOf(model: THREE.Object3D, paintable: boolean, shownOnly = false) {
   const triangles: Triangle[] = [];
   const photos = new Map<THREE.Texture, Pixels | null>();
   model.updateMatrixWorld(true);
@@ -73,7 +73,9 @@ function trianglesOf(model: THREE.Object3D, paintable: boolean) {
     point = new THREE.Vector3(),
     normal = new THREE.Vector3(),
     color = new THREE.Color();
-  model.traverse((object) => {
+  const every = (visit: (object: THREE.Object3D) => void) =>
+    shownOnly ? model.traverseVisible(visit) : model.traverse(visit);
+  every((object) => {
     if (!(object instanceof THREE.Mesh)) return;
     const material = object.material as THREE.MeshStandardMaterial;
     if (HIDDEN.test(material.name)) return;
@@ -95,10 +97,23 @@ function trianglesOf(model: THREE.Object3D, paintable: boolean) {
       const ids = [0, 1, 2].map((k) => (index ? index.getX(i + k) : i + k));
       const corners = ids.map((id) => {
         point.fromBufferAttribute(position, id).applyMatrix4(matrix);
+        // A body with bones, as it stands at this moment.
+        if (object instanceof THREE.SkinnedMesh)
+          object.getVertexPosition(id, point).applyMatrix4(matrix);
         if (normalAt) normal.fromBufferAttribute(normalAt, id).applyMatrix3(normals).normalize();
         else normal.set(0, 1, 0);
         return { x: point.x, y: point.y, z: point.z, nx: normal.x, ny: normal.y, nz: normal.z };
       }) as [Corner, Corner, Corner];
+      if (object instanceof THREE.SkinnedMesh) {
+        // Its own normals are for the pose it was modelled in.
+        const [a, b, c] = corners;
+        normal
+          .set(b.x - a.x, b.y - a.y, b.z - a.z)
+          .cross(point.set(c.x - a.x, c.y - a.y, c.z - a.z))
+          .normalize();
+        for (const corner of corners)
+          [corner.nx, corner.ny, corner.nz] = [normal.x, normal.y, normal.z];
+      }
       let paint = painted ? 1 : 0;
       if (glass) color.setRGB(0.012, 0.017, 0.022);
       else if (painted && !photo) color.setRGB(1, 1, 1);
@@ -117,6 +132,7 @@ function trianglesOf(model: THREE.Object3D, paintable: boolean) {
           photo.data[at + 2]! / 255,
           THREE.SRGBColorSpace,
         );
+        if (shownOnly) color.multiply(material.color);
         if (painted && base) {
           // As the full model's paint does it: the photo's shading over the car's color.
           paint = Math.min(1, Math.max(0, (1 - photo.data[at + 3]! / 255) * 2));
@@ -196,13 +212,13 @@ function simplify(triangles: readonly Triangle[], cell: number): Triangle[] {
   }));
 }
 /** Simplified until no more than `most` triangles are left. */
-function reduce(triangles: readonly Triangle[], most: number, start: number) {
+export function reduce(triangles: readonly Triangle[], most: number, start: number) {
   let cell = start;
   let shape = simplify(triangles, cell);
   while (shape.length > most && cell < 0.6) shape = simplify(shape, (cell *= 1.3));
   return shape;
 }
-function geometryOf(triangles: readonly Triangle[]) {
+export function geometryOf(triangles: readonly Triangle[]) {
   const position: number[] = [],
     normal: number[] = [],
     color: number[] = [],
@@ -228,6 +244,8 @@ function geometryOf(triangles: readonly Triangle[]) {
 export class FarCars {
   private mesh: THREE.BatchedMesh | null = null;
   private readonly shapes = new Map<VehicleKind, { near: number; far: number }>();
+  /** Each kind's triangles, kept until the salvage yard has had its pick of them. */
+  readonly bodies = new Map<VehicleKind, readonly Triangle[]>();
   private readonly instances: number[] = [];
   private readonly worn: { shape: number; color: number }[] = [];
   private used = 0;
@@ -245,6 +263,7 @@ export class FarCars {
       const triangles = trianglesOf(model, kind !== 'police');
       if (!triangles.length) continue;
       const shape = reduce(triangles, 4200, 0.045);
+      this.bodies.set(kind, shape);
       const near = geometryOf(shape),
         far = geometryOf(reduce(shape, 750, 0.14));
       corners += near.attributes.position!.count + far.attributes.position!.count;

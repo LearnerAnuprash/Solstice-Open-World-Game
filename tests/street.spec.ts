@@ -381,6 +381,10 @@ test('the server walks its gunmen round the same walls, and past the same cash, 
   // Nobody is posted inside a wall.
   for (const spot of [...PLACES.guards, ...PLACES.backup])
     expect(blocked(spot.x, spot.z, 0.9), `a guard at ${spot.x}, ${spot.z}`).toBe(false);
+  // Nor do the Kings come out of the house or the wall they come from behind.
+  for (const spot of PLACES.kingsBackup)
+    for (const p of [spot, spot.from])
+      expect(blocked(p.x, p.z, 0.34), `a King at ${p.x}, ${p.z}`).toBe(false);
 });
 
 /** A car on flat ground in Bay City with nothing but `props` and `walls` around it. */

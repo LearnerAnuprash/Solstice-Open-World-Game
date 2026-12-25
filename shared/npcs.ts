@@ -103,6 +103,15 @@ export const CREATURE_FIELDS = 7;
 /** Snapshot flags. */
 export const CREATURE_ATTACKING = 1;
 export const CREATURE_HUNTING = 2;
+/** The one that leads the last wave of a siege: bigger, tougher and harder-hitting. */
+export const CREATURE_CHIEF = 4;
+export const CHIEF = Object.freeze({
+  health: 900,
+  damage: 34,
+  scale: 1.65,
+  speed: 3.6,
+  reach: 1.1,
+});
 
 /**
  * Eight dens around each village, clear of houses and roads (checked against the built
@@ -221,12 +230,24 @@ export const BANK_WALLS: readonly Wall[] = [
   [-202.6, -201.4, -175.2, -174],
   [-197.6, -196.4, -175.2, -174],
 ];
-/** The graffiti wall and the burning barrels on the Kings' lot. */
+/**
+ * The painted wall on the Kings' lot, the burning barrels, the chain link along its streets
+ * (shot through) and the stacks of crates to take cover behind. The wall comes first;
+ * src/world/KingsLot.ts builds all of it from this list.
+ */
 export const LOT_WALLS: readonly Wall[] = [
   [385.5, 386.5, 314, 386],
   [331.55, 332.45, 331.55, 332.45, true],
   [369.55, 370.45, 363.55, 364.45, true],
   [343.55, 344.45, 371.55, 372.45, true],
+  [358, 384, 314.9, 315.1, true],
+  [316, 342, 314.9, 315.1, true],
+  [314.9, 315.1, 358, 384, true],
+  [314.9, 315.1, 316, 342, true],
+  [331.6, 334.7, 339.6, 341.7],
+  [362.6, 364.7, 333.4, 336.5],
+  [337.2, 339.3, 357.6, 360.7],
+  [364.2, 367.3, 352.2, 354.3],
 ];
 
 /**

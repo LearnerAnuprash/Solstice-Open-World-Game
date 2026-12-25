@@ -38,6 +38,8 @@ import { KerbCars } from '../world/KerbCars.js';
 import { City } from '../world/City.js';
 import { Vehicle } from '../entities/Vehicle.js';
 import type { Aircraft } from '../entities/Aircraft.js';
+import { dressWrecks } from '../world/Salvage.js';
+import { Meadow } from '../world/Meadow.js';
 import { Avatar, preparePlainLooks } from '../entities/Avatar.js';
 import { seatOccupant, type SeatAim } from '../entities/Seats.js';
 import { releaseWeapon, weaponModel } from '../entities/WeaponModel.js';
@@ -84,8 +86,26 @@ import { Heists, type HeistContext, type Prompt, type SharedBank } from './Heist
 import { HomeSales } from './HomeSales.js';
 import { Stable } from './Stable.js';
 import { HuntDay } from './HuntDay.js';
+import { PearlDay } from './PearlDay.js';
+import { FairDay, type Pocket } from './FairDay.js';
+import { Guests } from '../world/fair/Guests.js';
+import { FISTS } from './Weapons.js';
+import { FairSound } from '../world/fair/FairSound.js';
+import { PhotoWall } from '../world/fair/Photos.js';
+import { STAGE } from '../world/fair/Grounds.js';
+import {
+  FAIR,
+  bodyOf,
+  fairAway,
+  inFair,
+  parsePhoto,
+  prizeById,
+  type Photo,
+} from '../../shared/fair.js';
 import { CONTRACT, HUNT_START } from '../../shared/hunt.js';
+import { ERRAND, PEARL_START } from '../../shared/pearl.js';
 import { ANIMALS } from '../entities/Horse.js';
+import { Animal } from '../entities/animals/Animal.js';
 import { Wildlife } from '../entities/Wildlife.js';
 import type { WildKind } from '../../shared/wildlife.js';
 import { HORSE_PRICE } from '../../shared/horses.js';
@@ -175,6 +195,64 @@ const SHELL_POWER = 140;
 const r2 = (n: number) => Math.round(n * 100) / 100;
 
 /** Orchestrates systems; each system owns its geometry, state, and update logic. */
+/** What the fair does not let anyone do on its grounds. */
+const NO_FIGHTING: ReadonlySet<Action> = new Set<Action>([
+  'kick',
+  'grab',
+  'sling',
+  'style',
+  'weapon1',
+  'weapon2',
+  'weapon3',
+  'weapon4',
+  'weapon5',
+  'weapon6',
+  'weapon7',
+  'weapon8',
+  'weapon9',
+  'weaponNext',
+  'weaponPrevious',
+]);
+const POCKET = 'solstice.fair.v1',
+  PHOTOS = 'solstice.fair.photos.v1';
+/** Storage can be disabled by the browser; that must never prevent playing. */
+function localStorageSet(key: string, value: string) {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    /* Private browsing may disable storage. */
+  }
+}
+function stored(key: string): unknown {
+  try {
+    return JSON.parse(localStorage.getItem(key) ?? 'null');
+  } catch {
+    return null;
+  }
+}
+/** Tickets won and the prize being carried, kept on this device. */
+function readPocket(): Pocket {
+  const saved = stored(POCKET) as Partial<Pocket> | null;
+  const tickets = saved?.tickets;
+  return {
+    tickets: typeof tickets === 'number' && tickets >= 0 && tickets < 1e6 ? Math.floor(tickets) : 0,
+    prize: typeof saved?.prize === 'string' && prizeById(saved.prize) ? saved.prize : null,
+  };
+}
+function readPhotos(): Photo[] {
+  const saved = stored(PHOTOS);
+  if (!Array.isArray(saved)) return [];
+  return saved.flatMap((item: { id?: unknown } | null) => {
+    const photo = parsePhoto(item);
+    return photo && typeof item?.id === 'number' ? [{ ...photo, id: item.id, by: 'You' }] : [];
+  });
+}
+
+/** How much of its reach the grass in the country has, by graphics quality. */
+const MEADOW = { high: 1, medium: 0.6, low: 0 } as const;
+
+/** How much of the animals' coats stands off their skin, by graphics setting. */
+const FUR = { low: 0, medium: 0.6, high: 1 } as const;
 export class Game {
   readonly referenceAssets = new ReferenceAssets();
   readonly worldAssets = new WorldAssets();
@@ -296,6 +374,7 @@ export class Game {
   /** Up a tree, on foot. */
   readonly climb = new Climb();
   readonly crewPlay: CrewPlay;
+  private readonly meadow: Meadow;
   /** The crew's street race, from the grid to the results. */
   readonly race: RaceDay;
   readonly missionCard = new MissionCard();
@@ -355,6 +434,7 @@ export class Game {
   readonly homes: HomeSales;
   readonly stable: Stable;
   private readonly hunt: HuntDay;
+  private readonly pearl: PearlDay;
   readonly wildlife: Wildlife;
   private lastDryFire = -Infinity;
   private prompt: Prompt | null = null;
@@ -420,7 +500,9 @@ export class Game {
     this.settings.hooks = {
       quality: (quality) => {
         this.graphics.setQuality(quality);
+        this.meadow.range = MEADOW[quality];
         this.combat.effects.density = quality === 'low' ? 0.5 : 1;
+        Animal.fur = FUR[quality];
         this.crowd.reference?.setLimit(CROWD_LIMIT[quality]);
         this.roadDrivers.limit = DRIVER_LIMIT[quality];
         this.save.write({ quality });
@@ -493,7 +575,11 @@ export class Game {
     this.wildlife = new Wildlife(this.graphics.scene, this.city);
     this.wireWildlife();
     this.graphics.setQuality(this.save.data.quality);
+    this.meadow = new Meadow(this.city);
+    this.meadow.range = MEADOW[this.save.data.quality];
+    this.graphics.scene.add(this.meadow.mesh);
     this.combat.effects.density = this.save.data.quality === 'low' ? 0.5 : 1;
+    Animal.fur = FUR[this.save.data.quality];
     this.showTime(this.hour);
     this.audio.enabled = this.save.data.sound;
     this.distance = this.save.data.distance;
@@ -641,6 +727,7 @@ export class Game {
       },
       toast: (text) => this.hud.toast(text),
     });
+    this.fairDay = this.openFair();
     this.hunt = new HuntDay({
       scene: this.graphics.scene,
       camera: this.graphics.camera,
@@ -653,6 +740,7 @@ export class Game {
           !game.vehicle &&
           !game.riding &&
           !game.boarding.active &&
+          !game.pearl.active &&
           !game.climb.active &&
           !game.wanted.level &&
           !game.character.vitals.dead
@@ -685,6 +773,63 @@ export class Game {
         });
       },
     });
+    this.pearl = new PearlDay({
+      scene: this.graphics.scene,
+      camera: this.graphics.camera,
+      character: this.character,
+      stage: new MissionScene(this.graphics.scene, this.city, this.agents, () =>
+        this.assetsReady ? this.referenceAssets : null,
+      ),
+      get solo() {
+        return !game.session;
+      },
+      get onFoot() {
+        return (
+          !game.vehicle &&
+          !game.riding &&
+          !game.boarding.active &&
+          !game.climb.active &&
+          !game.fairDay.busy &&
+          !game.wanted.level &&
+          !game.character.vitals.dead
+        );
+      },
+      get taken() {
+        return game.hunt.active || game.duel.active || game.race.active;
+      },
+      get holding() {
+        return game.input.has('KeyE');
+      },
+      radio: (text) =>
+        this.dialogue.interrupt(
+          {
+            name: 'MEI · RADIO',
+            voice: { ...voiceOf('MEI'), radio: true, seed: 0.4, urgent: false },
+          },
+          text,
+        ),
+      begun: () => {
+        this.audio.checkpoint();
+        this.hud.banner("THE DRAGON'S PEARL", 'Four lanterns, one poem', 'good');
+      },
+      step: () => this.audio.checkpoint(),
+      ended: (passed, detail) => {
+        if (passed) {
+          this.cash += ERRAND.cash;
+          this.awardXP(ERRAND.xp);
+          this.audio.cash();
+          this.saveSolo();
+        }
+        this.missionCard.outcome({
+          title: "The Dragon's Pearl",
+          icon: 'fair',
+          passed,
+          detail: passed ? `${detail} ${dollars(ERRAND.cash)}` : detail,
+          team: '',
+          next: '',
+        });
+      },
+    });
     this.duel = new DuelDay({
       net: this.net,
       scene: this.graphics.scene,
@@ -700,6 +845,7 @@ export class Game {
           !game.vehicle &&
           !game.riding &&
           !game.boarding.active &&
+          !game.pearl.active &&
           !game.climb.active &&
           !game.wanted.level &&
           !game.character.vitals.dead
@@ -818,6 +964,8 @@ export class Game {
     }
     if (this.character.emote && !car) state.emote = this.character.emote;
     if ((this.heists.drilling || this.crewPlay.working) && !state.dead && !car) state.drill = true;
+    const fair = this.fairDay.pose;
+    if (fair && !car) state.fair = fair;
     const cops = this.copSnapshot();
     if (cops) state.cops = cops;
     return state;
@@ -1708,6 +1856,10 @@ export class Game {
     this.lab?.useReference(this.referenceAssets);
     this.boutique.useReference(this.referenceAssets);
     this.armoury.useReference(this.referenceAssets);
+    if (this.city.fair) {
+      this.city.fair.wall = this.photoWall(this.city.fair);
+      this.city.fair.useReference(this.referenceAssets);
+    }
     this.showroom = new Showroom(this.referenceAssets, this.graphics.scene.environment);
     this.showroom.handle(element('shop-stage'));
     this.showroom.handle(element('rack-stage'));
@@ -1747,6 +1899,7 @@ export class Game {
     // first time each thing comes into view (which shows as a hitch).
     this.referenceAssets.clothes.warm(this.graphics.renderer);
     preparePlainLooks(this.referenceAssets);
+    this.city.fair?.prepare(this.referenceAssets);
     const hide = this.crowd.reference?.revealForWarmup();
     const dry = this.blood.revealForWarmup();
     this.farCars.prepare(
@@ -1755,14 +1908,16 @@ export class Game {
         ['motorcycle', sportBikeModel()],
       ]),
     );
+    dressWrecks(this.city, this.farCars.bodies);
+    this.farCars.bodies.clear();
     this.cullVehicles();
     const dismiss = this.rehearse();
-    await this.graphics.renderer.compileAsync(this.graphics.scene, this.graphics.camera);
+    await this.graphics.prepare(this.effects.headlights);
     report('light', 0.7);
     await painted();
     hide?.();
     dry();
-    this.graphics.render(0, this.position);
+    this.graphics.drawAll(this.position);
     dismiss();
     report('light', 1);
     requestAnimationFrame((time) => this.frame(time));
@@ -1907,6 +2062,7 @@ export class Game {
     }
     if (action === 'pause') {
       if (this.mapOpen) this.closeMap();
+      else if (!this.paused && this.fairDay.choosing) this.fairDay.dismiss();
       else this.togglePause();
       return;
     }
@@ -1919,6 +2075,16 @@ export class Game {
       return;
     }
     if (!this.started || this.paused || this.character.vitals.dead) return;
+    if (action === 'photo') {
+      this.fairDay.photograph();
+      return;
+    }
+    if (action === 'dodge' && this.fairDay.dismiss()) return;
+    if (action !== 'interact' && this.fairDay.action(action)) return;
+    if (this.fairDay.peaceful && !this.vehicle && !this.riding && NO_FIGHTING.has(action)) {
+      this.hud.toast('No fighting inside the walls of Lantern City.');
+      return;
+    }
     if (action === 'accept' && this.social.acceptInvite()) return;
     // A race is started from the driver's seat.
     if (
@@ -2469,7 +2635,8 @@ export class Game {
       this.missionCard.begin(
         coop.title,
         missionIcon(coop.id),
-        coop.objective,
+        // They have gathered to hear it: the card says what comes next.
+        (!coop.phase && coop.phases[1]) || coop.objective,
         this.net.crew?.team?.name.toUpperCase() ?? 'CREW MISSION',
       );
   }
@@ -2687,7 +2854,11 @@ export class Game {
       return;
     }
     if (!this.vehicle && this.crewPlay.interact()) return;
-    if (this.duel.interact() || this.hunt.interact()) return;
+    if (this.duel.interact() || this.hunt.interact() || this.pearl.interact()) return;
+    if (!this.vehicle && this.fairDay.interact()) {
+      if (this.fairDay.busy) this.input.clear();
+      return;
+    }
     if (
       !this.vehicle &&
       this.homes.interact(this.character.position, this.elapsed, this.cash, (text) =>
@@ -3479,7 +3650,7 @@ export class Game {
             )
           : null;
       const distance = car.position.distanceTo(eye);
-      horse.update(dt, distance > 34);
+      horse.update(dt, distance);
       if (horse.footfalls && distance < 70)
         this.audio.hoof(distance, Math.abs(car.speed), biomeAt(car.position) === 'city');
       if (horse.footfalls && distance < 60 && car.speed > 9 && Math.random() < 0.5)
@@ -3699,6 +3870,7 @@ export class Game {
       stash: (amount, reason) => this.stash(amount, reason),
       spend: (amount) => this.spend(amount),
       notify: (text) => this.hud.toast(text),
+      sparks: (at) => this.combat.effects.sparks(at, 0, 0.5, 4, 3.4),
       shared: this.sharedBank(),
     };
   }
@@ -3842,6 +4014,8 @@ export class Game {
     this.combat.update(dt);
     this.city.props.update(dt, this.focus);
     this.city.update(dt);
+    const eye = this.graphics.camera.position;
+    this.meadow.update(this.focus, eye.y - terrainHeight(eye.x, eye.z), this.elapsed);
     const recovering = this.started && this.handleDeath(dt);
     this.prompt = null;
     if (this.started && !recovering) {
@@ -3912,6 +4086,11 @@ export class Game {
           character.arsenal.dry = false;
           if (gunner) this.dryFire(character.arsenal.weapon);
         }
+      } else if (this.fairDay.busy) {
+        this.character.melee.reset();
+        this.character.vitals.update(dt, false);
+        this.character.arsenal.update(dt, false);
+        this.character.vitals.immunity = Math.max(this.character.vitals.immunity, 0.3);
       } else if (this.boarding.active) {
         this.character.melee.reset();
         this.character.arsenal.update(dt, false);
@@ -3936,6 +4115,7 @@ export class Game {
         const trigger =
           free &&
           !this.held &&
+          !this.fairDay.peaceful &&
           !this.character.vitals.dead &&
           (this.input.firing || this.input.has('KeyF'));
         // On the ground, blades and fists fight in timed blows; up a tree, a plain jab.
@@ -3980,7 +4160,10 @@ export class Game {
         ? null
         : this.session
           ? this.crewPlay.prompt()
-          : (this.race.practice.prompt() ?? this.duel.prompt() ?? this.hunt.prompt());
+          : (this.race.practice.prompt() ??
+            this.duel.prompt() ??
+            this.hunt.prompt() ??
+            this.pearl.prompt());
       const labPrompt =
         this.vehicle || this.riding ? null : (this.lab?.prompt(this.character.position) ?? null);
       this.prompt =
@@ -3994,6 +4177,7 @@ export class Game {
           : null) ??
         labPrompt ??
         (this.vehicle || this.riding ? null : this.ladderPrompt()) ??
+        this.fairDay.prompt() ??
         this.petPrompt() ??
         this.treePrompt();
       if (this.monsters.defeated > this.defeatedSeen) {
@@ -4071,6 +4255,8 @@ export class Game {
       this.race.update(dt);
       this.duel.update(dt);
       this.hunt.update(dt);
+      this.pearl.update(dt);
+      this.fairDay.update(dt);
       this.updateWaypoint(dt);
       if (this.net.coop) this.taxi.stop('Off duty for the job');
       this.taxi.update(dt, this.vehicle, this.graphics.camera);
@@ -4361,6 +4547,15 @@ export class Game {
         detail: at ? 'What you are hunting is round here.' : 'Press E here for a hunting contract.',
         ...(at ? { edge: true } : {}),
       });
+      const errand = this.pearl.target;
+      blips.push({
+        ...(errand ?? PEARL_START),
+        color: CREW_COLOR,
+        label: '★',
+        title: "The Dragon's Pearl",
+        detail: errand ? 'Where Mei needs you.' : 'Press E here to help Mei.',
+        ...(errand ? { edge: true } : {}),
+      });
     }
     const horse = this.myHorse();
     if (horse && horse !== this.vehicle)
@@ -4457,6 +4652,7 @@ export class Game {
       this.scoped = scoped;
       if (scoped) this.hud.scopeBreath(this.camera.breath, this.camera.holdingBreath);
     }
+    this.runFair(frozen ? 0 : dt);
     if (this.briefing.update(frozen ? 0 : dt)) {
       this.character.setFirstPerson(false);
       // Whatever is going on around them waits.
@@ -4499,7 +4695,10 @@ export class Game {
         right: 400,
         bottom: this.rack.open ? 160 : 120,
       });
-    else if (!frozen || this.graphics.needsRender) this.graphics.render(frozen ? 0 : dt, seen);
+    else if (!frozen || this.graphics.needsRender) {
+      this.graphics.render(frozen ? 0 : dt, seen);
+      this.fairDay.drawn();
+    }
     this.uiTimer += dt;
     this.saveTimer += dt;
     if (this.uiTimer > 0.1) {
@@ -4553,6 +4752,212 @@ export class Game {
     }
     requestAnimationFrame((next) => this.frame(next));
   }
+  // ----- the fair ----------------------------------------------------------------------------
+
+  /** The clock everything at the fair goes by. */
+  private get fairClock() {
+    return this.net.self ? this.net.clock : this.elapsed;
+  }
+  private readonly fairSound = new FairSound(() => this.audio.effectsOutput());
+  private readonly fairDay: FairDay;
+  private openFair() {
+    const game = this;
+    const pocket = readPocket();
+    const day = new FairDay(
+      {
+        scene: this.graphics.scene,
+        camera: this.graphics.camera,
+        canvas: this.graphics.renderer.domElement,
+        character: this.character,
+        input: this.input,
+        city: this.city,
+        fair: this.city.fair!,
+        sound: this.fairSound,
+        get clock() {
+          return game.fairClock;
+        },
+        get hour() {
+          return game.clockHour;
+        },
+        get cash() {
+          return game.cash;
+        },
+        get firstPerson() {
+          return game.camera.firstPerson;
+        },
+        get onFoot() {
+          const { character } = game;
+          return (
+            !game.vehicle &&
+            !game.riding &&
+            !game.boarding.active &&
+            !game.climb.active &&
+            !game.duel.active &&
+            !game.briefing.active &&
+            !character.vitals.dead &&
+            !character.tumble &&
+            !character.dive
+          );
+        },
+        get wanted() {
+          return game.wanted.level > 0;
+        },
+        get name() {
+          return game.session?.account.username ?? 'You';
+        },
+        spend: (amount) => this.spend(amount),
+        earn: (amount, reason) => this.earn(amount, reason),
+        toast: (text) => this.hud.toast(text),
+        banner: (title, detail, good) => this.hud.banner(title, detail, good ? 'good' : 'neutral'),
+        say: (name, seed, text, at) => {
+          if (this.dialogue.busy) return;
+          const body = bodyOf(seed);
+          this.dialogue.say(
+            {
+              name,
+              voice: { body, cast: body.toUpperCase(), seed: Math.abs(seed) % 1, urgent: false },
+              away: () => this.character.position.distanceTo(at),
+            },
+            text,
+          );
+        },
+        shake: (amount) => this.camera.shake(amount),
+        others: () => this.net.sitters(),
+        share: (what) => {
+          if (!this.session) {
+            if ('photo' in what) this.keepPhotos();
+          } else if ('photo' in what) this.net.send({ type: 'photo', photo: what.photo });
+          else this.net.send({ type: 'rocket', ...what.rocket });
+        },
+        save: () => localStorageSet(POCKET, JSON.stringify(pocket)),
+      },
+      pocket,
+    );
+    const guests = (this.net.guests = new Guests(this.city.fair!));
+    day.taken = (ride) => guests.taken(ride);
+    this.net.onPhotos = (photos, fresh) => {
+      const { wall } = this.city.fair!;
+      if (fresh) for (const photo of photos) wall?.settle(photo);
+      else {
+        this.hanging = photos;
+        wall?.fill(photos);
+      }
+    };
+    this.net.onRocket = (x, z, seed) =>
+      this.city.fair!.fireworks.launch(x, FAIR.elevation, z, seed);
+    day.onLeave = (angle) => {
+      this.camera.angle = angle;
+      this.camera.snap();
+    };
+    return day;
+  }
+  /** Pictures taken playing alone stay on this device. */
+  private keepPhotos() {
+    requestAnimationFrame(() => {
+      const own = this.city.fair?.wall?.photos.filter((photo) => photo.id > 0) ?? [];
+      localStorageSet(PHOTOS, JSON.stringify(own));
+    });
+  }
+  /** What the server had on the wall, for when the wall is ready. */
+  private hanging: Photo[] = [];
+  private photoWall(fair: NonNullable<City['fair']>) {
+    const { graphics } = this;
+    const wall = new PhotoWall(fair.group, {
+      renderer: graphics.renderer,
+      scene: graphics.scene,
+      relive: (photo, camera, draw) => {
+        const light = daylight(photo.hour);
+        const { visible } = this.character.mesh;
+        this.character.mesh.visible = false;
+        graphics.setDaylight(light);
+        fair.relive(photo.clock, camera, light.night);
+        draw();
+        this.character.mesh.visible = visible;
+        this.showTime(this.clockHour, true);
+        this.stageFair(0);
+      },
+    });
+    wall.fill(this.session ? this.hanging : readPhotos());
+    return wall;
+  }
+  private stageFair(dt: number) {
+    const { fair } = this.city;
+    if (!fair) return;
+    const { camera, night, pixelRatio, quality } = this.graphics;
+    fair.quality = quality;
+    fair.update(
+      dt,
+      this.fairClock,
+      camera,
+      this.clockHour,
+      night,
+      (innerHeight * pixelRatio) / (2 * Math.tan((camera.fov * Math.PI) / 360)),
+    );
+  }
+  /** Move the rides, put the player and the camera on theirs, and let the place be heard. */
+  private runFair(dt: number) {
+    const { fair } = this.city;
+    if (!fair) return;
+    if (this.character.vitals.dead || this.vehicle || this.riding) this.fairDay.cancel();
+    Waymark.quiet = this.fairDay.busy;
+    this.stageFair(dt);
+    if (dt > 0) this.fairDay.present(dt);
+    // Nobody walks about here with a gun in their hands.
+    if (
+      this.fairDay.peaceful &&
+      !meleeWeapon(this.character.arsenal.weapon) &&
+      !this.vehicle &&
+      !this.riding
+    )
+      this.character.equip(FISTS);
+    const p = this.position;
+    fair.wall?.update(dt, inFair(p, 10) && !this.fairDay.busy, this.graphics.night);
+    const eye = this.graphics.camera.position;
+    const near = Math.max(0, 1 - fairAway(eye) / 140);
+    const rides = [];
+    if (near > 0)
+      for (const ride of fair.rides.values()) {
+        const at = new THREE.Vector3(
+          FAIR.x + ride.info.x,
+          FAIR.elevation + 4,
+          FAIR.z + ride.info.z,
+        );
+        if (ride.id === 'coaster') ride.seats[0]!.getWorldPosition(at);
+        rides.push({
+          at,
+          effort: ride.effort,
+          thrill: ride.thrill,
+          fast: ride.id === 'coaster' ? fair.dragon.speed : 0,
+          distance: at.distanceTo(eye),
+        });
+      }
+    this.fairSound.update(
+      dt > 0 && near > 0 && this.save.data.sound,
+      near,
+      this.graphics.camera,
+      this.fairPlaces,
+      rides,
+      this.graphics.night,
+    );
+    const coop = this.net.coop;
+    fair.robbed =
+      this.pearl.robbed || (coop?.id === 'pearl' && coop.phase < coop.phases.length - 1);
+    // The dragon has its pearl back: the whole square goes up.
+    if (
+      this.pearl.dancing ||
+      (coop?.id === 'pearl' && coop.phase === coop.phases.length - 1 && !coop.brief)
+    )
+      fair.celebrate(dt);
+    fair.fireworks.onSound ??= (what, at, size) => {
+      if (this.save.data.sound)
+        this.fairSound.firework(what, at, size, at.distanceTo(this.graphics.camera.position));
+    };
+  }
+  private readonly fairPlaces = {
+    stage: new THREE.Vector3(FAIR.x + STAGE.x, FAIR.elevation + 3, FAIR.z + STAGE.z),
+    carousel: new THREE.Vector3(FAIR.x - 40, FAIR.elevation + 3, FAIR.z - 31),
+    park: new THREE.Vector3(FAIR.x - 72, FAIR.elevation + 1, FAIR.z - 50),
+  };
   /** The city's traffic with its drivers still at the wheel. */
   private drivenCars() {
     return this.traffic.drivers
@@ -4669,7 +5074,13 @@ export class Game {
     const lined = coop?.id === 'race' && !!target && distance2D(target, this.position) < 45;
     // A gate shows itself, and nobody can pick out a coat through a marker.
     const plain = coop?.marks?.some((m) => m.gate || m.prop === 'podium');
-    if (!target || lined || plain || coop?.brief) this.coopMark.hide();
+    // Nor does a place to be held or cleared need pointing out to whoever stands in it.
+    const held =
+      !!target && target.radius > 20 && distance2D(target, this.position) < target.radius;
+    // In the car they were to find, it has done its work.
+    const found =
+      !!coop?.car && !!target && !!this.vehicle && distance2D(target, this.position) < 3;
+    if (!target || lined || plain || held || found || coop?.brief) this.coopMark.hide();
     else
       this.coopMark.show(
         { x: target.x, y: this.city.groundAt(target.x, target.z, 50), z: target.z },

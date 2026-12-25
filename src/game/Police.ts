@@ -85,6 +85,14 @@ export class Wanted implements Trace {
     }
     return raised;
   }
+  /**
+   * An alarm that goes on ringing: they stay outside it, searching, at `stars` or more, but
+   * learn nothing new about where in there the player is.
+   */
+  ringing(stars: number) {
+    if (this.level < stars) this.report(stars);
+    this.unseen = Math.min(this.unseen, TRACE + 1);
+  }
   bump(stars = 1) {
     return this.report(Math.min(5, this.level + stars));
   }

@@ -1,4 +1,9 @@
+import { buildKingsLot, burn, darken, dressKingsLot } from './KingsLot.js';
+import { buildSalvageYard, type Wreck } from './Salvage.js';
 import { paintBrands } from './Brands.js';
+import type { Fairground } from './fair/Fairground.js';
+import { Lawn } from './fair/Lawn.js';
+import { FAIR, inFair } from '../../shared/fair.js';
 import type { Footprint } from '../core/Footprint.js';
 import type { VillageLot } from './MedievalVillage.js';
 import type { Bounds, Position2D, CityBlock, Building, Solid } from '../core/types.js';
@@ -88,6 +93,7 @@ const SURFACES: Partial<Record<string, [SurfaceName, number, number?]>> = {
   countryRoad: ['asphalt_02', 0.5],
   runway: ['asphalt_02', 0.4],
   tarmac: ['concrete_pavement', 0.4],
+  pavers: ['concrete_pavement', 0.6],
   roofing: ['bitumen', 0],
   marble: ['marble_01', 0.35],
   plaster: ['plastered_wall', 0],
@@ -160,9 +166,18 @@ export class City {
   /** Draws the scattered pieces once their models load (see world/Backcountry). */
   wilds: WildPlants | null = null;
   /** Detailed things drawn only within `range` of the player (the pizzeria's fittings). */
-  readonly nearby: { object: THREE.Object3D; x: number; z: number; range: number }[] = [];
+  readonly nearby: {
+    object: THREE.Object3D;
+    x: number;
+    z: number;
+    range: number;
+    /** Hidden nearer than this, where something finer stands in its place. */
+    beyond?: number;
+  }[] = [];
   /** Floors, stairs and roofs that can be stood on above the terrain. */
   readonly surfaces = new SurfaceWorld();
+  /** Lantern City, the walled fair south of the city (see world/fair). */
+  fair: Fairground | null = null;
   /** Pavements, lawns and plazas laid over the city's flat ground. */
   readonly paving = new Paving();
   /** Walls and slabs of hollow buildings, for bullets, cameras and sight lines. */
@@ -170,6 +185,10 @@ export class City {
   readonly rooms: Room[] = [];
   readonly venues: Venue[] = [];
   readonly countryRoads: Position2D[][] = [];
+  /** Flattened cars in the salvage yard, laid once there are cars to flatten. */
+  readonly wrecks: Wreck[] = [];
+  /** Plowed fields, where no wild grass grows. */
+  readonly sown: { x: number; z: number; w: number; d: number }[] = [];
   /** The Sundust Run's own roads (see RaceTrack): on the map, but no route leads over them. */
   readonly raceTracks: Position2D[][] = [];
   readonly landmarks: (Position2D & {
@@ -206,6 +225,25 @@ export class City {
       roofing: material(0x5d6062, { roughness: 0.95 }, { u: 4, v: 4 }),
       trim: material(0xd9d3c4, { roughness: 0.7 }),
       white: material(0xe6e2d6),
+      sheet: material(
+        0xa9b0b2,
+        { metalness: 0.45, roughness: 0.55, side: THREE.DoubleSide },
+        { u: 3, v: 3 },
+      ),
+      sheetOld: material(
+        0x8f5f42,
+        { metalness: 0.15, roughness: 0.95, side: THREE.DoubleSide },
+        { u: 3, v: 3 },
+      ),
+      sheetGreen: material(
+        0x6f8f80,
+        { metalness: 0.2, roughness: 0.75, side: THREE.DoubleSide },
+        { u: 3, v: 3 },
+      ),
+      rubber: material(0x1c1d1f, { roughness: 0.92 }),
+      craneYellow: material(0xd9a21f, { metalness: 0.2, roughness: 0.55 }),
+      crop: material(0xffffff, { vertexColors: true, roughness: 0.9, side: THREE.DoubleSide }),
+      roadPaint: material(0x9d9a90, { roughness: 1 }),
       yellow: material(0xe6b568),
       grass: material(0x6d8a56, { roughness: 1 }, { u: 3, v: 3 }),
       trunk: material(0x8b7360),
@@ -254,6 +292,12 @@ export class City {
         polygonOffsetFactor: -4,
         polygonOffsetUnits: -16,
       }),
+      // The fair's brick walks.
+      pavers: material(
+        0xd2a07c,
+        { roughness: 0.92, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -8 },
+        { u: 4, v: 4 },
+      ),
       dirt: material(0x8d7458, { roughness: 1, side: THREE.DoubleSide }, { u: 3, v: 3 }),
       glass: material(0xa9c4cf, {
         transparent: true,
@@ -398,19 +442,13 @@ export class City {
     this.batch.add(BOX, mat, x, y, z, w, h, d, rotation);
   }
   /** Paint on the ground: only its top can be seen, so only its top is drawn. */
-  private stripe(x: number, y: number, z: number, w: number, d: number, mat: THREE.Material) {
+  stripe(x: number, y: number, z: number, w: number, d: number, mat: THREE.Material) {
+    // Road paint is duller than anything else white: driven over, it never shines.
+    if (mat === this.materials.white) mat = this.materials.roadPaint;
     this.batch.add(STRIPE, mat, x, y + 0.01, z, w, 1, d);
   }
   /** Something flat laid on the ground, which is then walked and driven on. */
-  private slab(
-    x: number,
-    y: number,
-    z: number,
-    w: number,
-    h: number,
-    d: number,
-    mat: THREE.Material,
-  ) {
+  slab(x: number, y: number, z: number, w: number, h: number, d: number, mat: THREE.Material) {
     this.box(x, y, z, w, h, d, mat);
     this.paving.add(x, z, w, d, y + h / 2);
   }
@@ -425,12 +463,31 @@ export class City {
   clearPlants(x: number, z: number, radius: number) {
     const gone = this.vegetation.clearAround(x, z, radius);
     if (!gone.length) return;
-    const at = new Set(gone.map((p) => `${p.x},${p.z}`));
+    // To the millimeter: the middle of a box is not quite the number it was made from.
+    const spot = (px: number, pz: number) => `${Math.round(px * 1000)},${Math.round(pz * 1000)}`;
+    const at = new Set(gone.map((p) => spot(p.x, p.z)));
     for (let i = this.colliders.length - 1; i >= 0; i--) {
       const c = this.colliders[i]!;
-      if (c.minY === undefined && at.has(`${(c.minX + c.maxX) / 2},${(c.minZ + c.maxZ) / 2}`))
+      if (c.minY === undefined && at.has(spot((c.minX + c.maxX) / 2, (c.minZ + c.maxZ) / 2)))
         this.colliders.splice(i, 1);
     }
+  }
+  /** Take away the scattered rocks, logs and wild trees where `cleared` says so. */
+  clearWild(cleared: (p: Position2D) => boolean) {
+    const spot = (px: number, pz: number) => `${Math.round(px * 1000)},${Math.round(pz * 1000)}`;
+    const at = new Set<string>();
+    for (let i = this.wildPieces.length - 1; i >= 0; i--) {
+      const piece = this.wildPieces[i]!;
+      if (!cleared(piece)) continue;
+      at.add(spot(piece.x, piece.z));
+      this.wildPieces.splice(i, 1);
+    }
+    for (let i = this.colliders.length - 1; i >= 0; i--) {
+      const c = this.colliders[i]!;
+      if (c.minY === undefined && at.has(spot((c.minX + c.maxX) / 2, (c.minZ + c.maxZ) / 2)))
+        this.colliders.splice(i, 1);
+    }
+    return at.size;
   }
   /** Compatibility helper used by the region builder: a broadleaf tree of a given height. */
   tree(x: number, z: number, height: number) {
@@ -544,11 +601,13 @@ export class City {
           continue;
         }
         if (kind === 'salvage') {
-          this.salvageYard(x, z);
+          buildSalvageYard(this, x, z);
           continue;
         }
         if (kind === 'lot') {
-          this.gangLot(x, z);
+          buildKingsLot(this, x, z);
+          // Small corner buildings keep the block's street edges built up.
+          buildArchetype(this, 'walkup', x - 29, z + 29 + 18, 30, 16, 14, this.random);
           this.streetTrees(x, z, i);
           continue;
         }
@@ -804,6 +863,8 @@ export class City {
       }
   }
   streetlamp(x: number, z: number, side: number) {
+    // The walls of Lantern City stand where the last of them would.
+    if (inFair({ x, z }, 14)) return;
     this.props.add('lamp', x, z, side === 1 ? 0 : Math.PI);
     this.lamps.push({ x: x - side * 3, z, side });
   }
@@ -993,142 +1054,6 @@ export class City {
     });
     this.buildings.push({ x, z, width, depth, height: 10, kind: 'house' });
   }
-  /** Eastside Salvage: a fenced scrapyard of crushed cars, a crane and an office cabin. */
-  private salvageYard(x: number, z: number) {
-    const m = this.materials,
-      rng = this.random;
-    this.slab(x, 0.3, z, 106, 0.08, 106, m.dirt);
-    // Corrugated fence with a wide gate facing the street to the west.
-    const fence = (cx: number, cz: number, w: number, d: number) => {
-      this.box(cx, 1.6, cz, w, 3.2, d, m.corrugated);
-      this.colliders.push({
-        minX: cx - w / 2,
-        maxX: cx + w / 2,
-        minZ: cz - d / 2,
-        maxZ: cz + d / 2,
-      });
-    };
-    fence(x, z - 53, 106, 0.3);
-    fence(x, z + 53, 106, 0.3);
-    fence(x + 53, z, 0.3, 106);
-    fence(x - 53, z - 33, 0.3, 40);
-    fence(x - 53, z + 33, 0.3, 40);
-    const rust = [0x7a4a30, 0x5b6a72, 0x8c2f2a, 0x9a8a5a, 0x3e5a46, 0x6d6d6d].map((color) =>
-      material(color, { roughness: 0.85, metalness: 0.3 }),
-    );
-    // Stacks of flattened cars along the back and north edges.
-    for (let k = 0; k < 14; k++) {
-      const along = -44 + k * 6.6;
-      for (const [cx, cz, rot] of [
-        [x + 44, z + along, Math.PI / 2],
-        [x + along * 0.8, z - 44, 0],
-      ] as const) {
-        const layers = 2 + Math.floor(rng() * 3);
-        for (let layer = 0; layer < layers; layer++) {
-          const hull = rust[Math.floor(rng() * rust.length)];
-          this.box(
-            cx + (rng() - 0.5) * 0.6,
-            0.45 + layer * 0.9,
-            cz,
-            4.2,
-            0.85,
-            1.9,
-            hull,
-            rot + (rng() - 0.5) * 0.12,
-          );
-        }
-        // As long and wide as the cars in it, give or take how carelessly they are piled.
-        if (rot) this.solid(cx, cz, 2.6, 4.3);
-        else this.solid(cx, cz, 4.8, 2.2);
-      }
-    }
-    // Crane: lattice tower and boom.
-    this.box(x + 30, 9, z + 30, 1.4, 18, 1.4, m.yellow);
-    this.box(x + 22, 18, z + 30, 18, 0.9, 0.9, m.yellow);
-    this.box(x + 14, 14, z + 30, 0.08, 8, 0.08, m.dark);
-    this.box(x + 14, 9.6, z + 30, 2.2, 0.5, 2.2, m.dark);
-    this.solid(x + 30, z + 30, 1.4, 1.4);
-    // Office cabin with a sign.
-    this.box(x - 34, 1.5, z - 36, 10, 3, 5, this.facades.paintedBrick);
-    this.box(x - 34, 3.1, z - 36, 10.4, 0.2, 5.4, m.dark);
-    this.colliders.push({ minX: x - 39, maxX: x - 29, minZ: z - 38.5, maxZ: z - 33.5 });
-    this.addSign('EASTSIDE SALVAGE', '#ffd08a', x - 53.4, 4.4, z, 18, 2, -Math.PI / 2);
-    this.box(x - 53.4, 2, z - 9.5, 0.3, 4, 0.3, m.metal);
-    this.box(x - 53.4, 2, z + 9.5, 0.3, 4, 0.3, m.metal);
-    // Drop-off pad marked on the ground.
-    this.stripe(x - 20, 0.36, z, 12, 12, m.yellow);
-    this.box(x - 20, 0.37, z, 11, 0.02, 11, m.dirt);
-  }
-  /** A gang-held basketball lot: graffiti wall, burning barrels, old couches. */
-  private gangLot(x: number, z: number) {
-    const m = this.materials;
-    this.slab(x, 0.31, z, 70, 0.06, 70, m.road);
-    this.stripe(x, 0.35, z, 30, 0.15, m.white);
-    this.stripe(x, 0.35, z, 0.15, 50, m.white);
-    for (const dz of [-24, 24]) {
-      this.box(x, 2, z + dz, 0.2, 4, 0.2, m.metal);
-      this.box(x, 3.6, z + dz - Math.sign(dz) * 0.5, 1.8, 1.1, 0.08, m.white);
-      this.colliders.push({ minX: x - 0.1, maxX: x + 0.1, minZ: z + dz - 0.1, maxZ: z + dz + 0.1 });
-    }
-    // Graffiti wall along the back of the lot.
-    this.box(x + 36, 2.5, z, 1, 5, 72, this.facades.redBrick);
-    this.addSign('KINGS', '#c77dd6', x + 35.4, 2.6, z - 12, 14, 3, -Math.PI / 2);
-    this.addSign('PH 6TH ST', '#7de0c2', x + 35.4, 2.2, z + 16, 10, 2, -Math.PI / 2);
-    this.colliders.push({ minX: x + 35.5, maxX: x + 36.5, minZ: z - 36, maxZ: z + 36 });
-    // Chain-link fence posts and rails along the street sides, leaving gaps to walk in.
-    for (let k = -34; k <= 34; k += 4) {
-      if (Math.abs(k) < 8) continue;
-      this.box(x + k, 1.5, z - 35, 0.08, 3, 0.08, m.metal);
-      this.box(x - 35, 1.5, z + k, 0.08, 3, 0.08, m.metal);
-    }
-    for (const side of [-1, 1]) {
-      this.box(x + side * 21, 2.9, z - 35, 26, 0.06, 0.06, m.metal);
-      this.box(x - 35, 2.9, z + side * 21, 0.06, 0.06, 26, m.metal);
-    }
-    const fire = material(0xff8a2a, { emissive: 0xff6a10, emissiveIntensity: 3 });
-    fire.userData.noShadow = true;
-    for (const [dx, dz] of [
-      [-18, -18],
-      [20, 14],
-      [-6, 22],
-    ]) {
-      this.batch.add(CYLINDER, m.metal, x + dx, 0.9, z + dz, 0.45, 1.2, 0.45);
-      this.batch.add(new THREE.ConeGeometry(0.4, 0.9, 7), fire, x + dx, 1.9, z + dz);
-      this.colliders.push({
-        minX: x + dx - 0.45,
-        maxX: x + dx + 0.45,
-        minZ: z + dz - 0.45,
-        maxZ: z + dz + 0.45,
-      });
-    }
-    this.furniture.add({
-      name: 'Sofa_01',
-      x: x + 28,
-      y: 0.33,
-      z: z - 4,
-      angle: -Math.PI / 2,
-      width: 2.2,
-    });
-    this.furniture.add({
-      name: 'sofa_03',
-      x: x + 26,
-      y: 0.33,
-      z: z + 6,
-      angle: -Math.PI / 2 - 0.3,
-      width: 2,
-    });
-    this.furniture.add({
-      name: 'wooden_crate_01',
-      x: x - 22,
-      y: 0.33,
-      z: z + 26,
-      angle: 0.4,
-      width: 1,
-    });
-    this.furniture.add({ name: 'Barrel_01', x: x + 30, y: 0.33, z: z + 28, angle: 0, height: 1 });
-    // Small corner buildings keep the block's street edges built up.
-    buildArchetype(this, 'walkup', x - 29, z + 29 + 18, 30, 16, 14, this.random);
-  }
   private policeStation(x: number, z: number) {
     const m = this.materials,
       h = 14;
@@ -1230,7 +1155,7 @@ export class City {
     });
   }
   /** Something nobody gets through, `w` by `d` meters around a point. */
-  private solid(x: number, z: number, w: number, d: number) {
+  solid(x: number, z: number, w: number, d: number) {
     this.colliders.push({ minX: x - w / 2, maxX: x + w / 2, minZ: z - d / 2, maxZ: z + d / 2 });
   }
   /** Shadow-only scenery cells; only those near the player are drawn into the shadow map. */
@@ -1245,6 +1170,8 @@ export class City {
     return [this.detail, this.stock, this.ironwork, this.distant, this.airfield];
   }
   updateVisibility(focus: Position2D) {
+    // A little of what lies ahead, every frame.
+    for (const batch of this.cellBatches) if (batch.advance()) break;
     if (Math.hypot(focus.x - this.shownAround.x, focus.z - this.shownAround.z) < 12) return;
     this.shownAround = { x: focus.x, z: focus.z };
     // Venue fittings, ironwork, furniture, the far ranges' rocks and trees: only the cells in sight.
@@ -1252,8 +1179,10 @@ export class City {
     this.furniture.show(focus);
     this.vegetation.show(focus);
     this.wilds?.show(focus);
-    for (const entry of this.nearby)
-      entry.object.visible = Math.hypot(entry.x - focus.x, entry.z - focus.z) < entry.range;
+    for (const entry of this.nearby) {
+      const away = Math.hypot(entry.x - focus.x, entry.z - focus.z);
+      entry.object.visible = away < entry.range && away >= (entry.beyond ?? 0);
+    }
     // The sun's shadow box is 230 m wide; low sunset light reaches a little further.
     for (const caster of this.shadowCasters)
       caster.mesh.visible =
@@ -1261,10 +1190,12 @@ export class City {
   }
   /** Animated scenery. */
   update(dt: number) {
+    burn(dt);
     for (const rotor of this.turbines) rotor.rotation.z -= dt * 0.9;
   }
   /** Lit windows, as much as it is night (0 to 1). */
   setNight(night: number) {
+    darken(night);
     for (const mat of [
       ...Object.values(this.facades),
       this.materials.facadeBrick,
@@ -1278,6 +1209,7 @@ export class City {
    * goods, apply surface photos, and place furniture. Geometry is already built.
    */
   dress(assets: WorldAssets) {
+    this.fair?.dress();
     const image = (name: SurfaceName, map: 'diff' | 'nor_gl' = 'diff') =>
       (assets.texture(name, map)?.image as CanvasImageSource | undefined) ?? null;
     const photos: Record<FacadeName, SurfaceName> = {
@@ -1291,7 +1223,8 @@ export class City {
     (Object.keys(FACADE_STYLES) as FacadeName[]).forEach((name, index) => {
       const maps = paintFacade(
         FACADE_STYLES[name],
-        image(photos[name]),
+        // The concrete's photo is near black: its joints are used, and plaster's mottling.
+        image(name === 'concrete' ? 'plastered_wall' : photos[name]),
         image(photos[name], 'nor_gl'),
         100 + index,
       );
@@ -1340,6 +1273,13 @@ export class City {
       if (['stone', 'plaster', 'marble', 'concreteFloor', 'stair'].includes(key))
         mat.color.setHex(tint);
     }
+    // The facade's photo is of near-black slabs: pale limestone takes its joints and none of
+    // its color, which comes from weathered plaster.
+    const { stone, plaster } = this.materials;
+    stone.map = plaster.map;
+    // Weather on the salvage yard's iron, from the same photo.
+    for (const key of ['sheet', 'sheetOld', 'sheetGreen']) this.materials[key].map = plaster.map;
+    dressKingsLot((mat, name, relief) => assets.apply(mat, name, relief));
     assets.apply(this.materials.road, 'asphalt_02', 0.6);
     this.materials.road.color.setHex(0xb8bcc2);
     const species = ['broadleaf', 'conifer', 'palm', 'shrub'] as const;
@@ -1358,10 +1298,12 @@ export class City {
     }
     this.furniture.build(this.scene, assets);
     if (this.terrainMaterial) dressTerrain(this.terrainMaterial, assets);
+    Lawn.prepare(assets);
   }
   district(position: Position2D) {
     if (Math.hypot(position.x - SUBURB.x, position.z - SUBURB.z) < SUBURB.radius)
       return SUBURB.name;
+    if (inFair(position, 6)) return FAIR.name;
     const wilds = wildsName(position);
     if (wilds) return wilds;
     const biome = biomeAt(position);
@@ -1376,8 +1318,8 @@ export class City {
       }[biome];
     if (position.x < -470) return 'OCEAN DRIVE';
     if (position.z < -200 && position.x < 200) return 'DOWNTOWN';
-    if (position.x > 280) return 'EASTSIDE';
     if (position.z > 270) return 'PALM HEIGHTS';
+    if (position.x > 280) return 'EASTSIDE';
     return 'BAY QUARTER';
   }
 }

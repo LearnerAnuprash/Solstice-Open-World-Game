@@ -1,7 +1,8 @@
+import { dressVaultDoor, fitVault, vaultFrame } from './Vault.js';
 import * as THREE from 'three';
 import type { City } from './City.js';
+import { buildPortico } from './Portico.js';
 import { InteriorBuilder, type Rect } from './Interiors.js';
-import { PRISM } from './Architecture.js';
 import { fitClothes, fitGunShop, fitGunStall, fitStore, type ArmsSpot } from './ShopFloors.js';
 import type { Position2D, Solid, Bounds } from '../core/types.js';
 
@@ -96,7 +97,7 @@ export function buildBank(city: City, cx: number, cz: number): Venue {
   b.wallZ(hall.minX, hall.minZ, hall.maxZ, 0, roof, m.plaster, m.stone, -1, [], 0.6);
   b.wallZ(hall.maxX, hall.minZ, hall.maxZ, 0, roof, m.plaster, m.stone, 1, [], 0.6);
   b.slab(
-    { minX: hall.minX - 1.5, maxX: hall.maxX + 1.5, minZ: hall.minZ - 1.5, maxZ: hall.maxZ + 4 },
+    { minX: hall.minX - 1.5, maxX: hall.maxX + 1.5, minZ: hall.minZ - 1.5, maxZ: hall.maxZ + 0.9 },
     roof + 0.4,
     m.roofing,
     m.stone,
@@ -107,27 +108,23 @@ export function buildBank(city: City, cx: number, cz: number): Venue {
   for (let x = -15; x <= 15; x += 7.5)
     for (let z = -10; z <= 10; z += 6.5) b.light(cx + x, ceiling, cz + z, 3.2, 1.1, m.lightPanel);
   city.batch.add(BOX, m.plaster, cx, ceiling + 0.25, cz, 40, 0.5, 30);
-  // Portico columns and pediment.
-  for (const dx of [-13, -8, -3, 3, 8, 13]) {
-    city.batch.add(
-      new THREE.CylinderGeometry(0.62, 0.72, ceiling - floor, 16),
-      m.stone,
-      cx + dx,
-      floor + (ceiling - floor) / 2,
-      cz + 17.4,
-    );
-    b.block(cx + dx - 0.9, cx + dx + 0.9, floor, floor + 0.4, cz + 16.5, cz + 18.3, m.stone);
+  const columns = [-13, -8, -3, 3, 8, 13];
+  buildPortico(city, {
+    x: cx,
+    front: cz + 19,
+    back: cz + 15.3,
+    floor,
+    top: ceiling,
+    half: 15,
+    columns,
+  });
+  for (const dx of columns)
     city.colliders.push({
       minX: cx + dx - 0.6,
       maxX: cx + dx + 0.6,
       minZ: cz + 16.8,
       maxZ: cz + 18,
     });
-  }
-  b.block(cx - 15, cx + 15, ceiling, ceiling + 1.6, cz + 15.3, cz + 19, m.stone, false);
-  const pediment = PRISM.clone().rotateY(Math.PI / 2);
-  city.batch.add(pediment, m.stone, cx, ceiling + 2.8, cz + 17.2, 30, 2.4, 1.8);
-  pediment.dispose();
   // Teller counter with a gate at the east end; glass screens above it.
   const counterZ = cz - 5;
   b.block(cx - 17, cx + 11.5, floor, floor + 1.15, counterZ - 0.5, counterZ + 0.5, m.wood);
@@ -275,9 +272,9 @@ export function buildBank(city: City, cx: number, cz: number): Venue {
   });
   // The vault room behind the hall.
   const vault = { minX: cx - 6, maxX: cx + 6, minZ: cz - 25, maxZ: hall.minZ };
-  b.wallX(vault.minZ, vault.minX, vault.maxX, 0, floor + 4, m.vault, m.stone, -1, [], 0.8);
-  b.wallZ(vault.minX, vault.minZ, vault.maxZ, 0, floor + 4, m.vault, m.stone, -1, [], 0.8);
-  b.wallZ(vault.maxX, vault.minZ, vault.maxZ, 0, floor + 4, m.vault, m.stone, 1, [], 0.8);
+  b.wallX(vault.minZ, vault.minX, vault.maxX, 0, floor + 4, m.plaster, m.stone, -1, [], 0.8);
+  b.wallZ(vault.minX, vault.minZ, vault.maxZ, 0, floor + 4, m.plaster, m.stone, -1, [], 0.8);
+  b.wallZ(vault.maxX, vault.minZ, vault.maxZ, 0, floor + 4, m.plaster, m.stone, 1, [], 0.8);
   b.slab(
     { minX: vault.minX, maxX: vault.maxX, minZ: vault.minZ, maxZ: vault.maxZ - 0.3 },
     floor,
@@ -292,23 +289,40 @@ export function buildBank(city: City, cx: number, cz: number): Venue {
     [],
     0.4,
   );
-  city.batch.add(BOX, m.vault, cx, floor + 3.98, cz - 20, 12, 0.04, 10);
-  b.light(cx, floor + 3.95, cz - 20, 5, 0.5, m.lightPanel);
+  city.batch.add(BOX, m.plaster, cx, floor + 3.98, cz - 20, 12, 0.04, 10);
+  for (const z of [-23, -19, -17]) b.light(cx, floor + 3.86, cz + z, 3.6, 0.16, m.lightPanel);
   const cash: { x: number; y: number; z: number }[] = [];
   for (const side of [-1, 1]) {
     b.block(
       cx + side * 5.6 - 0.4,
       cx + side * 5.6 + 0.4,
       floor,
-      floor + 2.4,
+      floor + 3,
       cz - 24,
       cz - 16.5,
       m.metal,
     );
-    for (const z of [-23, -20.5, -18]) cash.push({ x: cx + side * 4.7, y: floor + 1.1, z: cz + z });
+    // The bench under the money.
+    b.block(
+      cx + side * 4.775 - 0.425,
+      cx + side * 4.775 + 0.425,
+      floor,
+      floor + 1.03,
+      cz - 24,
+      cz - 16.5,
+      m.metal,
+    );
+    for (const z of [-23, -20.5, -18])
+      cash.push({ x: cx + side * 4.7, y: floor + 1.07, z: cz + z });
   }
   b.block(cx - 1.4, cx + 1.4, floor, floor + 0.9, cz - 23.2, cz - 22, m.metal);
   b.room(vault, floor, floor + 4);
+  const fittings = fitVault(cx, floor, cz);
+  const frame = vaultFrame();
+  frame.position.set(cx, floor, hall.minZ - 0.4);
+  city.scene.add(fittings, frame);
+  city.nearby.push({ object: fittings, x: cx, z: cz - 20, range: 60 });
+  city.nearby.push({ object: frame, x: cx, z: cz - 15, range: 90 });
   // Round vault door, hinged on its west edge. Animated by the heist system.
   const door = new THREE.Group();
   const disc = new THREE.Mesh(
@@ -336,6 +350,7 @@ export function buildBank(city: City, cx: number, cz: number): Venue {
     pin.position.set(1.65 + Math.cos(a) * 1.45, Math.sin(a) * 1.45, 0.05);
     door.add(pin);
   }
+  dressVaultDoor(door, 1.65);
   door.position.set(cx - 1.65, floor + 1.75, hall.minZ + 0.1);
   city.scene.add(door);
   const collider = {
@@ -369,7 +384,7 @@ export function buildBank(city: City, cx: number, cz: number): Venue {
     hollow: true,
   });
   const name = 'SOLSTICE BANK';
-  city.addSign(name, '#f4e6ad', cx, ceiling + 0.8, cz + 19.05, 14, 1.3, 0);
+  city.addSign(name, '#f4e6ad', cx, ceiling + 1.04, cz + 19.05, 11, 1.02, 0);
   return {
     id: 'bank',
     kind: 'bank',

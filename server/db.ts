@@ -3,6 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { ECONOMY, LEGACY_OUTFIT, type Appearance, type Progress } from '../shared/protocol.ts';
+import { PHOTO_WALL, parsePhoto, type Photo } from '../shared/fair.ts';
 import { emailKey } from '../shared/email.ts';
 
 export interface UserRow {
@@ -158,6 +159,14 @@ export class Store {
         horse TEXT PRIMARY KEY,
         user_id INTEGER NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
         bought_at INTEGER NOT NULL
+      );
+      -- Photographs on the fair's wall, as descriptions of what was in front of the lens (JSON,
+      -- see shared/fair.ts). Only as many as hang there are kept.
+      CREATE TABLE IF NOT EXISTS fair_photos (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        photo TEXT NOT NULL,
+        taken_at INTEGER NOT NULL
       );
       -- Teams (see shared/teams.ts): a name belongs to whoever registered it first.
       CREATE TABLE IF NOT EXISTS teams (
@@ -469,6 +478,32 @@ export class Store {
     now = Date.now(),
   ) {
     return this.buyDeed('homes', 'lot', userId, lot, progress, appearance, now);
+  }
+  /** The photographs on the fair's wall, the newest first, each with its taker's player name. */
+  photos(): Photo[] {
+    return this.db
+      .prepare(
+        'SELECT fair_photos.id AS id, fair_photos.photo AS photo, profiles.name AS name FROM fair_photos JOIN profiles ON profiles.user_id = fair_photos.user_id ORDER BY fair_photos.id DESC LIMIT ?',
+      )
+      .all(PHOTO_WALL)
+      .flatMap((row) => {
+        const photo = parsePhoto(JSON.parse(String(row.photo)));
+        return photo ? [{ ...photo, id: Number(row.id), by: String(row.name) }] : [];
+      });
+  }
+  /** Hang one more, and take down whatever no longer fits. Returns its number. */
+  addPhoto(userId: number, photo: Omit<Photo, 'id' | 'by'>, now = Date.now()) {
+    const id = Number(
+      this.db
+        .prepare('INSERT INTO fair_photos (user_id, photo, taken_at) VALUES (?, ?, ?)')
+        .run(userId, JSON.stringify(photo), now).lastInsertRowid,
+    );
+    this.db
+      .prepare(
+        'DELETE FROM fair_photos WHERE id NOT IN (SELECT id FROM fair_photos ORDER BY id DESC LIMIT ?)',
+      )
+      .run(PHOTO_WALL);
+    return id;
   }
   /** Every owned horse and its owner's player name. */
   horses(): { horse: string; owner: string }[] {

@@ -6,7 +6,7 @@ import { impactDamage } from '../game/Vitals.js';
 import { terrainHeight } from '../world/Terrain.js';
 import type { City } from '../world/City.js';
 import type { Vehicle } from './Vehicle.js';
-import { Animal } from './animals/Animal.js';
+import { Animal, Fidget } from './animals/Animal.js';
 import { ANIMALS } from './Horse.js';
 import {
   WILD,
@@ -55,6 +55,7 @@ interface Shown {
   alert: boolean;
   call: number;
   rammed: number;
+  fidget: Fidget;
 }
 interface Sighting {
   x: number;
@@ -178,6 +179,7 @@ export class Wildlife implements WildTargets {
         alert: false,
         call: 4 + Math.random() * 20,
         rammed: 0,
+        fidget: new Fidget(beast.kind),
       };
       this.shown.set(beast.i, shown);
     }
@@ -218,13 +220,23 @@ export class Wildlife implements WildTargets {
       shown.attack = shown.attack >= 1 ? 0 : Math.min(1, shown.attack + dt * 1.6);
     if (remote) beast.windup = Math.max(0, beast.windup - dt);
     const alert = beast.act === WildAct.alert || beast.act === WildAct.attack;
-    animal.setPlain(distance > 26 + animal.leg * beast.scale * 12);
+    animal.setDistance(distance);
+    const { act } = beast;
+    // A dog or a cat sits up; the rest lie down when they rest.
+    const resting = act === WildAct.sit && beast.kind !== 'dog';
+    const lies = resting && (beast.kind !== 'cat' || beast.i % 2 === 0);
     animal.update(dt, {
       speed: down ? 0 : beast.speed,
       turn: shown.turn,
       slope: down ? 0 : shown.slope,
       graze: beast.act === WildAct.graze,
-      sit: beast.act === WildAct.sit || (beast.act === WildAct.happy && beast.speed < 0.2),
+      sit: (act === WildAct.sit && !lies) || (act === WildAct.happy && beast.speed < 0.2),
+      lie: lies && !down,
+      stalk: beast.kind === 'lion' && alert && beast.speed < 4 && !shown.attack,
+      gesture: shown.fidget.update(
+        dt,
+        !down && beast.speed < 0.2 && act === WildAct.stand && !shown.attack,
+      ),
       happy: beast.act === WildAct.happy || shown.pleased > 0,
       alert,
       attack: shown.attack,
@@ -236,6 +248,8 @@ export class Wildlife implements WildTargets {
     const roused = alert && !shown.alert;
     shown.alert = alert;
     if ((!roused && shown.call > 0) || distance > 170) return;
+    // Heard and seen: the head goes up with it.
+    if (!roused && beast.speed < 0.2 && act === WildAct.stand) shown.fidget.start('call');
     shown.call = 14 + Math.random() * 30;
     const { sounds } = this;
     if (!sounds) return;

@@ -10,6 +10,8 @@ import type { AudioEngine } from './AudioEngine.js';
 import type { Shifts } from './Shifts.js';
 import { LINES, pick } from './Dialogue.js';
 import { ECONOMY, type BankView } from '../../shared/protocol.js';
+import { angleDelta } from '../core/math.js';
+import { DrillRig } from '../world/Vault.js';
 import { dollars } from '../core/format.js';
 
 export interface Prompt {
@@ -30,6 +32,8 @@ export interface HeistContext {
   stash: (amount: number, reason: string) => void;
   spend: (amount: number) => boolean;
   notify: (text: string) => void;
+  /** Hot metal flying off something being cut. */
+  sparks: (at: THREE.Vector3) => void;
   /** Online: the vault as the server has it, the same for everyone. */
   shared: SharedBank | null;
 }
@@ -65,9 +69,11 @@ interface BankState {
   opened: boolean;
   openedAt: number;
   stacks: { mesh: THREE.Group; taken: boolean }[];
-  rig: THREE.Group;
+  rig: DrillRig;
 }
 
+/** Where the drill goes in: right of the door's middle and up from the floor, m. */
+const RIG = { x: 1.02, y: 1.34 };
 const STORE_COOLDOWN = 240;
 const BANK_RESET = 600;
 export const SUPPLIES_PRICE = 200;
@@ -116,18 +122,22 @@ export class Heists {
   }
   private prepareBank(venue: Venue): BankState {
     const vault = venue.vault!;
-    const paper = new THREE.MeshStandardMaterial({ color: 0x6f9a62, roughness: 0.85 });
+    const paper = new THREE.MeshStandardMaterial({ color: 0x71836a, roughness: 0.9 });
     const band = new THREE.MeshStandardMaterial({ color: 0xe9e1c8, roughness: 0.7 });
-    // Sixteen banded bundles per stack, merged so a stack costs two draw calls.
+    // Strapped bundles, piled a little unevenly, merged so a stack costs two draw calls.
     const bricks: THREE.BufferGeometry[] = [],
       ties: THREE.BufferGeometry[] = [];
-    for (let layer = 0; layer < 4; layer++)
-      for (let k = 0; k < 4; k++) {
-        const x = (k % 2) * 0.38 - 0.19,
-          y = layer * 0.095 + 0.045,
-          z = Math.floor(k / 2) * 0.18 - 0.09;
-        bricks.push(new THREE.BoxGeometry(0.36, 0.09, 0.16).translate(x, y, z));
-        ties.push(new THREE.BoxGeometry(0.06, 0.095, 0.165).translate(x, y, z));
+    for (let layer = 0; layer < 7; layer++)
+      for (let k = 0; k < 16; k++) {
+        if (layer === 6 && k % 5 === 1) continue;
+        const nudge = Math.sin(layer * 7.3 + k * 3.1) * 0.006;
+        const x = (k % 4) * 0.178 - 0.267 + nudge,
+          y = layer * 0.05 + 0.025,
+          z = Math.floor(k / 4) * 0.086 - 0.129 + nudge * 0.5;
+        const turned = (geometry: THREE.BufferGeometry) =>
+          geometry.rotateY(nudge * 6).translate(x, y, z);
+        bricks.push(turned(new THREE.BoxGeometry(0.17, 0.046, 0.076)));
+        ties.push(turned(new THREE.BoxGeometry(0.036, 0.049, 0.079)));
       }
     const bundle = mergeGeometries(bricks)!,
       strap = mergeGeometries(ties)!;
@@ -141,30 +151,10 @@ export class Heists {
       this.scene.add(group);
       return { mesh: group, taken: false };
     });
-    // A drill rig clamped to the vault door while drilling.
-    const rig = new THREE.Group();
-    const metal = new THREE.MeshStandardMaterial({
-      color: 0xd9a227,
-      roughness: 0.5,
-      metalness: 0.3,
-    });
-    const dark = new THREE.MeshStandardMaterial({
-      color: 0x2b2f33,
-      roughness: 0.6,
-      metalness: 0.5,
-    });
-    const body = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.32, 0.55), metal);
-    const bit = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.03, 0.03, 0.4, 8).rotateX(Math.PI / 2),
-      dark,
-    );
-    bit.position.z = -0.45;
-    const stand = new THREE.Mesh(new THREE.BoxGeometry(0.06, 1.3, 0.06), dark);
-    stand.position.set(0, -0.8, 0.1);
-    rig.add(body, bit, stand);
-    rig.position.set(venue.x + 0.55, vault.hinge.y + 0.1, vault.hinge.z + 0.85);
-    rig.visible = false;
-    this.scene.add(rig);
+    // Clamped to the vault door beside its wheel, by the lock.
+    const rig = new DrillRig(RIG.y);
+    rig.group.position.set(venue.x + RIG.x, vault.keypad.y + RIG.y, vault.hinge.z + 0.31);
+    this.scene.add(rig.group);
     return {
       venue,
       staff: [],
@@ -383,7 +373,7 @@ export class Heists {
     );
     if (!inside) {
       bank.drilling = false;
-      bank.rig.visible = bank.drill > 0 && !bank.opened;
+      bank.rig.group.visible = bank.drill > 0 && !bank.opened;
       this.audio.loop('drill', 0);
       return null;
     }
@@ -398,8 +388,8 @@ export class Heists {
       Math.abs(player.y - keypad.y) < 1.2;
     bank.drilling = atKeypad && !bank.opened && context.holdingInteract;
     this.audio.loop('drill', bank.drilling ? 1 : 0);
-    bank.rig.visible = !bank.opened && (bank.drilling || bank.drill > 0);
-    bank.rig.children[1].rotation.z += dt * 40;
+    bank.rig.group.visible = !bank.opened && (bank.drilling || bank.drill > 0);
+    this.work(bank, dt, context, bank.drilling);
     if (bank.drilling) {
       if (!bank.alarm) {
         this.raiseAlarm();
@@ -411,7 +401,7 @@ export class Heists {
         bank.openedAt = context.elapsed;
         vault.collider.enabled = false;
         vault.solid.enabled = false;
-        bank.rig.visible = false;
+        bank.rig.group.visible = false;
         this.audio.loop('drill', 0);
         this.wanted.report(4);
         context.notify('The vault is open. Grab the cash.');
@@ -473,8 +463,8 @@ export class Heists {
     const busy = !!view.driller;
     this.drilling = atKeypad && shared.onJob && !shared.driller && context.holdingInteract;
     bank.drilling = busy || this.drilling;
-    bank.rig.visible = !view.open && (bank.drilling || view.drill > 0);
-    if (bank.drilling) bank.rig.children[1].rotation.z += dt * 40;
+    bank.rig.group.visible = !view.open && (bank.drilling || view.drill > 0);
+    this.work(bank, dt, context, this.drilling);
     this.audio.loop('drill', bank.drilling && away < 45 ? 1 - away / 45 : 0);
     if (this.drilling) return { text: 'Drilling the vault lock', progress: view.drill };
     if (!atKeypad || view.open) return null;
@@ -492,6 +482,35 @@ export class Heists {
           progress: view.drill || undefined,
         };
   }
+  /** The drill at work, and this player's hands on it when it is theirs. */
+  private work(bank: BankState, dt: number, context: HeistContext, mine: boolean) {
+    const { rig } = bank;
+    if (!rig.group.visible) return;
+    rig.update(dt, bank.drill, bank.drilling);
+    if (!bank.drilling) return;
+    const at = rig.group.position;
+    this.cutting += dt;
+    if (this.cutting > 0.07) {
+      this.cutting = 0;
+      context.sparks(this.toTarget.set(at.x, at.y, at.z + 0.03));
+    }
+    const { character } = context;
+    if (!mine || character.speed > 1) return;
+    // Up to it, square to the door, and both hands on.
+    const step = Math.min(1, dt * 7);
+    character.position.x += (at.x + 0.06 - character.position.x) * step;
+    character.position.z += (at.z + 0.86 - character.position.z) * step;
+    character.angle += angleDelta(character.angle, 0) * step;
+    character.mesh.rotation.y = character.angle;
+    const { avatar } = character;
+    if (!avatar || Math.hypot(character.position.x - at.x, character.position.z - at.z) > 1.1)
+      return;
+    for (const side of ['l', 'r'] as const) {
+      (side === 'l' ? rig.left : rig.right).getWorldPosition(this.toTarget);
+      avatar.reach(side, this.toTarget, this.forward.set(side === 'l' ? -0.6 : 0.6, -0.8, 0.2));
+    }
+  }
+  private cutting = 0;
   /** Every stack together is one bank job's take. */
   get stackValue() {
     return Math.floor(ECONOMY.bankTake / Math.max(1, this.bank?.stacks.length ?? 1));

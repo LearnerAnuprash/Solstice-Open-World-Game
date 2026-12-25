@@ -297,6 +297,61 @@ export class GameRenderer {
     this.composer.setPixelRatio(this.renderer.getPixelRatio());
     this.composer.setSize(innerWidth, innerHeight);
   }
+  /**
+   * Make every shader and send every texture in the scene to the graphics card, seen yet or
+   * not, so that nothing stalls the game when it first comes into view.
+   */
+  async prepare(headlights: THREE.Object3D) {
+    const { renderer, scene, camera } = this;
+    // A shader is made for where it draws to: at High that is the composer's own image, and
+    // shaders made for the screen would all be made again on first sight.
+    const target = renderer.getRenderTarget(),
+      driving = headlights.visible;
+    // It is made for a number of lights as well, and a car's lamps are only there while
+    // driving: once with them and once without, or getting out would make them all again.
+    for (const lit of [!driving, driving]) {
+      headlights.visible = lit;
+      if (this.quality === 'high') renderer.setRenderTarget(this.composer.readBuffer);
+      const made = renderer.compileAsync(scene, camera);
+      renderer.setRenderTarget(target);
+      headlights.visible = driving;
+      await made;
+    }
+    const textures = new Set<THREE.Texture>();
+    scene.traverse((object) => {
+      const { material } = object as Partial<THREE.Mesh>;
+      for (const one of Array.isArray(material) ? material : material ? [material] : [])
+        for (const value of Object.values(one))
+          if (
+            value instanceof THREE.Texture &&
+            !(value as THREE.Texture & { isRenderTargetTexture?: boolean }).isRenderTargetTexture &&
+            (value.image as { width?: number } | null)?.width
+          )
+            textures.add(value);
+    });
+    let since = performance.now();
+    for (const texture of textures) {
+      renderer.initTexture(texture);
+      if (performance.now() - since < 40) continue;
+      // The loading screen keeps moving meanwhile.
+      await new Promise(requestAnimationFrame);
+      since = performance.now();
+    }
+  }
+  /**
+   * One frame with everything that is not hidden, whichever way the camera looks, so that
+   * all of it is on the graphics card before the game starts.
+   */
+  drawAll(focus: Position2D) {
+    const culled: THREE.Object3D[] = [];
+    this.scene.traverseVisible((object) => {
+      if (!object.frustumCulled) return;
+      object.frustumCulled = false;
+      culled.push(object);
+    });
+    this.render(0, focus);
+    for (const object of culled) object.frustumCulled = true;
+  }
   render(dt: number, focus: Position2D) {
     this.renderer.info.reset();
     this.needsRender = false;

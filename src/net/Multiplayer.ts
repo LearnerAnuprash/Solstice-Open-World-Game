@@ -2,6 +2,8 @@ import { horseOfCar } from '../../shared/horses.js';
 import { layoutPlates, Nameplate } from './Nameplate.js';
 import * as THREE from 'three';
 import { fromCamera, plainer } from '../rendering/Simpler.js';
+import type { Photo } from '../../shared/fair.js';
+import type { Guests } from '../world/fair/Guests.js';
 import { Avatar } from '../entities/Avatar.js';
 import { Vehicle } from '../entities/Vehicle.js';
 import { seatOccupant } from '../entities/Seats.js';
@@ -308,6 +310,20 @@ export class Multiplayer {
   onHeld: ((cash: number, reason: string) => void) | null = null;
   onSaved: ((at: number) => void) | null = null;
   /** Who owns which house; `fresh` when someone has just bought one. */
+  /** The fair poses whoever is on a ride there, and holds up what they carry. */
+  guests: Guests | null = null;
+  onPhotos: ((photos: Photo[], fresh: boolean) => void) | null = null;
+  onRocket: ((x: number, z: number, seed: number) => void) | null = null;
+  /** Everyone else on their feet, for a photograph. */
+  sitters() {
+    return [...this.remotes.values()]
+      .filter((remote) => remote.avatar && !remote.dead && !remote.driving && !remote.riding)
+      .map((remote) => ({
+        position: remote.position,
+        angle: remote.angle,
+        appearance: normalizeAppearance(remote.info.appearance as Appearance),
+      }));
+  }
   onHorses: ((horses: { horse: string; owner: string }[], fresh: boolean) => void) | null = null;
   onHomes: ((homes: { lot: string; owner: string }[], fresh: boolean) => void) | null = null;
   /** A shared car appeared that this game did not have; add it to the drivable cars. */
@@ -583,6 +599,7 @@ export class Multiplayer {
         this.onStaff?.(message.staff);
         this.onHomes?.(message.homes ?? [], false);
         this.onHorses?.(message.horses ?? [], false);
+        this.onPhotos?.(message.photos ?? [], false);
         this.onRoster?.();
         if (this.voice.active) this.send({ type: 'voice', enabled: true });
         return;
@@ -699,6 +716,12 @@ export class Multiplayer {
         return;
       case 'clock':
         this.syncClock(message.clock);
+        return;
+      case 'photo':
+        this.onPhotos?.([message.photo], true);
+        return;
+      case 'rocket':
+        this.onRocket?.(message.x, message.z, message.seed);
         return;
       case 'horses':
         this.onHorses?.(message.horses, true);
@@ -997,6 +1020,7 @@ export class Multiplayer {
     const remote = this.remotes.get(id);
     if (!remote) return;
     this.remotes.delete(id);
+    this.guests?.drop(id);
     remote.avatar?.dispose();
     remote.pack();
     remote.holder.removeFromParent();
@@ -1123,6 +1147,21 @@ export class Multiplayer {
           return this.nameplate(remote, null, 0);
         }
         remote.pack();
+        const { id } = remote.info;
+        if (
+          this.guests?.ride(
+            id,
+            avatar,
+            b.dead ? undefined : b.fair,
+            remote.position,
+            remote.angle,
+            dt,
+            this.clock,
+          )
+        ) {
+          remote.weapon.visible = false;
+          return this.nameplate(remote, null, 0);
+        }
         remote.melee.update(dt, b.dead ? undefined : b.move);
         const move = remote.melee.move;
         const scene = remote.sceneAt(b);
@@ -1167,6 +1206,7 @@ export class Multiplayer {
                   : undefined,
             },
           );
+        this.guests?.carry(id, avatar, b.fair, remote.angle);
       }
     }
     this.nameplate(remote, car ?? null, seat);

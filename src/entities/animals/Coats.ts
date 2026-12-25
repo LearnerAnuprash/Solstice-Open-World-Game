@@ -11,6 +11,9 @@ export const enum Part {
   Inside,
   Ivory,
   Hair,
+  Lid,
+  Gum,
+  Tongue,
 }
 export interface Spot {
   /** Meters to its right, ahead of its middle, and up from the ground. */
@@ -31,6 +34,12 @@ export interface Coat {
   paint(spot: Spot, out: number[]): void;
   /** Mane, tail and tufts. */
   hair: RGB;
+  /** Without any long hair at all. */
+  sleek?: boolean;
+  /** How long its hair is, against the longest the model carries. */
+  long?: number;
+  /** Which of a model's sets of ears it wears. */
+  ears?: 'flap' | 'prick';
 }
 const hex = (value: number): RGB => [
   ((value >> 16) & 255) / 255,
@@ -63,21 +72,11 @@ function noise(x: number, y: number, z: number) {
   const slab = (c: number) => row(0, c) * (1 - t) + row(1, c) * t;
   return slab(0) * (1 - r) + slab(1) * r;
 }
+/** The color of the iris; the shader draws the pupil, the fibres and the white. */
 const eyeball =
-  (iris: RGB | null, pupil = 0.24) =>
-  (spot: Spot, out: number[]) => {
-    const { shade } = spot;
-    // Prey have eyes that look black; hunters' show their color round the pupil.
-    const color: RGB = !iris
-      ? [0.035, 0.022, 0.016]
-      : shade < pupil
-        ? [0.012, 0.012, 0.012]
-        : shade < 0.62
-          ? iris
-          : [0.05, 0.035, 0.03];
-    out[0] = color[0];
-    out[1] = color[1];
-    out[2] = color[2];
+  (iris: RGB | null, _pupil = 0) =>
+  (_spot: Spot, out: number[]) => {
+    [out[0], out[1], out[2]] = iris ?? [0.16, 0.09, 0.05];
   };
 const dark = eyeball(null);
 /** The hard parts, the same on every coat of a kind. */
@@ -94,9 +93,14 @@ function common(spot: Spot, out: number[], horn: RGB, hoof: RGB, nose: RGB, eye 
     toward(out, [0.93, 0.87, 0.74], noise(spot.x * 60, spot.f * 60, spot.u * 60) * 0.25);
   } else if (spot.part === Part.Nose) set(nose);
   else if (spot.part === Part.Ivory) set([0.88, 0.83, 0.7]);
+  else if (spot.part === Part.Gum) set([0.2, 0.09, 0.085]);
+  else if (spot.part === Part.Tongue) set([0.72, 0.36, 0.34]);
+  else if (spot.part === Part.Lid) set([0.045, 0.03, 0.028]);
   else return false;
   return true;
 }
+const ears = (name: string) =>
+  name === 'shepherd' || name === 'collie' ? ('prick' as const) : ('flap' as const);
 const NOSE: RGB = [0.045, 0.035, 0.035];
 
 // ----- horses ---------------------------------------------------------------------------
@@ -116,9 +120,9 @@ interface HorseLook {
   hoof?: number;
 }
 const HORSES: Record<string, HorseLook> = {
-  bay: { body: 0x7a3e1c, points: 0x17100c, hair: 0x120d0b, soft: 0x94562c, blaze: 'star' },
+  bay: { body: 0x6a3a20, points: 0x17100c, hair: 0x120d0b, soft: 0x94562c, blaze: 'star' },
   chestnut: {
-    body: 0x8c4520,
+    body: 0x7d4526,
     points: 0x7a3a1a,
     hair: 0x7c3f1d,
     soft: 0xa96535,
@@ -214,48 +218,75 @@ function horseCoat(name: string): Coat {
 // ----- the rest -------------------------------------------------------------------------
 
 function deerCoat(name: string): Coat {
-  const fawn = name === 'doe';
-  const body = hex(fawn ? 0x9a6a3e : 0x83583a);
+  const doe = name === 'doe';
+  const body = hex(doe ? 0x94673f : 0x82553a);
   return {
     name,
     hair: body,
+    sleek: false,
     paint(spot, out) {
-      if (common(spot, out, hex(0x7a6248), hex(0x1d1815), NOSE)) return;
+      if (spot.part === Part.Horn) {
+        // Brown and grooved below, polished pale at the points.
+        const n = noise(spot.x * 90, spot.f * 90, spot.u * 14);
+        [out[0], out[1], out[2]] = hex(0x5d4630);
+        toward(out, hex(0x8f7556), n * 0.6);
+        toward(out, hex(0xd8c9a8), smooth(1.55, 2, spot.u + Math.abs(spot.x) * 0.3) * 0.65);
+        return;
+      }
+      if (common(spot, out, hex(0x7a6248), hex(0x1d1815), NOSE, eyeball([0.12, 0.07, 0.04])))
+        return;
       const { x, f, u, nu } = spot;
+      const ax = Math.abs(x);
+      const n = noise(x * 11, f * 11, u * 11);
       [out[0], out[1], out[2]] = body;
-      toward(out, hex(0x5c3d27), smooth(0.45, 1, nu) * 0.45);
-      toward(out, hex(0xd9c7a6), smooth(-0.1, -0.75, nu) * smooth(0.4, 0.62, u) * 0.85);
-      // Darker legs, white throat, white round the eye and muzzle, a pale rump.
-      if (u < 0.5) toward(out, hex(0x6d4a31), smooth(0.5, 0.3, u) * 0.6);
-      if (f > 0.5 && u > 1) {
+      toward(out, hex(0x5c3d27), smooth(0.45, 1, nu) * 0.5 + (n - 0.5) * 0.2);
+      if (ax < 0.03)
+        toward(out, hex(0x3f2a1d), smooth(0.03, 0.01, ax) * smooth(0.6, 0.95, nu) * 0.5);
+      toward(out, hex(0xd4c19c), smooth(-0.1, -0.75, nu) * smooth(0.4, 0.62, u) * 0.85);
+      if (spot.part === Part.Inside) {
+        toward(out, hex(0xe4d8c0), 0.8);
+        toward(out, hex(0x6b4a3c), smooth(0.66, 0.5, spot.shade) * 0.5);
+        return;
+      }
+      if (u < 0.55) {
+        toward(out, hex(0x6d4a31), smooth(0.55, 0.35, u) * 0.55);
+        toward(out, hex(0xc9b48f), smooth(0.075, 0.066, ax) * smooth(0.6, 0.4, u) * 0.5);
+      }
+      // The stag's dark, shaggy neck.
+      if (!doe && f > 0.3 && u > 0.85)
+        toward(out, hex(0x4d3423), smooth(0.36, 0.5, f) * smooth(0.68, 0.6, f) * 0.75);
+      if (f > 0.62 && u > 1.18) {
+        // Pale throat, chin and muzzle, a ring round the eye, a dark blaze and nose.
+        const along = (f - 0.75) * -0.53;
+        toward(out, hex(0xe6dcc6), smooth(1.3, 1.27, u - along) * 0.75);
+        toward(
+          out,
+          hex(0x54382a),
+          smooth(0.022, 0.012, ax) * smooth(0.72, 0.78, f) * smooth(0, 0.4, nu) * 0.6,
+        );
+        toward(out, hex(0xe6dcc6), smooth(0.034, 0.022, Math.hypot(f - 0.735, u - 1.352)) * 0.55);
+        toward(out, hex(0x2e2019), smooth(0.9, 0.93, f) * smooth(1.235, 1.245, u) * 0.75);
         toward(
           out,
           hex(0xe6dcc6),
-          smooth(1.24, 1.2, u + (f - 0.75) * -0.1) * smooth(0.5, 0.62, f) * 0.8,
+          smooth(1.238, 1.23, u - (f - 0.9) * -0.2) * smooth(0.86, 0.9, f) * 0.9,
         );
-        toward(out, hex(0x4e3423), smooth(0.8, 0.86, f) * smooth(1.25, 1.27, u) * 0.7);
-        toward(out, hex(0xe6dcc6), smooth(0.032, 0.02, Math.hypot(f - 0.727, u - 1.347)) * 0.4);
       }
-      if (f < -0.5)
-        toward(
-          out,
-          hex(0xeee6d4),
-          smooth(-0.52, -0.58, f) * smooth(0.055, 0.03, Math.abs(x)) * 0.9,
-        );
-      if (fawn && u > 0.72 && f < 0.4) {
-        // A few pale spots along her flanks.
-        const n = noise(x * 6 + 1, f * 24, u * 24);
-        toward(out, hex(0xe0cda8), smooth(0.8, 0.88, n) * 0.6);
+      // The pale rump with its dark edge.
+      if (f < -0.48 && u > 0.66) {
+        const patch = smooth(-0.5, -0.545, f + ax * 0.35);
+        toward(out, hex(0x4e3526), smooth(-0.47, -0.51, f + ax * 0.35) * 0.5);
+        toward(out, hex(0xe9dcc0), patch * 0.92);
       }
     },
   };
 }
 function goatCoat(name: string): Coat {
   const looks: Record<string, [number, number, number]> = {
-    white: [0xdcd4c4, 0xc9bda6, 0xe6dfd0],
-    brown: [0x7a5030, 0x2a1c14, 0xc9a77c],
+    white: [0xb9b0a0, 0xa3967f, 0xc9c1b2],
+    brown: [0x74503a, 0x2a1c14, 0xc9a77c],
     black: [0x211c1a, 0x14100f, 0x8a7a68],
-    pied: [0xd9d2c4, 0x3a2a20, 0xe4ddcf],
+    pied: [0xbab2a4, 0x3a2a20, 0xc9c1b2],
   };
   const [a, b, c] = (looks[name] ?? looks.white!).map(hex) as unknown as [RGB, RGB, RGB];
   return {
@@ -266,15 +297,22 @@ function goatCoat(name: string): Coat {
         common(
           spot,
           out,
-          hex(0x6d5f4c),
-          hex(0x2c2520),
+          hex(0x6a5b48),
+          hex(0x3a322a),
           [0.2, 0.15, 0.14],
-          eyeball([0.62, 0.45, 0.16], 0.26),
+          eyeball([0.7, 0.55, 0.25]),
         )
       )
         return;
       const { x, f, u, nu } = spot;
       [out[0], out[1], out[2]] = a;
+      if (spot.part === Part.Inside) {
+        toward(out, [0.74, 0.55, 0.48], 0.6);
+        return;
+      }
+      const lips = 0.7665 - (f - 0.62) * 0.2;
+      if (f > 0.6 && u < 0.8)
+        toward(out, [0.16, 0.12, 0.11], smooth(0.004, 0.0015, Math.abs(u - lips)) * 0.6);
       if (name === 'pied') {
         toward(out, b, smooth(0.16, 0.2, f + (noise(x * 14, f * 14, u * 14) - 0.5) * 0.12));
         toward(out, WHITE, smooth(0.012, 0.008, Math.abs(x)) * smooth(0.46, 0.5, f));
@@ -287,7 +325,7 @@ function goatCoat(name: string): Coat {
           toward(
             out,
             c,
-            smooth(0.012, 0.006, Math.abs(Math.abs(x) - 0.033)) * smooth(0.86, 0.84, u) * 0.6,
+            smooth(0.012, 0.006, Math.abs(Math.abs(x) - 0.024)) * smooth(0.875, 0.86, u) * 0.85,
           );
       }
       toward(out, [0.5, 0.42, 0.33], (1 - spot.shade) * 0.2);
@@ -295,43 +333,76 @@ function goatCoat(name: string): Coat {
   };
 }
 function lionCoat(name: string): Coat {
-  const amber = eyeball([0.72, 0.42, 0.1], 0.2);
+  const amber = eyeball([0.55, 0.39, 0.16]);
+  const female = name === 'lioness';
+  const mane = hex(name === 'dark' ? 0x7a4c26 : 0xb27a40);
   return {
     name,
-    hair: hex(name === 'dark' ? 0x4a2f1b : 0x8a5a2c),
+    hair: mane,
     paint(spot, out) {
-      if (common(spot, out, NOSE, NOSE, hex(0x5a3a35), amber)) return;
+      if (common(spot, out, hex(0x4a3a2c), NOSE, hex(0x3b2422), amber)) return;
       const { x, f, u, nu } = spot;
-      [out[0], out[1], out[2]] = hex(0xb98a52);
-      toward(out, hex(0x9a6c3c), smooth(0.45, 1, nu) * 0.5);
-      toward(out, hex(0xe0c79c), smooth(0, -0.8, nu) * 0.75);
-      if (f > 0.9) {
-        // Pale chin, lips and under the eyes; dark lines from the corners of the eyes.
-        toward(out, hex(0xe8d8ba), smooth(1.1, 1.05, u) * smooth(0.98, 1.12, f) * 0.85);
-        const ex = Math.abs(x) - 0.056;
-        toward(out, hex(0xeadcc0), smooth(0.034, 0.016, Math.hypot(ex, u - 1.132)) * 0.75);
+      const ax = Math.abs(x);
+      const n = noise(x * 9, f * 9, u * 9);
+      [out[0], out[1], out[2]] = hex(female ? 0xb38d60 : 0xae875a);
+      toward(out, hex(0x94683c), smooth(0.35, 1, nu) * 0.5 + (n - 0.5) * 0.12);
+      // Cream underneath, inside the legs and down their backs.
+      toward(out, hex(0xe2cda6), smooth(0.05, -0.8, nu) * 0.8);
+      if (u < 0.62) toward(out, hex(0xd9bf95), smooth(0.12, 0.07, ax) * 0.6);
+      if (u < 0.13) toward(out, hex(0xcfae80), 0.45);
+      // Under the mane the skin is as dark as the hair over it.
+      if (!female && f > 0.36 && f < 0.95 && u > 0.6)
         toward(
           out,
-          [0.06, 0.04, 0.035],
-          smooth(0.027, 0.0215, Math.hypot(ex, f - 1.057, u - 1.158)) * 0.95,
+          hex(name === 'dark' ? 0x2c1a10 : 0x4a2e18),
+          smooth(0.4, 0.5, f + (u - 0.9) * 0.3) *
+            smooth(0.96, 0.9, f) *
+            smooth(0.66, 0.76, u) *
+            0.9,
         );
-        toward(
-          out,
-          [0.08, 0.05, 0.04],
-          smooth(0.008, 0.003, Math.abs(Math.abs(x) - 0.036 + (1.13 - u) * 0.1)) *
-            smooth(1.075, 1.095, u) *
-            smooth(1.15, 1.13, u) *
-            0.6,
-        );
-        // Rows of whisker spots.
-        const row = Math.abs(((u - 1.045) / 0.014) % 1) - 0.5,
-          col = Math.abs(((f - 1.14) / 0.016) % 1) - 0.5;
-        if (f > 1.14 && u > 1.045 && u < 1.09 && Math.abs(x) > 0.03)
-          toward(out, [0.12, 0.08, 0.06], smooth(0.3, 0.12, Math.hypot(row, col)) * 0.7);
+      if (spot.part === Part.Inside) {
+        toward(out, hex(0xd8bf98), 0.8);
+        toward(out, hex(0x3a241c), smooth(0.62, 0.42, spot.shade) * 0.75);
+        return;
       }
-      // Black behind the ears, and the pads of the feet.
-      if (u > 1.235) toward(out, [0.06, 0.045, 0.04], smooth(0.1, -0.5, spot.nf) * 0.8);
-      if (u < 0.03 && nu < -0.4) toward(out, [0.1, 0.07, 0.07], 0.8);
+      if (f > 0.93 && u > 0.93) {
+        // Richer over the bridge and brow; white chin, lips and under the eyes.
+        toward(out, hex(0xa07444), smooth(1.1, 1.16, u) * 0.5);
+        toward(out, hex(0xeee2ca), smooth(1.012, 0.998, u) * smooth(1.04, 1.16, f) * 0.95);
+        toward(out, hex(0xe6d6b8), smooth(1.085, 1.05, u) * smooth(1.09, 1.16, f) * 0.85);
+        const eye = Math.hypot(ax - 0.066, f - 1.09, u - 1.143);
+        toward(out, hex(0xe8d8b8), smooth(0.062, 0.036, eye) * smooth(1.15, 1.13, u) * 0.85);
+        toward(out, hex(0xe0caa0), smooth(0.04, 0.02, Math.hypot(ax - 0.06, u - 1.19)) * 0.6);
+        // The black line running down from the inner corner of the eye.
+        toward(
+          out,
+          [0.07, 0.045, 0.04],
+          smooth(0.008, 0.003, Math.abs(ax - 0.05 + (1.13 - u) * 0.1)) *
+            smooth(1.085, 1.105, u) *
+            smooth(1.145, 1.13, u) *
+            smooth(1.08, 1.1, f) *
+            0.8,
+        );
+        // Black lips, and rows of whisker spots.
+        toward(out, [0.09, 0.06, 0.05], smooth(0.009, 0.004, Math.abs(u - 1.014)) * 0.9);
+        const row = Math.abs((((u - 1.036) / 0.0125) % 1) + 1) % 1,
+          col = Math.abs((((f - 1.14) / 0.0155) % 1) + 1) % 1;
+        if (f > 1.15 && f < 1.24 && u > 1.036 && u < 1.075 && ax > 0.035)
+          toward(
+            out,
+            [0.12, 0.08, 0.06],
+            smooth(0.32, 0.14, Math.hypot(row - 0.5, col - 0.5)) * 0.8,
+          );
+        toward(out, hex(0x5a4436), smooth(1.246, 1.256, f) * smooth(1.055, 1.075, u) * 0.6);
+        // Fine marks on the forehead.
+        if (u > 1.19)
+          toward(out, hex(0x7d5430), smooth(0.45, 0.9, Math.sin(ax * 260 + n * 4)) * 0.25);
+      }
+      // Black backs to the ears, and the pads of the feet.
+      if (u > 1.2 && f < 0.9 && spot.shade > 0.94)
+        toward(out, [0.075, 0.055, 0.05], smooth(1.29, 1.24, u) * 0.85);
+      if (u < 0.02 && nu < -0.4) toward(out, [0.12, 0.08, 0.075], 0.8);
+      if (f < -1.12) toward(out, [0.12, 0.08, 0.06], 0.7);
     },
   };
 }
@@ -388,7 +459,7 @@ function catCoat(name: string): Coat {
           smooth(0.1, 0.13, f) * smooth(0.235, 0.22, u) * smooth(0.022, 0.012, Math.abs(x)),
         ) * (name === 'gray' ? 0.35 : 1);
       if (name !== 'tabby' || u > 0.2) toward(out, [0.93, 0.91, 0.87], bib * 0.92);
-      if (u > 0.31 && spot.nf > 0.2) toward(out, [0.78, 0.5, 0.45], 0.55);
+      if (spot.part === Part.Inside) toward(out, [0.8, 0.6, 0.53], 0.7);
     },
   };
 }
@@ -401,11 +472,15 @@ function dogCoat(name: string): Coat {
     collie: [0x171516, 0xe9e5dc, 0x1c1a1a],
   };
   const [a, b, c] = (looks[name] ?? looks.golden!).map(hex) as unknown as [RGB, RGB, RGB];
+  const short = name === 'black' || name === 'chocolate';
   return {
     name,
     hair: c,
+    ears: ears(name),
+    sleek: short,
+    long: short ? 0.3 : name === 'shepherd' ? 0.75 : 1,
     paint(spot, out) {
-      if (common(spot, out, NOSE, NOSE, NOSE, eyeball([0.27, 0.14, 0.05], 0.36))) return;
+      if (common(spot, out, NOSE, NOSE, NOSE, eyeball([0.3, 0.16, 0.06]))) return;
       const { x, f, u, nu } = spot;
       [out[0], out[1], out[2]] = a;
       if (name === 'shepherd') {
@@ -430,11 +505,10 @@ function dogCoat(name: string): Coat {
         toward(out, b, smooth(0.1, -0.7, nu) * 0.7);
         toward(out, b, smooth(0.5, 0.58, f) * 0.3);
       }
-      toward(
-        out,
-        NOSE,
-        smooth(0.0175, 0.0145, Math.hypot(Math.abs(x) - 0.0305, f - 0.4855, u - 0.6965)) * 0.8,
-      );
+      if (spot.part === Part.Inside) toward(out, [0.5, 0.36, 0.3], 0.4);
+      // Black lips.
+      if (f > 0.47 && u > 0.6)
+        toward(out, NOSE, smooth(0.0045, 0.002, Math.abs(u - 0.6345)) * 0.85);
     },
   };
 }
@@ -445,8 +519,8 @@ function elephantCoat(name: string): Coat {
     paint(spot, out) {
       if (common(spot, out, NOSE, hex(0x9a9084), NOSE, eyeball([0.3, 0.17, 0.06], 0.3))) return;
       const { x, f, u, nu } = spot;
-      [out[0], out[1], out[2]] = hex(0x6b655f);
-      toward(out, hex(0x565049), noise(x * 2.4, f * 2.4, u * 2.4) * 0.5);
+      [out[0], out[1], out[2]] = hex(0x7a736b);
+      toward(out, hex(0x645d55), noise(x * 2.4, f * 2.4, u * 2.4) * 0.5);
       // Dust on the back and head, mud up the legs, pink freckles on ears and trunk.
       toward(out, hex(0x97826a), smooth(0.3, 1, nu) * 0.5 * noise(x * 3, f * 3, 7));
       toward(out, hex(0x5b4a3a), smooth(0.9, 0.1, u) * 0.45);

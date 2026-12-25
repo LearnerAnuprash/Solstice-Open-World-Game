@@ -244,6 +244,15 @@ export const PLACES = Object.freeze({
   barn: { x: 680, z: 1250, radius: 18 },
   village: { x: 1050, z: -900, radius: 140 },
   lot: { x: 350, z: 350 },
+  /** Where more Kings come from, out of sight of the lot, and where each of them heads. */
+  kingsBackup: [
+    { x: 374, z: 372, angle: 0.8, from: { x: 389, z: 389 } },
+    { x: 345, z: 381, angle: 0, from: { x: 339, z: 400 } },
+    { x: 378, z: 380, angle: 0.8, from: { x: 390.5, z: 391 } },
+    { x: 341, z: 384, angle: -0.4, from: { x: 340.5, z: 402 } },
+    { x: 380, z: 366, angle: 1.2, from: { x: 392, z: 389 } },
+    { x: 350, z: 384, angle: 0, from: { x: 342, z: 400 } },
+  ],
   meridian: { x: -321, z: 263, radius: 8 },
 });
 
@@ -317,9 +326,15 @@ export class CoopMission {
   // Siege
   private kills = 0;
   private breakUntil = 0;
+  /** Tells this siege's waves from any other's. */
+  private readonly siegeId = ++missionsRun;
+  /** The chief that leads the last wave has fallen. */
+  private chiefDown = false;
   private abandoned = 0;
   // Turf
   private kings = 0;
+  /** Whether the rest of the Kings have come running. */
+  private joined = false;
   // Race
   private racers: Racer[] = [];
   private go = 0;
@@ -698,7 +713,8 @@ export class CoopMission {
       const before = this.bar;
       this.bar = Math.max(0, Math.min(1, this.bar + (all ? TICK / 15 : -TICK / 40)));
       if (this.bar >= 1) {
-        this.loot = { x: at.x, z: at.z };
+        // Out of the back doors, clear of the truck.
+        this.loot = { x: at.x + Math.sin(at.angle) * 4.2, z: at.z + Math.cos(at.angle) * 4.2 };
         return this.next(now);
       }
       return before !== this.bar;
@@ -733,6 +749,7 @@ export class CoopMission {
     if (this.abandoned > 25) return this.finish(false, 'The crew abandoned Pine Hollow.');
     if (now < this.breakUntil) return false;
     if (this.kills >= this.waveTarget) {
+      if (this.phase === 3 && !this.chiefDown) return false;
       if (this.phase === 3) return this.finish(true, 'Pine Hollow held through the final wave.');
       return this.next(now);
     }
@@ -746,7 +763,18 @@ export class CoopMission {
       this.gang,
       crew.map((m) => m.id),
     );
-    if (this.phase === 1) return this.world.standing(this.gang) ? false : this.next(now);
+    if (this.phase === 1) {
+      const standing = this.world.standing(this.gang);
+      // Down to the last few, they are joined by the rest, from behind the wall and the walk-up.
+      if (!this.joined && standing <= Math.ceil(this.kings / 3)) {
+        const more = PLACES.kingsBackup.slice(0, 2 + this.crew.length);
+        this.joined = true;
+        this.kings += more.length;
+        this.world.post(GUNMAN_KING, this.gang, more);
+        return true;
+      }
+      return standing ? false : this.next(now);
+    }
     if (this.phase === 2) {
       const cracking = crew.find((m) => !m.driving && !m.riding && near(m, PLACES.lot, 3.5));
       const before = this.bar;
@@ -758,6 +786,10 @@ export class CoopMission {
       return before !== this.bar;
     }
     return this.carry(crew, PLACES.meridian, 'The stash is safe at The Meridian.');
+  }
+  /** The chief of the last wave is dead, by anyone's hand. */
+  chiefFell() {
+    if (this.job.kind === 'siege' && this.phase === 3) this.chiefDown = true;
   }
   /** A member felled a creature: it counts toward the siege if it was near the village. */
   creatureDown(member: Member, now = Date.now()) {
@@ -784,7 +816,13 @@ export class CoopMission {
   }
   /** While a siege is on: the village the creatures storm. */
   get besieging() {
-    return this.job.kind === 'siege' && this.phase >= 1 && !this.result ? PLACES.village : null;
+    if (this.job.kind !== 'siege' || this.phase < 1 || this.result) return null;
+    return {
+      ...PLACES.village,
+      calm: Date.now() < this.breakUntil,
+      wave: this.siegeId * 10 + this.phase,
+      chief: this.phase === 3,
+    };
   }
   /** Remove what the mission put in the world. */
   cleanup() {
@@ -911,7 +949,12 @@ export class CoopMission {
           state.objective = `Next wave in ${Math.ceil((this.breakUntil - now) / 1000)} s · hold position`;
           state.progress = 'Reload and regroup';
         } else {
-          state.objective = 'Defend Pine Hollow: defeat the creatures inside the village';
+          state.objective =
+            this.phase < 3
+              ? 'Defend Pine Hollow: defeat the creatures inside the village'
+              : this.chiefDown
+                ? 'The chief is down: finish the rest'
+                : 'The last wave has a chief: bring it down';
           state.progress = `${Math.min(this.kills, this.waveTarget)} / ${this.waveTarget} creatures`;
           state.bar = Math.min(1, this.kills / this.waveTarget);
         }
@@ -922,12 +965,14 @@ export class CoopMission {
       case 'turf': {
         if (this.phase === 1) {
           const down = this.kings - this.world.standing(this.gang);
-          state.objective = 'Take down every Purple King on the lot';
+          state.objective = this.joined
+            ? 'More Kings are coming from the south: take cover and finish them'
+            : 'Take down every Purple King on the lot';
           state.target = { ...PLACES.lot, radius: 26 };
           state.progress = `${down} / ${this.kings} down`;
           state.bar = down / this.kings;
         } else if (this.phase === 2) {
-          state.objective = 'Stand on the stash to crack it';
+          state.objective = 'Stand by the strongbox to crack it';
           state.target = { ...PLACES.lot, radius: 3.5 };
           state.progress = 'Cracking…';
           state.bar = this.bar;

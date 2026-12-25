@@ -17,6 +17,7 @@ import { ROUND_BONUS, isContest, payShare, roundDone, startable } from '../share
 import { GunmenSim, type Gunman, type Mark, type Spot } from './gunmen.ts';
 import { CreatureSim, TrafficSim, type Siege, type Walker } from './npcs.ts';
 import { WILD, WildlifeSim, type WildKind, type WildWalker } from '../shared/wildlife.ts';
+import { inFair, type Photo } from '../shared/fair.ts';
 import { HOME_PRICE, SUBURB, homeById } from '../shared/homes.ts';
 import { HORSES, HORSE_CARS_FROM, HORSE_PRICE, horseById, horseOfCar } from '../shared/horses.ts';
 import {
@@ -82,6 +83,8 @@ export class Player {
   readonly pedTimes: number[] = [];
   readonly hitTimes: number[] = [];
   readonly shellTimes: number[] = [];
+  readonly photoTimes: number[] = [];
+  readonly rocketTimes: number[] = [];
   readonly lootTimes: number[] = [];
   readonly staffTimes: number[] = [];
   /** Weapons picked up off the street: a save need not have paid for them. */
@@ -256,7 +259,7 @@ export const STALE = 4010;
 
 const distance = (a: PlayerState, b: PlayerState) => Math.hypot(a.x - b.x, a.z - b.z);
 const inSafeZone = (state: PlayerState) =>
-  Math.hypot(state.x - SUBURB.x, state.z - SUBURB.z) < SUBURB.radius;
+  Math.hypot(state.x - SUBURB.x, state.z - SUBURB.z) < SUBURB.radius || inFair(state, 3);
 
 export class World {
   readonly players = new Map<string, Player>();
@@ -299,18 +302,22 @@ export class World {
   /** A house was bought here: every world hears who owns what. */
   private readonly homesChanged: () => void;
   private readonly horsesChanged: () => void;
+  /** A photograph went up: every world shares the one wall. */
+  private readonly hung: (photo: Photo) => void;
   constructor(
     name: string,
     store: Store,
     ice: IceProvider,
     homesChanged = () => {},
     horsesChanged = () => {},
+    hung: (photo: Photo) => void = () => {},
   ) {
     this.name = name;
     this.store = store;
     this.ice = ice;
     this.homesChanged = homesChanged;
     this.horsesChanged = horsesChanged;
+    this.hung = hung;
     this.gunmen.spawn(GUNMAN_GUARD, BANK_GROUP, PLACES.guards.slice(0, 1));
     this.bankSent = JSON.stringify(this.bank);
   }
@@ -432,6 +439,7 @@ export class World {
       peds: [...this.peds].map(([i, ped]) => ({ i, health: ped.health })),
       homes: this.store.homes(),
       horses: this.store.horses(),
+      photos: this.store.photos(),
       bank: this.bank,
       drops: [...this.drops.values()].map(({ at: _at, ...drop }) => drop),
       staff: [...this.staff.keys()],
@@ -769,6 +777,19 @@ export class World {
       }
       case 'call-horse':
         return this.callHorse(player, m.pose, now);
+      case 'photo': {
+        if (!inFair(player.state, 12) || !within(player.photoTimes, 6, 60_000, now)) return;
+        const id = this.store.addPhoto(player.userId, m.photo, now);
+        const photo: Photo = { ...m.photo, id, by: player.name };
+        this.broadcast({ type: 'photo', photo });
+        this.hung(photo);
+        return;
+      }
+      case 'rocket':
+        if (!inFair(player.state, 12) || !within(player.rocketTimes, 5, 10_000, now)) return;
+        for (const other of this.players.values())
+          if (other !== player && distance(other.state, player.state) < 2600) other.send(m);
+        return;
       case 'passive':
         player.passive = m.on;
         this.broadcast({ type: 'player', player: player.info() });
@@ -1296,6 +1317,8 @@ export class World {
     const kill = this.creatures.hit(index, damage, player.id, this.siege());
     if (!kill) return;
     this.nearby(creature, NPC_RANGE.creatures, { type: 'creature-down', i: index, by: player.id });
+    // Whoever fells the chief, the village is rid of it.
+    if (kill.chief) for (const { crew } of this.players.values()) crew?.mission?.chiefFell();
     if (player.crew?.mission?.creatureDown(player.member(), now)) this.sendCoop(player.crew, now);
   }
   /** A player as the animals see them: shut in a car, they are out of reach; on a horse, not. */
@@ -1769,6 +1792,10 @@ export class Hub {
         () => {
           const horses = this.store.horses();
           for (const each of this.worlds) each.sendHorses(horses);
+        },
+        (photo) => {
+          for (const each of this.worlds)
+            if (each !== world) each.broadcast({ type: 'photo', photo });
         },
       );
       this.worlds.push(world);

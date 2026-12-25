@@ -1,5 +1,7 @@
 import * as THREE from 'three';
+import { plantField } from './Crops.js';
 import { buildDuelRing } from './DuelRing.js';
+import { Fairground } from './fair/Fairground.js';
 import type { City } from './City.js';
 import {
   WORLD,
@@ -103,6 +105,9 @@ function terrainTiles(geometry: THREE.BufferGeometry, columns: number, rows: num
     }
   return tiles;
 }
+
+/** A fence board, stretched from post to post. */
+const BOARD = new THREE.BoxGeometry(1, 1, 1);
 
 export function createRegion(city: City) {
   const width = WORLD.maxX - WORLD.minX,
@@ -305,13 +310,14 @@ export function createRegion(city: City) {
   // Last of all, so that nothing already on the map moves for it.
   for (const road of buildAirport(city)) addRoad(city, roadSamples(road));
   buildDuelRing(city);
+  city.fair = new Fairground(city);
 }
 
 /**
  * Whether a place is within a distance of any of the roads' center points: a grid of the
  * points, rebuilt whenever more road has been laid since.
  */
-function nearPoints(roads: () => { x: number; z: number }[][]) {
+export function nearPoints(roads: () => { x: number; z: number }[][]) {
   const CELL = 64;
   const key = (cx: number, cz: number) => (cx + 1024) * 2048 + (cz + 1024);
   const grid = new Map<number, { x: number; z: number }[]>();
@@ -562,8 +568,6 @@ function countryside(
   barnRed.userData.uv = { u: 2, v: 2 };
   city.materials.barn = barnRed;
   const hay = new THREE.MeshStandardMaterial({ color: 0xd6b25e, roughness: 1 });
-  const crop = new THREE.MeshStandardMaterial({ color: 0x6f9a3e, roughness: 1 });
-  const wheat = new THREE.MeshStandardMaterial({ color: 0xc9b46a, roughness: 1 });
   const farms = [
     { x: 840, z: 640, angle: 0.3 },
     { x: 260, z: 1180, angle: -0.2 },
@@ -619,29 +623,36 @@ function countryside(
       fieldZ = bz - 45,
       fw = 60,
       fd = 40;
-    const material = farm.x > 1000 ? wheat : crop;
-    city.box(fieldX, terrainHeight(fieldX, fieldZ) + 0.04, fieldZ, fw, 0.06, fd, m.dirt);
-    for (let r = -fd / 2 + 1; r < fd / 2; r += 1.6)
-      city.box(
-        fieldX,
-        terrainHeight(fieldX, fieldZ + r) + 0.25,
-        fieldZ + r,
-        fw - 2,
-        0.45,
-        0.6,
-        material,
-      );
-    for (let p = -fw / 2; p <= fw / 2; p += 4) {
-      for (const side of [-1, 1]) {
-        const px = fieldX + p,
-          pz = fieldZ + (side * fd) / 2 + side;
-        city.box(px, terrainHeight(px, pz) + 0.7, pz, 0.18, 1.4, 0.18, m.planks);
-      }
-    }
+    plantField(city, {
+      x: fieldX,
+      z: fieldZ,
+      w: fw,
+      d: fd,
+      crop: farm.x > 1000 || farm.x < 0 ? 'wheat' : 'maize',
+    });
+    // The fence goes up and down with the ground, post to post.
     for (const side of [-1, 1]) {
       const pz = fieldZ + (side * fd) / 2 + side;
-      for (const h of [0.6, 1.1])
-        city.box(fieldX, terrainHeight(fieldX, pz) + h, pz, fw, 0.1, 0.06, m.planks);
+      for (let p = -fw / 2; p <= fw / 2; p += 4) {
+        const px = fieldX + p,
+          py = terrainHeight(px, pz);
+        city.box(px, py + 0.6, pz, 0.14, 1.4, 0.14, m.planks);
+        if (p + 4 > fw / 2) continue;
+        const next = terrainHeight(px + 4, pz);
+        for (const h of [0.6, 1.1])
+          city.batch.add(
+            BOARD,
+            m.planks,
+            px + 2,
+            (py + next) / 2 + h,
+            pz,
+            Math.hypot(4, next - py),
+            0.1,
+            0.05,
+            0,
+            Math.atan2(next - py, 4),
+          );
+      }
     }
     // Hay bales scattered in the yard.
     for (let k = 0; k < 9; k++) {

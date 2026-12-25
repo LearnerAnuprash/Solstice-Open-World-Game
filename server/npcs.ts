@@ -1,8 +1,11 @@
 // The traffic and the creatures every player in a world sees: the server moves them about
 // ten times a second and sends each player the ones near them. The rules are the client's
 // offline ones (shared/npcs.ts holds the routes, dens and village walls both sides use).
+import { wayThrough } from '../shared/paths.ts';
 import {
+  CHIEF,
   CREATURE_ATTACKING,
+  CREATURE_CHIEF,
   CREATURE_DENS,
   CREATURE_HUNTING,
   CREATURE_STATS,
@@ -156,6 +159,12 @@ export class TrafficSim {
 
 export interface Siege extends Point {
   radius: number;
+  /** Between waves: nothing comes, and what is left draws back. */
+  calm?: boolean;
+  /** Which wave this is: a new one brings everything in from the edge at once. */
+  wave?: number;
+  /** The last wave, led by a chief until it falls. */
+  chief?: boolean;
 }
 interface Creature extends Point {
   i: number;
@@ -173,6 +182,8 @@ interface Creature extends Point {
   rush: boolean;
   /** The player it is after. */
   target: string | null;
+  /** Leads the last wave of a siege. */
+  chief: boolean;
 }
 export interface Bite {
   player: string;
@@ -183,6 +194,7 @@ export interface Kill {
   creature: number;
   by: string;
   xp: number;
+  chief: boolean;
 }
 
 /** Push a circle out of the village walls. */
@@ -257,7 +269,10 @@ export class CreatureSim {
     alerted: false,
     rush: false,
     target: null,
+    chief: false,
   }));
+  /** The wave of a siege last sent in. */
+  private wave = 0;
   private besieged(creature: Creature, siege: Siege | null) {
     return (
       !!siege &&
@@ -267,22 +282,52 @@ export class CreatureSim {
   /** Come back over the edge of the besieged village. */
   private toRim(creature: Creature, siege: Siege) {
     const angle = Math.random() * Math.PI * 2;
-    const radius = siege.radius * (0.7 + Math.random() * 0.25);
+    const radius = siege.radius * (0.42 + Math.random() * 0.2);
     creature.x = siege.x + Math.cos(angle) * radius;
     creature.z = siege.z + Math.sin(angle) * radius;
     clearOfWalls(creature, 1);
   }
+  /** A new wave: everything comes in over the edge together, a chief with the last. */
+  private muster(siege: Siege | null) {
+    const wave = siege?.wave ?? 0;
+    if (siege?.calm || wave === this.wave) return;
+    this.wave = wave;
+    const band = this.creatures.filter((c) => this.besieged(c, siege));
+    if (!siege) {
+      // Over: a chief nobody brought down is an ordinary one again.
+      for (const c of this.creatures)
+        if (c.chief) Object.assign(c, { chief: false, health: CREATURE_STATS[c.kind].health });
+      return;
+    }
+    const leader = siege.chief ? band.find((c) => c.kind === 'Puglin') : null;
+    for (const creature of band) {
+      const chief = creature === leader;
+      this.toRim(creature, siege);
+      Object.assign(creature, {
+        health: chief ? CHIEF.health : CREATURE_STATS[creature.kind].health,
+        respawn: 0,
+        cooldown: 1,
+        windup: 0,
+        alerted: true,
+        target: null,
+        chief,
+      });
+    }
+  }
   /** One step for every creature; returns the bites that landed. */
   step(dt: number, clock: number, players: Walker[], siege: Siege | null): Bite[] {
     const bites: Bite[] = [];
+    this.muster(siege);
     for (const creature of this.creatures) {
       const stats = CREATURE_STATS[creature.kind];
       const distanceTo = (p: Point) => Math.hypot(p.x - creature.x, p.z - creature.z);
       const nearest = Math.min(Infinity, ...players.map(distanceTo));
-      const rushing = this.besieged(creature, siege);
+      const rushing = this.besieged(creature, siege) && !siege?.calm;
       if (creature.health <= 0) {
         creature.respawn = Math.max(0, creature.respawn - dt);
-        if (!creature.respawn && (nearest > 110 || rushing)) {
+        // Between waves the dead stay down, however far off everyone is.
+        const waiting = siege?.calm && this.besieged(creature, siege);
+        if (!creature.respawn && !waiting && (nearest > 110 || rushing)) {
           creature.health = stats.health;
           creature.x = creature.home.x;
           creature.z = creature.home.z;
@@ -294,19 +339,26 @@ export class CreatureSim {
         }
         continue;
       }
-      // Nobody near: it waits where it is.
+      // Nobody near: it waits where it is, or at its den if a siege or a chase took it far off.
       if (nearest > 180) {
+        if (!rushing && distanceTo(creature.home) > 20) {
+          creature.x = creature.home.x;
+          creature.z = creature.home.z;
+        }
         creature.speed = 0;
         continue;
       }
+      const reach = creature.chief ? CHIEF.reach : 0;
       creature.cooldown = Math.max(0, creature.cooldown - dt);
       const nearHome = (p: Point) =>
         rushing && siege
           ? Math.hypot(p.x - siege.x, p.z - siege.z) < siege.radius + 40
           : Math.hypot(p.x - creature.home.x, p.z - creature.home.z) < 110;
       const prey = players.filter((p) => !p.dead && nearHome(p));
-      if (!prey.length) creature.alerted = false;
-      const huntable = (p: Walker) => distanceTo(p) < 32 || creature.alerted;
+      if (!prey.length || (siege?.calm && this.besieged(creature, siege))) creature.alerted = false;
+      const resting = !!siege?.calm && this.besieged(creature, siege);
+      const huntable = (p: Walker) =>
+        !resting && (distanceTo(p) < 32 || creature.alerted || rushing);
       let target = prey.find((p) => p.id === creature.target && huntable(p)) ?? null;
       if (!target)
         target = prey.filter(huntable).sort((a, b) => distanceTo(a) - distanceTo(b))[0] ?? null;
@@ -317,13 +369,17 @@ export class CreatureSim {
           !creature.windup &&
           target &&
           !target.aloft &&
-          distanceTo(target) < 2.7 &&
+          distanceTo(target) < 2.7 + reach &&
           lineOfSight(creature, target)
         )
-          bites.push({ player: target.id, creature: creature.i, damage: stats.damage });
+          bites.push({
+            player: target.id,
+            creature: creature.i,
+            damage: creature.chief ? CHIEF.damage : stats.damage,
+          });
       } else if (
         target &&
-        distanceTo(target) < 2.3 &&
+        distanceTo(target) < 2.3 + reach &&
         creature.cooldown === 0 &&
         lineOfSight(creature, target)
       ) {
@@ -336,11 +392,14 @@ export class CreatureSim {
         x: creature.home.x + Math.sin(clock * 0.17 + creature.phase) * 7,
         z: creature.home.z + Math.cos(clock * 0.13 + creature.phase) * 7,
       };
-      const dx = goal.x - creature.x,
-        dz = goal.z - creature.z,
+      if (distanceTo(goal) <= (target ? 1.8 + reach : 1)) continue;
+      // Round the houses, not into them.
+      const way = wayThrough(creature, goal);
+      const dx = way.x - creature.x,
+        dz = way.z - creature.z,
         d = Math.hypot(dx, dz);
-      if (d <= (target ? 1.8 : 1)) continue;
-      creature.speed = target ? stats.speed : 0.8;
+      if (d < 0.01) continue;
+      creature.speed = target ? (creature.chief ? CHIEF.speed : stats.speed) : 0.8;
       const move = Math.min(d, creature.speed * dt);
       creature.x += (dx / d) * move;
       creature.z += (dz / d) * move;
@@ -361,14 +420,19 @@ export class CreatureSim {
     creature.respawn = creature.rush ? 7 : 45;
     creature.windup = 0;
     creature.speed = 0;
-    return { creature: index, by, xp: CREATURE_STATS[creature.kind].xp };
+    const { chief } = creature;
+    creature.chief = false;
+    return { creature: index, by, xp: CREATURE_STATS[creature.kind].xp * (chief ? 4 : 1), chief };
   }
   /** Flat numbers for the creatures within range of a point (see CREATURE_FIELDS). */
   snapshot(near: Point, range: number) {
     const out: number[] = [];
     for (const c of this.creatures) {
       if (Math.hypot(c.x - near.x, c.z - near.z) > range) continue;
-      const flags = (c.windup > 0 ? CREATURE_ATTACKING : 0) | (c.target ? CREATURE_HUNTING : 0);
+      const flags =
+        (c.windup > 0 ? CREATURE_ATTACKING : 0) |
+        (c.target ? CREATURE_HUNTING : 0) |
+        (c.chief ? CREATURE_CHIEF : 0);
       out.push(
         c.i,
         round(c.x),

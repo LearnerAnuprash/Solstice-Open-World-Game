@@ -18,6 +18,9 @@ export const PART = {
   inside: 5,
   ivory: 6,
   hair: 7,
+  lid: 8,
+  gum: 9,
+  tongue: 10,
 };
 const { hypot, min, max, sqrt, exp, abs } = Math;
 const clamp01 = (t) => min(1, max(0, t));
@@ -50,7 +53,10 @@ function resample(points, steps) {
   return out;
 }
 /** `ref`: which way the first of the two depths points, 'up' or 'fwd'. */
-function makeTube({ pts, k = 0.04, ref = 'up', part = 0, cap = 0.8, steps = 6 }, mirror) {
+function makeTube(
+  { pts, k = 0.04, ref = 'up', part = 0, cap = 0.8, steps = 6, roll = 0, tag = 0 },
+  mirror,
+) {
   const side = mirror ? -1 : 1;
   const points = pts.map(([x, f, u, w, a, b = a]) => [x * side, u, -f, w, a, b]);
   const names = pts.map((p) => (p[6] ?? '').replace('*', mirror ? 'L' : 'R'));
@@ -72,6 +78,15 @@ function makeTube({ pts, k = 0.04, ref = 'up', part = 0, cap = 0.8, steps = 6 },
       uz = R[2] - d * tz;
     const ul = hypot(ux, uy, uz) || 1;
     [ux, uy, uz] = [ux / ul, uy / ul, uz / ul];
+    let L = [ty * uz - tz * uy, tz * ux - tx * uz, tx * uy - ty * ux];
+    if (roll) {
+      // The cross-section turned about its line: the slant of an eye, the set of an ear.
+      const c = Math.cos(roll * side),
+        e = Math.sin(roll * side);
+      const U = [ux * c + L[0] * e, uy * c + L[1] * e, uz * c + L[2] * e];
+      L = [L[0] * c - ux * e, L[1] * c - uy * e, L[2] * c - uz * e];
+      [ux, uy, uz] = U;
+    }
     segs.push({
       a: a.v,
       b: b.v,
@@ -80,7 +95,7 @@ function makeTube({ pts, k = 0.04, ref = 'up', part = 0, cap = 0.8, steps = 6 },
       len,
       T: [tx, ty, tz],
       U: [ux, uy, uz],
-      L: [ty * uz - tz * uy, tz * ux - tx * uz, tx * uy - ty * ux],
+      L,
     });
   }
   const box = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
@@ -91,7 +106,7 @@ function makeTube({ pts, k = 0.04, ref = 'up', part = 0, cap = 0.8, steps = 6 },
       box[c + 3] = max(box[c + 3], v[c] + r);
     }
   }
-  return { segs, k, part, cap, names, box };
+  return { segs, k, part, cap, names, box, tag };
 }
 const hit = { d: 0, at: 0 };
 function tubeDistance(tube, x, y, z) {
@@ -135,17 +150,56 @@ function tubeDistance(tube, x, y, z) {
   return hit;
 }
 
+/** Lines across the grid: `cell` apart, and closer where there is fine work to do. */
+function rule(lo, hi, cell, fine) {
+  const line = [lo];
+  while (line[line.length - 1] < hi || (line.length - 1) % 6) {
+    const at = line[line.length - 1];
+    let step = cell;
+    if (fine) {
+      const gap = max(fine[0] - at, at - fine[1], 0);
+      step = min(cell, fine[2] + gap * 0.12);
+    }
+    line.push(at + step);
+  }
+  return Float64Array.from(line);
+}
+/** The lids round an eyeball, and the almond between them. */
+function lids({ at, look, r, slant = 0.12, wide = 1.02, open = 0.62, brow = 0 }) {
+  const l = hypot(...look);
+  const way = look.map((v) => v / l);
+  const on = (s) => at.map((v, k) => v + way[k] * r * s);
+  return {
+    tube: {
+      k: r * 0.16,
+      mirror: true,
+      cap: 1,
+      part: PART.lid,
+      pts: [[...at, r * 1.22, r * 1.2, r * 1.2, 'head']],
+    },
+    cut: {
+      k: r * 0.07,
+      mirror: true,
+      tag: PART.lid,
+      roll: slant,
+      pts: [
+        [...on(0.1), r * wide, r * (open + 0.1 - brow), r * open, ''],
+        [...on(1.35), r * wide * 1.12, r * (open + 0.1 - brow) * 1.2, r * open * 1.2, ''],
+      ],
+    },
+  };
+}
 export function sculpt(spec) {
   const tubes = [],
     cuts = [];
-  for (const t of spec.tubes) {
-    tubes.push(makeTube(t, false));
-    if (t.mirror) tubes.push(makeTube(t, true));
-  }
-  for (const t of spec.cuts ?? []) {
-    cuts.push(makeTube(t, false));
-    if (t.mirror) cuts.push(makeTube(t, true));
-  }
+  const lay = (list, into) => {
+    for (const t of list) {
+      into.push(makeTube(t, false));
+      if (t.mirror) into.push(makeTube(t, true));
+    }
+  };
+  lay(spec.tubes, tubes);
+  lay(spec.cuts ?? [], cuts);
   const field = (x, y, z) => {
     let d = Infinity;
     for (const tube of tubes) {
@@ -165,6 +219,23 @@ export function sculpt(spec) {
     }
     return d;
   };
+  // Each eye sits in the skin wherever the skull ends up, and the lids close round it.
+  for (const e of spec.eyes ?? []) {
+    const l = hypot(...e.look);
+    const way = e.look.map((v) => v / l);
+    let at = e.at;
+    for (let i = 0; i < 12; i++) {
+      const gap = field(at[0], at[2], -at[1]) + e.r * (e.sunk ?? 0.45);
+      at = at.map((v, k) => v - way[k] * gap * 0.9);
+    }
+    e.at = at;
+  }
+  for (const e of spec.eyes ?? [])
+    if (e.lids !== false) {
+      const { tube, cut } = lids(e);
+      lay([tube], tubes);
+      lay([cut], cuts);
+    }
   const cell = spec.cell;
   const lo = [Infinity, Infinity, Infinity],
     hi = [-Infinity, -Infinity, -Infinity];
@@ -174,23 +245,41 @@ export function sculpt(spec) {
       hi[c] = max(hi[c], box[c + 3] + cell * 4);
     }
   const B = 6;
-  const n = lo.map((v, c) => Math.ceil((hi[c] - v) / cell / B) * B + 1);
+  const { fine } = spec;
+  const lines = [0, 1, 2].map((c) =>
+    rule(
+      lo[c],
+      hi[c],
+      cell,
+      fine &&
+        [
+          [-fine.x, fine.x, fine.cell],
+          [fine.u[0], fine.u[1], fine.cell],
+          [-fine.f[1], -fine.f[0], fine.cell],
+        ][c],
+    ),
+  );
+  const n = lines.map((l) => l.length);
   const values = new Float32Array(n[0] * n[1] * n[2]);
   const id = (i, j, k) => i + n[0] * (j + n[1] * k);
+  const [X0, Y0, Z0] = lines;
   // Block by block: only where the surface can pass is worth measuring.
-  const near = cell * B * 0.87 * 1.5 + 0.004;
   for (let k = 0; k < n[2]; k += B)
     for (let j = 0; j < n[1]; j += B)
       for (let i = 0; i < n[0]; i += B) {
-        const h = (B / 2) * cell;
-        const c = field(lo[0] + i * cell + h, lo[1] + j * cell + h, lo[2] + k * cell + h);
+        const ends = [min(n[0] - 1, i + B), min(n[1] - 1, j + B), min(n[2] - 1, k + B)];
+        const mid = [
+          (X0[i] + X0[ends[0]]) / 2,
+          (Y0[j] + Y0[ends[1]]) / 2,
+          (Z0[k] + Z0[ends[2]]) / 2,
+        ];
+        const c = field(...mid);
+        const near = hypot(X0[i] - mid[0], Y0[j] - mid[1], Z0[k] - mid[2]) * 1.5 + 0.004;
         const skip = abs(c) > near;
         for (let kk = k; kk < min(n[2], k + B); kk++)
           for (let jj = j; jj < min(n[1], j + B); jj++)
             for (let ii = i; ii < min(n[0], i + B); ii++)
-              values[id(ii, jj, kk)] = skip
-                ? c
-                : field(lo[0] + ii * cell, lo[1] + jj * cell, lo[2] + kk * cell);
+              values[id(ii, jj, kk)] = skip ? c : field(X0[ii], Y0[jj], Z0[kk]);
       }
   // Surface nets: a vertex in every cell the surface passes, a quad across every edge.
   const index = new Int32Array(values.length).fill(-1);
@@ -201,6 +290,7 @@ export function sculpt(spec) {
     Math.floor(c / n[0]) % n[1],
     Math.floor(c / (n[0] * n[1])),
   ]);
+  const between = (line, i, t) => line[i] + (line[i + 1] - line[i]) * t;
   for (let k = 0; k < n[2] - 1; k++)
     for (let j = 0; j < n[1] - 1; j++)
       for (let i = 0; i < n[0] - 1; i++) {
@@ -227,11 +317,7 @@ export function sculpt(spec) {
             count++;
           }
         index[base] = verts.length / 3;
-        verts.push(
-          lo[0] + (i + x / count) * cell,
-          lo[1] + (j + y / count) * cell,
-          lo[2] + (k + z / count) * cell,
-        );
+        verts.push(between(X0, i, x / count), between(Y0, j, y / count), between(Z0, k, z / count));
       }
   const faces = [];
   const quad = (a, b, c, d, flip) => {
@@ -264,6 +350,7 @@ export function sculpt(spec) {
   return {
     spec,
     tubes,
+    cuts,
     field,
     gradient,
     verts: new Float32Array(verts),
@@ -308,19 +395,41 @@ function pulls(spec, tubes, boneIndex, x, y, z) {
 }
 
 /** Thin the mesh to about `triangles`, set it back on the true surface, and dress it. */
-export async function finish(raw, triangles, bones) {
+export async function finish(raw, triangles, bones, favor = 1) {
   await MeshoptSimplifier.ready;
-  const { spec, tubes, field, gradient } = raw;
+  const { spec, tubes, cuts, field, gradient } = raw;
+  // Seen through a glass that swells the head, so the face keeps the most triangles.
+  const seen = raw.verts.slice();
+  for (const [x, f, u, reach, gain] of spec.focus ?? [])
+    for (let i = 0; i < seen.length; i += 3) {
+      const dx = raw.verts[i] - x,
+        dy = raw.verts[i + 1] - u,
+        dz = raw.verts[i + 2] + f;
+      const g = 1 + (gain - 1) * favor * exp(-((hypot(dx, dy, dz) / reach) ** 2) * 1.2);
+      seen[i] += dx * (g - 1);
+      seen[i + 1] += dy * (g - 1);
+      seen[i + 2] += dz * (g - 1);
+    }
   const [faces] = MeshoptSimplifier.simplify(
     raw.faces,
-    raw.verts,
+    seen,
     3,
     min(raw.faces.length, triangles * 3),
     0.05,
     [],
   );
   const remap = new Map();
-  const out = { position: [], normal: [], part: [], shade: [], skin: [], weight: [], index: [] };
+  const out = {
+    position: [],
+    normal: [],
+    part: [],
+    shade: [],
+    skin: [],
+    weight: [],
+    index: [],
+    fur: [],
+    comb: [],
+  };
   const boneIndex = new Map(bones.map((b, i) => [b.name, i]));
   for (const f of faces) {
     let i = remap.get(f);
@@ -330,12 +439,17 @@ export async function finish(raw, triangles, bones) {
       for (let pass = 0; pass < 2; pass++) {
         const d = field(x, y, z),
           g = gradient(x, y, z);
-        const s = max(-spec.cell, min(spec.cell, d)) * 0.9;
+        const s = max(-spec.cell * 0.5, min(spec.cell * 0.5, d)) * 0.9;
         x -= g[0] * s;
         y -= g[1] * s;
         z -= g[2] * s;
       }
-      const g = gradient(x, y, z);
+      const g = gradient(
+        x,
+        y,
+        z,
+        spec.fine && -z > spec.fine.f[0] ? spec.fine.cell * 0.8 : undefined,
+      );
       out.position.push(x, y, z);
       out.normal.push(...g);
       // Enclosed places are darker: how fast the field opens up along the normal.
@@ -352,12 +466,70 @@ export async function finish(raw, triangles, bones) {
             field(x + g[0] * reach * s, y + g[1] * reach * s, z + g[2] * reach * s) / (reach * s),
           );
       out.shade.push(0.32 + 0.68 * open);
-      const { top, part } = pulls(spec, tubes, boneIndex, x, y, z);
+      const { top, part: made } = pulls(spec, tubes, boneIndex, x, y, z);
+      // Inside the mouth, or on the rim of the eye, it is made of something else.
+      let part = made === PART.lid ? PART.skin : made;
+      for (const cut of cuts) {
+        if (!cut.tag) continue;
+        const { d } = tubeDistance(cut, x, y, z);
+        if (d < cut.k * (cut.tag === PART.lid ? 3.2 : 1.2)) part = cut.tag;
+      }
+      const spot = { x: abs(x), f: -z, u: y, part };
+      const fur = part === PART.skin ? (spec.fur?.(spot) ?? 0) : 0;
+      let way = spec.comb?.(spot) ?? [0, -1, -0.3];
+      way = [way[0] * (Math.sign(x) || 1), way[2], -way[1]];
+      const into = way[0] * g[0] + way[1] * g[1] + way[2] * g[2];
+      way = way.map((v, c) => v - g[c] * into);
+      const wl = hypot(...way) || 1;
+      // Above the line of the lips it goes with the skull, below it with the jaw.
+      const { bite } = spec;
+      if (bite && -z > bite.back) {
+        const jaw = boneIndex.get('jaw'),
+          head = boneIndex.get('head');
+        const line = bite.line;
+        let i = 0;
+        while (i < line.length - 2 && -z > line[i + 1][0]) i++;
+        const [f0, u0] = line[i],
+          [f1, u1] = line[i + 1];
+        const lip = u0 + (u1 - u0) * clamp01((-z - f0) / (f1 - f0));
+        const share = clamp01((-z - bite.back) / (bite.front - bite.back));
+        const held = new Map(top.map(([b, w]) => [b, w]));
+        const loose = (held.get(jaw) ?? 0) + (held.get(head) ?? 0);
+        const now = (held.get(jaw) ?? 0) / (loose || 1);
+        const want = now + ((y < lip ? 1 : 0) - now) * share;
+        if (loose > 0.5) {
+          held.set(jaw, loose * want);
+          held.set(head, loose * (1 - want));
+          const next = [...held].sort((a, b) => b[1] - a[1]).slice(0, 4);
+          while (next.length < 4) next.push([0, 0]);
+          const sum = next.reduce((s, [, w]) => s + w, 0);
+          top.splice(0, 4, ...next.map(([b, w]) => [b, w / sum]));
+        }
+      }
+      out.fur.push(fur);
+      out.comb.push(...way.map((v) => v / wl));
       out.skin.push(...top.map(([b]) => b));
       out.weight.push(...top.map(([, w]) => w));
       out.part.push(part);
     }
     out.index.push(i);
+  }
+  if (spec.bite) {
+    // Nothing is left joining the lips: they part when the jaw drops.
+    const jaw = boneIndex.get('jaw');
+    const hold = (i) => {
+      let w = 0;
+      for (let c = 0; c < 4; c++) if (out.skin[i * 4 + c] === jaw) w += out.weight[i * 4 + c];
+      return w;
+    };
+    const kept = [];
+    for (let t = 0; t < out.index.length; t += 3) {
+      const tri = out.index.slice(t, t + 3);
+      const held = tri.map(hold);
+      const ahead = tri.every((i) => -out.position[i * 3 + 2] > spec.bite.front);
+      if (!ahead || max(...held) - min(...held) < 0.5) kept.push(...tri);
+    }
+    out.index = kept;
   }
   return out;
 }
@@ -365,7 +537,7 @@ export async function finish(raw, triangles, bones) {
 /** A hard part with its own edge (hoof, horn, eye, tooth): rings along a line, one bone. */
 export function loft(
   out,
-  { pts, part, bone, sides = 10, shade = 1, ref = 'fwd', steps = 3 },
+  { pts, part, bone, sides = 10, shade = 1, ref = 'fwd', steps = 3, fur = 0 },
   mirror,
   bones,
 ) {
@@ -406,6 +578,8 @@ export function loft(
     out.normal.push(...n);
     out.part.push(part);
     out.shade.push(shade);
+    out.fur?.push(fur);
+    out.comb?.push(0, -0.3, 1);
     out.skin.push(b, 0, 0, 0);
     out.weight.push(1, 0, 0, 0);
   };
@@ -487,10 +661,10 @@ export function eye(out, { at: [x, f, u], r, look = [1, 0.25, 0.05], bone }, mir
     axis[0] * U[1] - axis[1] * U[0],
   ];
   const base = out.position.length / 3;
-  const rings = 9,
-    sides = 14;
+  const rings = 22,
+    sides = 24;
   for (let i = 0; i <= rings; i++) {
-    const a = (i / rings) * Math.PI * 0.62;
+    const a = (i / rings) * Math.PI * 0.5;
     for (let s = 0; s < sides; s++) {
       const e = (s / sides) * Math.PI * 2;
       const n = [0, 1, 2].map(
@@ -500,6 +674,9 @@ export function eye(out, { at: [x, f, u], r, look = [1, 0.25, 0.05], bone }, mir
       out.normal.push(...n);
       out.part.push(PART.eye);
       out.shade.push(i / rings);
+      out.fur?.push(0);
+      // For an eye, where on its disc this is: across, up and toward whoever it looks at.
+      out.comb?.push(Math.cos(e) * Math.sin(a), Math.sin(e) * Math.sin(a), Math.cos(a));
       out.skin.push(b, 0, 0, 0);
       out.weight.push(1, 0, 0, 0);
     }
@@ -512,6 +689,197 @@ export function eye(out, { at: [x, f, u], r, look = [1, 0.25, 0.05], bone }, mir
     }
   fixWinding(out, base);
 }
+
+/** How wide an ear is at each height, as a share of its half width. */
+const EARS = {
+  round: (s) => sqrt(max(0, 1 - max(0, (s - 0.25) / 0.75) ** 2.4)) * (0.86 + 0.14 * min(1, s * 4)),
+  point: (s) => (1 - s) ** 0.72 * (0.9 + 0.35 * Math.sin(s * Math.PI)),
+  leaf: (s) => max(0, Math.sin(Math.PI * min(1, 0.16 + s * 0.84) ** 0.8)) ** 0.8,
+  flap: (s) => sqrt(max(0, 1 - max(0, (s - 0.55) / 0.45) ** 2.2)) * (0.62 + 0.38 * min(1, s * 2.2)),
+};
+const SETS = { flap: 20, prick: 40 };
+/**
+ * An ear: a cupped leaf of skin, standing `up` and open toward `face`. `curl` bends it over
+ * along its length (a hanging ear turns right round), `deep` is how far its edges come
+ * forward of its middle.
+ */
+export function ear(
+  out,
+  { at, up, face, w, h, deep, shape = 'round', curl = 0, thick, fur = 0.006, bone = 'ear*', set },
+  mirror,
+  bones,
+  fineness = 1,
+) {
+  const side = mirror ? -1 : 1;
+  const b = bones.findIndex((v) => v.name === bone.replace('*', mirror ? 'L' : 'R'));
+  const turn = ([x, f, u]) => [x * side, u, -f];
+  const unit = (v) => {
+    const l = hypot(...v) || 1;
+    return v.map((q) => q / l);
+  };
+  const dot = (p, q) => p[0] * q[0] + p[1] * q[1] + p[2] * q[2];
+  const cross = (p, q) => [
+    p[1] * q[2] - p[2] * q[1],
+    p[2] * q[0] - p[0] * q[2],
+    p[0] * q[1] - p[1] * q[0],
+  ];
+  const U = unit(turn(up));
+  let F = turn(face);
+  F = unit(F.map((v, k) => v - U[k] * dot(F, U)));
+  const S = cross(U, F);
+  const base = turn(at);
+  const profile = EARS[shape];
+  const skin = thick ?? w * 0.07;
+  const rows = Math.round(16 * fineness),
+    columns = Math.round(12 * fineness);
+  const place = (s, t, back) => {
+    const bend = curl * s;
+    // Along the curl: an arc of a circle in the plane of `up` and `face`.
+    const reach = curl ? (h * Math.sin(bend)) / curl : h * s,
+      fall = curl ? (h * (1 - Math.cos(bend))) / curl : 0;
+    const wide = w * profile(s);
+    const cup = deep * (t * t - 0.35) * (1 - 0.45 * s) * min(1, profile(s) + 0.15);
+    const depth = cup - (back ? skin * (1 - s * 0.6) * (1 - t * t * 0.8) : 0);
+    return [0, 1, 2].map(
+      (k) =>
+        base[k] +
+        U[k] * (reach - Math.sin(bend) * depth) +
+        F[k] * (fall + Math.cos(bend) * depth) +
+        S[k] * wide * t,
+    );
+  };
+  for (const back of [false, true]) {
+    const from = out.position.length / 3;
+    for (let i = 0; i <= rows; i++)
+      for (let j = 0; j <= columns; j++) {
+        const s = min(0.998, i / rows),
+          t = (j / columns) * 2 - 1;
+        const e = 0.01;
+        const p = place(s, t, back);
+        const du = place(min(0.998, s + e), t, back).map(
+          (v, k) => v - place(max(0, s - e), t, back)[k],
+        );
+        const dv = place(s, min(1, t + e), back).map(
+          (v, k) => v - place(s, max(-1, t - e), back)[k],
+        );
+        let n = unit(cross(dv, du));
+        // The inside looks the way the ear opens, the back away from it.
+        const bend = curl * s;
+        const open = F.map((v, k) => v * Math.cos(bend) - U[k] * Math.sin(bend));
+        if (dot(n, open) < 0 !== back) n = n.map((v) => -v);
+        out.position.push(...p);
+        out.normal.push(...n);
+        // One set of ears of several: which one is up to the coat.
+        out.part.push((back ? PART.skin : PART.inside) + (SETS[set] ?? 0));
+        out.shade.push(back ? 0.95 : min(0.93, 0.5 + 0.4 * abs(t) ** 1.5 + 0.3 * s));
+        out.fur?.push(back ? fur * (1 - 0.4 * s) : fur * abs(t) ** 2);
+        const way = unit(du);
+        out.comb?.push(...way);
+        out.skin.push(b, 0, 0, 0);
+        out.weight.push(1, 0, 0, 0);
+      }
+    for (let i = 0; i < rows; i++)
+      for (let j = 0; j < columns; j++) {
+        const a = from + i * (columns + 1) + j,
+          d = a + columns + 1;
+        out.index.push(a, a + 1, d, a + 1, d + 1, d);
+      }
+    fixWinding(out, from);
+  }
+}
+
+/**
+ * An elephant's ear, as a sheet: its outline in the plane it hangs in ([back, up] in meters
+ * from where it joins the head), rippled toward the edge and folded over along the top.
+ */
+const FLAP = [
+  [0.02, 0.44],
+  [0.16, 0.6],
+  [0.42, 0.66],
+  [0.74, 0.55],
+  [1.0, 0.24],
+  [1.06, -0.08],
+  [0.98, -0.42],
+  [0.8, -0.74],
+  [0.55, -1.0],
+  [0.38, -1.12],
+  [0.24, -0.98],
+  [0.12, -0.7],
+  [0.02, -0.38],
+];
+export function flap(out, { bone }, mirror, bones, fineness = 1) {
+  const side = mirror ? -1 : 1;
+  const b = bones.findIndex((v) => v.name === bone.replace('*', mirror ? 'L' : 'R'));
+  const rows = Math.round(26 * fineness),
+    columns = Math.round(48 * fineness);
+  const edge = resample(
+    FLAP.map(([x, y]) => [x, y, 0, 1, 1, 1]),
+    8,
+  ).map(({ v }) => v);
+  // From the root line at the head (s = 0) out to the edge (s = 1).
+  const place = (s, t, back) => {
+    const e = edge[Math.min(edge.length - 1, Math.round(t * (edge.length - 1)))];
+    const root = [0, 0.5 - t * 0.88];
+    const y = root[1] + (e[1] - root[1]) * s,
+      away = root[0] + (e[0] - root[0]) * s;
+    const fold = 0;
+    const ripple =
+      Math.sin(t * 21) * 0.022 * s ** 3 +
+      Math.sin(t * 9 + 1) * 0.045 * s * s +
+      Math.sin(away * 9 + y * 5) * 0.008;
+    // It stands off the shoulder a little, bellied out in the middle.
+    const out3 =
+      0.4 +
+      away * 0.24 +
+      Math.sin(min(1, away) * PI_) * 0.07 +
+      ripple +
+      Math.sin(clamp01((s - 0.7) / 0.3) * 1.5) * 0.09 * clamp01(1 - t * 3);
+    const thin = (0.03 * (1 - s) ** 1.5 + 0.007) * (back ? -1 : 1);
+    return [(out3 + thin) * side, 2.62 + y - fold * 0.9, -(1.66 - away * 0.93)];
+  };
+  for (const back of [false, true]) {
+    const from = out.position.length / 3;
+    for (let i = 0; i <= rows; i++)
+      for (let j = 0; j <= columns; j++) {
+        const s = i / rows,
+          t = j / columns;
+        const p = place(s, t, back);
+        const q = place(min(1, s + 0.03), t, back),
+          q0 = place(max(0, s - 0.03), t, back),
+          r = place(s, min(1, t + 0.025), back),
+          r0 = place(s, max(0, t - 0.025), back);
+        const du = q.map((v, k) => v - q0[k]),
+          dv = r.map((v, k) => v - r0[k]);
+        let n = [
+          du[1] * dv[2] - du[2] * dv[1],
+          du[2] * dv[0] - du[0] * dv[2],
+          du[0] * dv[1] - du[1] * dv[0],
+        ];
+        const l = hypot(...n) || 1;
+        const sign = n[0] * side * (back ? -1 : 1) < 0 ? -1 : 1;
+        n = n.map((v) => (v / l) * sign);
+        out.position.push(...p);
+        out.normal.push(...n);
+        out.part.push(PART.skin);
+        out.shade.push(back ? 0.6 : 0.82 + 0.15 * s);
+        out.fur?.push(0);
+        const w = hypot(...du) || 1;
+        out.comb?.push(...du.map((v) => v / w));
+        const loose = clamp01(s * 5);
+        const head = bones.findIndex((v) => v.name === 'head');
+        out.skin.push(b, head, 0, 0);
+        out.weight.push(loose, 1 - loose, 0, 0);
+      }
+    for (let i = 0; i < rows; i++)
+      for (let j = 0; j < columns; j++) {
+        const a = from + i * (columns + 1) + j,
+          d = a + columns + 1;
+        out.index.push(a, a + 1, d, a + 1, d + 1, d);
+      }
+    fixWinding(out, from);
+  }
+}
+const PI_ = Math.PI;
 
 /**
  * Hair: ribbons rooted in the skin that fall the way they are combed, lying on the body
@@ -526,6 +894,7 @@ export function hair(raw, bones, locks) {
     if (i < 0) throw new Error(`no bone "${name}"`);
     return i;
   };
+  let turn = 0;
   for (const lock of locks) {
     const {
       root,
@@ -538,7 +907,10 @@ export function hair(raw, bones, locks) {
       bone,
       tint = 1,
       stiff = 0,
+      fine = false,
     } = lock;
+    // One of four cuts of hair; the fifth is a single bristle.
+    const cut = fine ? 4 : (turn++ * 7) % 4;
     let p = [root[0], root[2], -root[1]];
     let v = [way[0], way[2], -way[1]];
     const vl = hypot(...v) || 1;
@@ -571,7 +943,7 @@ export function hair(raw, bones, locks) {
         const nrm = face.map((q, k) => q + s[k] * e * 0.35);
         const nl = hypot(...nrm) || 1;
         out.normal.push(...nrm.map((q) => q / nl));
-        out.uv.push(e < 0 ? 0 : 1, t);
+        out.uv.push((cut + (e < 0 ? 0.02 : 0.98)) / 5, t);
         out.shade.push(tint);
         if (!names) {
           out.skin.push(...held.map(([b]) => b));
