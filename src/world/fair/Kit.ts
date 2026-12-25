@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import { drawn } from '../../entities/ModelKit.js';
+import { roof } from './Palace.js';
+import { clothe, prepareSurfaces, type Layer } from './Surface.js';
 
 /**
  * How a surface takes the light. All of the fair is drawn with these few materials, each
@@ -9,8 +11,28 @@ import { drawn } from '../../entities/ModelKit.js';
  *  - cloth: canopies and flags, seen from both sides and lit from within at night
  *  - glow: lit panels and neon, dark by day
  *  - sign: whatever is painted on the shared sheet of signs
+ *  - brick, stone, plaster, wood, tile: what walls, floors and roofs are built of
+ *  - silk: paper and silk lanterns, light from inside after dark
+ *  - crust, dough, wet, china: food, and what it is served in
  */
-export type Finish = 'matt' | 'gloss' | 'cloth' | 'glow' | 'sign';
+export type Finish =
+  | 'matt'
+  | 'gloss'
+  | 'cloth'
+  | 'glow'
+  | 'sign'
+  | 'brick'
+  | 'stone'
+  | 'plaster'
+  | 'wood'
+  | 'tile'
+  | 'silk'
+  | 'crust'
+  | 'dough'
+  | 'wet'
+  | 'china';
+/** Finishes that take a picture or a pattern by the shape's own uv. */
+const MAPPED: ReadonlySet<string> = new Set<Finish>(['sign', 'tile']);
 
 /** How far the lamps are up: 0 by day, 1 at night. */
 export const lamps = { value: 0 };
@@ -19,35 +41,45 @@ function painted(
   options: THREE.MeshStandardMaterialParameters,
   day: number,
   night: number,
-  textured = false,
+  layer: Layer | null = null,
 ) {
   const material = new THREE.MeshStandardMaterial({ vertexColors: true, ...options });
-  if (night) {
+  material.onBeforeCompile = (shader) => {
+    if (layer) clothe(shader, layer, layer === 'tile');
+    if (!night) return;
     // A surface lights up in its own color.
-    material.onBeforeCompile = (shader) => {
-      shader.uniforms.lamps = lamps;
-      shader.fragmentShader = shader.fragmentShader
-        .replace('#include <common>', '#include <common>\nuniform float lamps;')
-        .replace(
-          '#include <emissivemap_fragment>',
-          `totalEmissiveRadiance += diffuseColor.rgb * mix(${day.toFixed(2)}, ${night.toFixed(2)}, lamps);`,
-        );
-    };
-    material.customProgramCacheKey = () => `fair${day}/${night}/${textured}`;
-  }
+    shader.uniforms.lamps = lamps;
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform float lamps;')
+      .replace(
+        '#include <emissivemap_fragment>',
+        `totalEmissiveRadiance += diffuseColor.rgb * mix(${day.toFixed(2)}, ${night.toFixed(2)}, lamps);`,
+      );
+  };
+  material.customProgramCacheKey = () => `fair${day}/${night}/${layer}`;
   return material;
 }
 export const FINISHES: Record<Finish, THREE.MeshStandardMaterial> = {
-  matt: painted({ roughness: 0.82 }, 0, 0.05),
-  gloss: painted({ roughness: 0.42, metalness: 0.12 }, 0, 0.05),
-  cloth: painted({ roughness: 0.92, side: THREE.DoubleSide }, 0, 0.3),
+  matt: painted({ roughness: 0.82 }, 0, 0.05, 'worn'),
+  gloss: painted({ roughness: 0.34, metalness: 0.12 }, 0, 0.05, 'lacquer'),
+  cloth: painted({ roughness: 0.92, side: THREE.DoubleSide }, 0, 0.3, 'weave'),
   glow: painted({ roughness: 0.4 }, 0.12, 1.5),
-  sign: painted({ roughness: 0.55 }, 0.04, 0.75, true),
+  sign: painted({ roughness: 0.55 }, 0.04, 0.6),
+  brick: painted({ roughness: 0.92 }, 0, 0.05, 'brick'),
+  stone: painted({ roughness: 0.8 }, 0, 0.05, 'stone'),
+  plaster: painted({ roughness: 0.92 }, 0, 0.06, 'plaster'),
+  wood: painted({ roughness: 0.62 }, 0, 0.06, 'wood'),
+  tile: painted({ roughness: 0.3, metalness: 0.05, side: THREE.DoubleSide }, 0, 0.05, 'tile'),
+  silk: painted({ roughness: 0.6, side: THREE.DoubleSide }, 0.16, 1.15, 'weave'),
+  crust: painted({ roughness: 0.62 }, 0.03, 0.1, 'crust'),
+  dough: painted({ roughness: 0.5 }, 0.05, 0.12, 'dough'),
+  wet: painted({ roughness: 0.11 }, 0.05, 0.1, 'dough'),
+  china: painted({ roughness: 0.12, side: THREE.DoubleSide }, 0.02, 0.06),
 };
 
 // ----- the sheet of signs ----------------------------------------------------------------
 
-const SHEET = 2048,
+const SHEET = 4096,
   TALL = 4096,
   CELL_W = 512,
   CELL_H = 128,
@@ -82,6 +114,7 @@ export function onSheet(name: string, draw: Draw, tall = 1) {
 }
 /** Paint every sign asked for so far. Without a page (in tests) signs stay blank. */
 export function paintSheet() {
+  prepareSurfaces();
   const map = drawn(SHEET, TALL, (g) => {
     g.fillStyle = '#ffffff';
     g.fillRect(0, 0, SHEET, TALL);
@@ -129,30 +162,136 @@ export function lettering(
   g.fillStyle = fill;
   g.fillText(text, x, y);
 }
-/** A painted board: a frame, a sunburst behind and the name on it. */
-export function board(text: string, ground: string, fill = '#fff4cf', edge = '#5b1220'): Draw {
+/** What the boards say, in the characters painted over the English. */
+const HANZI: Record<string, string> = {
+  'LANTERN CITY': '灯 城 大 庙 会',
+  TICKETS: '售票处',
+  PRIZES: '奖品',
+  FIREWORKS: '烟花爆竹',
+  "CHILDREN'S PARK": '儿童乐园',
+  'PHOTO WALL': '照片墙',
+  'PHOTO BOOTH': '照相馆',
+  'SUGAR HAWS': '冰糖葫芦',
+  'CREPE MASTER': '煎饼果子',
+  'DRAGON BASKET': '小笼汤包',
+  'CLOUD BUNS': '鲜肉包子',
+  'FIRE ALLEY': '羊肉串',
+  'LONG LIFE NOODLES': '长寿面',
+  'MOON PALACE': '月饼',
+  'SUGAR PAINTER': '糖画',
+  'PEONY CLOUD': '花式棉花糖',
+  'THE TEA HOUSE': '茶馆',
+  'BALLOON SHOOT': '射气球',
+  'RING TOSS': '套圈',
+  'TIN CAN ALLEY': '打罐子',
+  'HOOP DREAMS': '投篮',
+  'HIGH STRIKER': '大力士',
+  'WHACK-A-MOUSE': '打地鼠',
+  'HOOK A DUCK': '钓鸭子',
+  'WHEEL OF FORTUNE': '幸运大转盘',
+  'HOO HEY HOW': '鱼虾蟹',
+  'TIN HORSE DERBY': '赛马',
+  COLUMBUS: '海盗船',
+  'THUNDER DROP': '跳楼机',
+  'THE JADE DRAGON': '翡翠神龙',
+  'PAGODA SLIDE': '宝塔滑梯',
+  'WALL OF DEATH': '飞车走壁',
+  'DODGEM PALACE': '碰碰车',
+  'MOON WHEEL': '月轮',
+  'JADE CAROUSEL': '旋转木马',
+  'LANTERN CHAIRS': '飞椅',
+  'PORCELAIN CUPS': '青花杯',
+  'BOUNCY CASTLE': '蹦蹦床',
+};
+const BRUSH = '"Kaiti SC", KaiTi, STKaiti, "Noto Serif CJK SC", "Songti SC", SimSun, serif';
+/** A lacquered name board: a gilt fret round it, characters over the name. */
+export function board(
+  text: string,
+  ground: string,
+  fill = '#f6cf6a',
+  edge = '#2a0f0a',
+  characters = HANZI[text],
+): Draw {
+  return (g, w, h) => {
+    g.fillStyle = ground;
+    g.fillRect(0, 0, w, h);
+    // Brushed lacquer: darker toward the edges, fine streaks along it.
+    const shade = g.createLinearGradient(0, 0, 0, h);
+    shade.addColorStop(0, 'rgba(255,220,180,.12)');
+    shade.addColorStop(0.5, 'rgba(0,0,0,0)');
+    shade.addColorStop(1, 'rgba(0,0,0,.34)');
+    g.fillStyle = shade;
+    g.fillRect(0, 0, w, h);
+    for (let i = 0; i < 60; i++) {
+      g.fillStyle = i % 2 ? 'rgba(0,0,0,.05)' : 'rgba(255,230,200,.035)';
+      g.fillRect(0, (i * 37) % h, w, 1);
+    }
+    g.strokeStyle = '#d9a637';
+    g.lineWidth = h * 0.045;
+    g.strokeRect(h * 0.05, h * 0.05, w - h * 0.1, h * 0.9);
+    g.lineWidth = h * 0.014;
+    g.strokeRect(h * 0.11, h * 0.11, w - h * 0.22, h * 0.78);
+    // Key fret in the corners.
+    for (const [x, y, sx, sy] of [
+      [0.11, 0.11, 1, 1],
+      [w / h - 0.11, 0.11, -1, 1],
+      [0.11, 0.89, 1, -1],
+      [w / h - 0.11, 0.89, -1, -1],
+    ] as const) {
+      g.beginPath();
+      [
+        [0.2, 0],
+        [0.2, 0.15],
+        [0.07, 0.15],
+        [0.07, 0.07],
+        [0.13, 0.07],
+        [0.13, 0.1],
+      ].forEach(([a, b], i) => {
+        const px = (x + a! * sx) * h,
+          py = (y + b! * sy) * h;
+        if (i) g.lineTo(px, py);
+        else g.moveTo(px, py);
+      });
+      g.lineWidth = h * 0.02;
+      g.stroke();
+    }
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    const write = (what: string, font: string, size: number, y: number) => {
+      g.font = `${size}px ${font}`;
+      const wide = g.measureText(what)?.width ?? 0;
+      const room = w - h * 0.62;
+      if (wide > room) g.font = `${(size * room) / wide}px ${font}`;
+      g.fillStyle = edge;
+      g.fillText(what, w / 2 + h * 0.012, y + h * 0.018);
+      g.fillStyle = fill;
+      g.fillText(what, w / 2, y);
+    };
+    if (!characters) return write(text, 'Georgia, "Times New Roman", serif', h * 0.48, h * 0.53);
+    write(characters, BRUSH, h * 0.47, h * 0.4);
+    write(text, 'Georgia, "Times New Roman", serif', h * 0.22, h * 0.76);
+  };
+}
+/** Characters down a hanging banner. */
+export function banner(characters: string, ground = '#a11a1a', ink = '#f4cf72'): Draw {
   return (g, w, h) => {
     g.fillStyle = ground;
     g.fillRect(0, 0, w, h);
     g.save();
-    g.translate(w / 2, h * 0.62);
-    g.fillStyle = 'rgba(255,255,255,.13)';
-    for (let i = 0; i < 24; i++) {
-      g.rotate((Math.PI * 2) / 24);
-      g.beginPath();
-      g.moveTo(0, 0);
-      g.lineTo(w, -w * 0.065);
-      g.lineTo(w, w * 0.065);
-      g.fill();
-    }
+    // The cell lies on its side: the banner hangs from its right edge.
+    g.translate(w, 0);
+    g.rotate(Math.PI / 2);
+    g.strokeStyle = ink;
+    g.lineWidth = h * 0.04;
+    g.strokeRect(h * 0.07, h * 0.07, h * 0.86, w - h * 0.14);
+    g.fillStyle = ink;
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    const all = [...characters];
+    const size = Math.min(h * 0.62, (w - h * 0.4) / all.length);
+    g.font = `${size}px ${BRUSH}`;
+    all.forEach((c, i) => g.fillText(c, h / 2, h * 0.2 + ((i + 0.5) / all.length) * (w - h * 0.4)));
     g.restore();
-    g.strokeStyle = '#f4c64a';
-    g.lineWidth = 9;
-    g.strokeRect(7, 7, w - 14, h - 14);
-    g.strokeStyle = 'rgba(80,20,10,.6)';
-    g.lineWidth = 2;
-    g.strokeRect(14, 14, w - 28, h - 28);
-    lettering(g, text, w / 2, h * 0.52, h * 0.5, w - 56, fill, edge);
   };
 }
 
@@ -212,16 +351,36 @@ export class Kit {
   private readonly buckets = new Map<string, Bucket>();
   readonly bulbs: Bulb[] = [];
   private readonly stack: THREE.Matrix4[] = [new THREE.Matrix4()];
+  /** Holds the small parts, drawn only from nearby, and always stands in the same frame. */
+  private detail: Kit | null = null;
   constructor(private readonly cell = 0) {}
+  /** A kit for the details of what is built here: it follows wherever this one builds. */
+  finer(cell = 0) {
+    return (this.detail = new Kit(cell));
+  }
   /** Build something in a frame of its own: at a place, turned. */
   in(place: Place, build: () => void) {
-    this.stack.push(this.stack[this.stack.length - 1]!.clone().multiply(this.frame(place)));
+    this.enter(place);
+    this.detail?.enter(place);
     build();
     this.stack.pop();
+    this.detail?.stack.pop();
+  }
+  private enter(place: Place) {
+    this.stack.push(this.stack[this.stack.length - 1]!.clone().multiply(this.frame(place)));
   }
   private frame({ x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0, sx = 1, sy = 1, sz = 1 }: Place) {
     turn.setFromEuler(euler.set(rx, ry, rz));
     return matrix.compose(at.set(x, y, z), turn, scale.set(sx, sy, sz));
+  }
+  /** Every triangle built so far, before `build` lets go of them. */
+  eachTriangle(visit: (a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3) => void) {
+    const corners = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()] as const;
+    for (const { position, index } of this.buckets.values())
+      for (let i = 0; i < index.length; i += 3) {
+        corners.forEach((corner, k) => corner.fromArray(position, index[i + k]! * 3));
+        visit(...corners);
+      }
   }
   /** `color` may be a function of the corner, for stripes and shading. */
   add(
@@ -269,7 +428,7 @@ export class Kit {
       point.fromBufferAttribute(normal!, i).applyMatrix3(normals).normalize();
       bucket.normal.push(point.x, point.y, point.z);
       bucket.color.push(tint.r, tint.g, tint.b);
-      if (finish === 'sign') bucket.uv.push(uv?.getX(i) ?? 0, uv?.getY(i) ?? 0);
+      if (MAPPED.has(finish)) bucket.uv.push(uv?.getX(i) ?? 0, uv?.getY(i) ?? 0);
     }
     const count = index?.count ?? position!.count;
     for (let i = 0; i < count; i += 3) {
@@ -389,64 +548,9 @@ export class Kit {
     );
     this.add(new THREE.TubeGeometry(curve, steps, r, sides, closed), color, {}, finish);
   }
-  /**
-   * A tent roof over a rectangle: `stripes` bands of two colors running up to a ridge along
-   * x, with a scalloped valance hanging round the edge.
-   */
+  /** A little tiled roof on whatever stands under it: glazed in the first of its colors. */
   canopy(w: number, d: number, rise: number, colors: readonly [number, number], y: number) {
-    const bands = Math.max(4, Math.round(w / 0.52));
-    for (let i = 0; i < bands; i++) {
-      const x0 = -w / 2 + (w * i) / bands,
-        x1 = -w / 2 + (w * (i + 1)) / bands;
-      const color = colors[i % 2]!;
-      for (const side of [-1, 1]) {
-        // The slope sags a little between ridge and eave.
-        const rows: [number, number][] = [
-          [0, rise],
-          [d * 0.17, rise * 0.6],
-          [d * 0.34, rise * 0.27],
-          [d / 2, 0],
-        ];
-        this.quads(
-          rows.map(([z, h]) => [
-            [x0, y + h, z * side],
-            [x1, y + h, z * side],
-          ]),
-          color,
-          'cloth',
-        );
-        this.scallop([x0, y, (d / 2) * side], [x1, y, (d / 2) * side], 0.3, color);
-      }
-    }
-    const deep = Math.max(3, Math.round(d / 0.52));
-    for (const side of [-1, 1]) {
-      const x = (w / 2) * side;
-      this.quads(
-        [
-          [
-            [x, y, -d / 2],
-            [x, y, -d / 2],
-          ],
-          [
-            [x, y + rise, 0],
-            [x, y, 0],
-          ],
-          [
-            [x, y, d / 2],
-            [x, y, d / 2],
-          ],
-        ],
-        colors[0],
-        'cloth',
-      );
-      for (let i = 0; i < deep; i++)
-        this.scallop(
-          [x, y, -d / 2 + (d * i) / deep],
-          [x, y, -d / 2 + (d * (i + 1)) / deep],
-          0.3,
-          colors[i % 2]!,
-        );
-    }
+    roof(this, w, d, y, rise, { tile: colors[0], sweep: 0.3, roll: 0.3 });
   }
   /** One rounded tongue of a valance, hanging `drop` below the edge between two points. */
   scallop(
@@ -473,6 +577,8 @@ export class Kit {
     rows: readonly (readonly (readonly [number, number, number])[])[],
     color: number | ((x: number, y: number, z: number) => number),
     finish: Finish = 'matt',
+    place: Place = {},
+    uv?: readonly number[],
   ) {
     const position: number[] = [],
       index: number[] = [];
@@ -485,9 +591,10 @@ export class Kit {
       }
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute('position', new THREE.Float32BufferAttribute(position, 3));
+    if (uv) geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
     geometry.setIndex(index);
     geometry.computeVertexNormals();
-    this.add(geometry, color, {}, finish);
+    this.add(geometry, color, place, finish);
   }
   /** Something painted on the sheet, `w` by `h` m, facing +z before it is turned. */
   sign(name: string, draw: Draw, w: number, h: number, place: Place = {}, tall = 1) {
@@ -500,12 +607,12 @@ export class Kit {
   /** A signboard: the painting, a box behind it, and bulbs chasing round the edge. */
   marquee(name: string, draw: Draw, w: number, h: number, place: Place, bulbs = 0.32, tall = 1) {
     this.in(place, () => {
-      this.box(w + 0.16, h + 0.16, 0.12, 0x8c1f2a, 0, 0, -0.07);
+      this.box(w + 0.2, h + 0.2, 0.12, 0x2a1410, 0, 0, -0.07, {}, 'gloss');
       this.sign(name, draw, w, h, { z: 0.005 }, tall);
       this.sign(name, draw, w, h, { z: -0.135, ry: Math.PI }, tall);
       if (!bulbs) return;
       const around = 2 * (w + h),
-        count = Math.round(around / bulbs);
+        count = Math.round(around / (bulbs * 1.6));
       for (let i = 0; i < count; i++) {
         let s = (i / count) * around;
         let x = -w / 2,
@@ -592,13 +699,13 @@ export class Kit {
       geometry.setAttribute('position', new THREE.Float32BufferAttribute(bucket.position, 3));
       geometry.setAttribute('normal', new THREE.Float32BufferAttribute(bucket.normal, 3));
       geometry.setAttribute('color', new THREE.Float32BufferAttribute(bucket.color, 3));
-      if (finish === 'sign')
+      if (MAPPED.has(finish))
         geometry.setAttribute('uv', new THREE.Float32BufferAttribute(bucket.uv, 2));
       geometry.setIndex(bucket.index);
       geometry.computeBoundingSphere();
       const mesh = new THREE.Mesh(geometry, FINISHES[finish]);
       mesh.name = `${name} ${key}`;
-      mesh.castShadow = shadows && finish !== 'glow' && finish !== 'sign';
+      mesh.castShadow = shadows && finish !== 'glow' && finish !== 'silk' && finish !== 'sign';
       mesh.receiveShadow = true;
       parent.add(mesh);
       meshes.push(mesh);

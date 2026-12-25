@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 
-/** The Naga's rails: points round the circuit, from the ride's own middle, the station first. */
+/** The dragon's rails: points round the circuit, from the ride's own middle, the station first. */
 const POINTS: readonly (readonly [number, number, number])[] = [
   [-24, 1.6, -21],
   [-12, 1.6, -21],

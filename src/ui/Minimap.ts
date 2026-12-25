@@ -138,7 +138,8 @@ export const LEGEND: readonly {
     label: '✺',
     icon: 'fair',
     title: 'The fair',
-    detail: 'Solstice Mela: rides, games, food, photographs and fireworks at night.',
+    detail:
+      'Lantern City: a walled old town of rides, games, street food, temples and fireworks at night.',
   },
   {
     color: '#a9d4ff',

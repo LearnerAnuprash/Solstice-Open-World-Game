@@ -10,7 +10,7 @@ import {
 import type { ReferenceAssets } from '../../assets/ReferenceAssets.js';
 import { crowdAppearance, normalizeAppearance } from '../../core/Appearance.js';
 import { Avatar } from '../../entities/Avatar.js';
-import { eat, handTo, level } from './FairCrowd.js';
+import { carryIt, handTo, level } from './FairCrowd.js';
 import { PHOTO_FRAME } from './Grounds.js';
 import { Kit } from './Kit.js';
 import { handheld } from './Treats.js';
@@ -46,7 +46,7 @@ function regulars(): Photo[] {
     who: [number, number, number, PhotoPose, string?][],
   ][] = [
     [
-      'Sunita & co',
+      'Mei & co',
       40,
       17.6,
       [0, 1.6, 13.4],
@@ -58,7 +58,7 @@ function regulars(): Photo[] {
       ],
     ],
     [
-      'Bikash',
+      'Old Bao',
       66,
       21.4,
       [58, 1.8, 3],
@@ -69,7 +69,7 @@ function regulars(): Photo[] {
       ],
     ],
     [
-      'The Naga survivors',
+      'Dragon tamers',
       71,
       16.4,
       [38, 1.7, 15],
@@ -82,14 +82,14 @@ function regulars(): Photo[] {
     ],
     ['Maya', 27, 18.2, [-29, 1.5, -22.4], [-38, 2.2, -31], [[-30.6, -24, 29, 'wave', 'pinwheel']]],
     [
-      'Dorje & Pema',
+      'Lin & Pearl',
       90,
       12.5,
       [-66, 1.7, -4],
       [-66, 1.5, -12],
       [
-        [-66.4, -7.2, 16, 'stand', 'jalebi'],
-        [-65.6, -7.3, 41, 'peace', 'kulfi'],
+        [-66.4, -7.2, 16, 'stand', 'tanghulu'],
+        [-65.6, -7.3, 41, 'peace', 'mooncake'],
       ],
     ],
     [
@@ -136,24 +136,24 @@ function regulars(): Photo[] {
       ],
     ],
     [
-      'Asha',
+      'Jun',
       8,
       10.5,
       [-50, 1.7, -52],
       [-38, 5, -60],
       [
-        [-47.4, -53.2, 78, 'peace', 'popcorn'],
+        [-47.4, -53.2, 78, 'peace', 'jianbing'],
         [-46.7, -53.9, 12, 'cheer'],
       ],
     ],
     [
-      'Two scoops',
+      'Sweet tooth',
       57,
       14,
       [-36, 1.7, 5.2],
       [-36, 1.5, 12],
       [
-        [-36.4, 8, 23, 'wave', 'kulfi'],
+        [-36.4, 8, 23, 'wave', 'mooncake'],
         [-35.6, 8.1, 59, 'stand', 'candyfloss'],
       ],
     ],
@@ -169,7 +169,7 @@ function regulars(): Photo[] {
         [-61.1, 44.3, 74, 'cheer'],
       ],
     ],
-    ['Grandpa Ram', 80, 16.8, [8, 1.8, 40.5], [8, 4, 60], [[8.5, 43.4, 66, 'stand', 'chiya']]],
+    ['Grandpa Wen', 80, 16.8, [8, 1.8, 40.5], [8, 4, 60], [[8.5, 43.4, 66, 'stand', 'chiya']]],
     [
       'Lila',
       36,
@@ -204,7 +204,7 @@ function regulars(): Photo[] {
         [29.1, 0.4, 85, 'peace'],
       ],
     ],
-    ['Sajan', 74, 17.2, [-90, 1.8, 6], [-40, 5, -4], [[-87.4, 4.9, 10, 'cheer', 'jalebi']]],
+    ['Tao', 74, 17.2, [-90, 1.8, 6], [-40, 5, -4], [[-87.4, 4.9, 10, 'cheer', 'tanghulu']]],
     ['Kiran', 45, 20.6, [-84, 1.7, 0], [-40, 3.4, 0], [[-81.4, 0.3, 36, 'wave', 'sparkler']]],
   ];
   return shots.map(([by, clock, hour, eye, at, who], i) => {
@@ -403,8 +403,9 @@ export class PhotoWall {
       this.grips[i]!.clear();
       if (person.carry) {
         this.grips[i]!.add(handheld(person.carry).group);
-        if (person.pose !== 'cheer' && person.pose !== 'wave') eat(avatar, 0);
-        level(this.grips[i]!, person.angle);
+        if (person.pose !== 'cheer' && person.pose !== 'wave')
+          carryIt(avatar, this.grips[i]!, person.carry, 0, -1, person.angle);
+        else level(this.grips[i]!, person.angle);
       }
     });
   }

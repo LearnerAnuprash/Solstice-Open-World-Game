@@ -1,5 +1,8 @@
 import type { City } from '../world/City.js';
+import { FAIR } from '../../shared/fair.js';
 import { AIRPORT, SEA_LEVEL } from '../../shared/airport.js';
+import type { Plan } from '../world/fair/Grounds.js';
+import { NORTH_GATE } from '../world/fair/OldTown.js';
 import { ROADS } from '../core/config.js';
 import { landColor, patches } from '../world/Land.js';
 import { SNOW_LINE, VILLAGES, WORLD, terrainHeight } from '../world/Terrain.js';
@@ -218,6 +221,7 @@ export function drawPlan(ctx: CanvasRenderingContext2D, city: City, zoom: number
     ctx.fillStyle = `rgb(${tone - 14} ${tone} ${tone + 2})`;
     ctx.fillRect(x - width / 2, z - depth / 2, width, depth);
   }
+  if (city.fair) lanternCity(ctx, city.fair.plan, zoom);
   for (const village of VILLAGES) {
     ctx.strokeStyle = '#8a4f86aa';
     ctx.lineWidth = 1.6 / zoom;
@@ -227,4 +231,28 @@ export function drawPlan(ctx: CanvasRenderingContext2D, city: City, zoom: number
     ctx.stroke();
     ctx.setLineDash([]);
   }
+}
+/** The walled city of the fair: its walls and gates, the canal, the gardens and every roof. */
+function lanternCity(ctx: CanvasRenderingContext2D, plan: readonly Plan[], zoom: number) {
+  const { x, z, west, east, north, south, gate } = FAIR;
+  ctx.fillStyle = '#cfc5ae';
+  ctx.fillRect(x + west, z + north, east - west, south - north);
+  if (zoom > 0.16)
+    for (const { x: cx, z: cz, w, d, kind } of plan) {
+      ctx.fillStyle = kind === 'water' ? '#4a8f92' : kind === 'lawn' ? '#7fa072' : '#a8503c';
+      ctx.fillRect(cx - w / 2, cz - d / 2, w, d);
+    }
+  ctx.strokeStyle = '#6f3a30';
+  ctx.lineWidth = Math.max(4, 2.2 / zoom);
+  ctx.lineCap = 'butt';
+  ctx.beginPath();
+  ctx.moveTo(x + west, gate.z + gate.half);
+  ctx.lineTo(x + west, z + south);
+  ctx.lineTo(x + east, z + south);
+  ctx.lineTo(x + east, z + north);
+  ctx.lineTo(x + NORTH_GATE.x + NORTH_GATE.half, z + north);
+  ctx.moveTo(x + NORTH_GATE.x - NORTH_GATE.half, z + north);
+  ctx.lineTo(x + west, z + north);
+  ctx.lineTo(x + west, gate.z - gate.half);
+  ctx.stroke();
 }

@@ -1,4 +1,19 @@
 import * as THREE from 'three';
+import {
+  AZURE,
+  GILT,
+  GLAZE,
+  GRANITE,
+  GREENTILE,
+  GREYTILE,
+  JADE,
+  LACQUER,
+  finial,
+  lantern,
+  lattice,
+  roof,
+  roundRoof,
+} from './Palace.js';
 import type { RideTime } from '../../../shared/fair.js';
 import { Kit, board } from './Kit.js';
 import { steps } from './BigRides.js';
@@ -148,7 +163,7 @@ function carouselHorse(kit: Kit) {
   for (let i = 0; i < 22; i++) kit.bead(0.04, GOLD, 0, -0.4 + i * 0.19, -0.24, 'gloss', 0.6);
 }
 const MOUNTS = 24;
-export class RoyalCarousel extends Ride {
+export class JadeCarousel extends Ride {
   override readonly view = { back: 4.5, up: 1.7 };
   private deck = new THREE.Group();
   private readonly mounts: THREE.Object3D[] = [];
@@ -193,7 +208,7 @@ export class RoyalCarousel extends Ride {
           for (let b = 0; b < 4; b++)
             kit.bulb(0.42, 1.4 + b * 0.75, 2.15, 0xffd9a0, (b % 4) / 4, 0.14);
         });
-      // The rounding boards and roof.
+      // The cornice, painted like a palace beam, and a roof in two tiers of glazed tile.
       kit.lathe(
         [
           [7.7, 4.35],
@@ -201,23 +216,22 @@ export class RoyalCarousel extends Ride {
           [7.85, 5.25],
           [7.65, 5.35],
         ],
-        (x, _y, z) => (Math.floor((Math.atan2(z, x) / Math.PI) * 12 + 12) % 2 ? RED : 0xf7e4b8),
+        (x, _y, z) =>
+          [AZURE, JADE, LACQUER, JADE][Math.floor((Math.atan2(z, x) / Math.PI + 1) * 24) % 4]!,
         {},
         'gloss',
         48,
       );
-      kit.lathe(
-        [
-          [7.7, 5.3],
-          [5.2, 6],
-          [2.6, 6.9],
-          [0.5, 8.1],
-        ],
-        (x, _y, z) => (Math.floor((Math.atan2(z, x) / Math.PI) * 12 + 12) % 2 ? RED : CREAM),
-        {},
-        'cloth',
-        48,
-      );
+      for (const y of [4.42, 5.28]) kit.ring(7.86, 0.05, GOLD, { y }, 'gloss', TAU, 48);
+      kit.cyl(3.5, 3.5, 1, LACQUER, 0, 6.9, 0, 16, 'gloss');
+      for (let i = 0; i < 16; i++)
+        kit.in({ ry: (i / 16) * TAU }, () => {
+          kit.box(0.9, 0.62, 0.05, 0xf6dfa8, 0, 6.95, 3.46, {}, 'silk');
+          for (let k = -2; k <= 2; k++) kit.box(0.03, 0.62, 0.07, LACQUER, k * 0.2, 6.95, 3.47);
+        });
+      roundRoof(kit, 8.7, 3.3, 5.42, 1.35, { tile: GLAZE, sides: 12 });
+      roundRoof(kit, 4.5, 0.2, 7.45, 1.7, { tile: GLAZE, sides: 12 });
+      finial(kit, 9.05, 1.1);
       kit.lathe(
         [
           [7.65, 4.4],
@@ -228,22 +242,6 @@ export class RoyalCarousel extends Ride {
         'matt',
         48,
       );
-      kit.ball(0.4, GOLD, 0, 8.3, 0, 'gloss');
-      kit.cyl(0.02, 0.03, 1.2, GOLD, 0, 9.1, 0, 6, 'gloss');
-      kit.quads(
-        [
-          [
-            [0, 9.6, 0],
-            [0, 9.1, 0],
-          ],
-          [
-            [0.9, 9.45, 0.1],
-            [0.9, 9.25, 0.1],
-          ],
-        ],
-        RED,
-        'cloth',
-      );
       for (let i = 0; i < 24; i++) {
         const a = ((i + 0.5) / 24) * TAU;
         kit.in({ ry: a }, () => {
@@ -251,7 +249,7 @@ export class RoyalCarousel extends Ride {
           kit.ring(0.43, 0.06, GOLD, { y: 4.85, z: 7.83, rx: Math.PI / 2 }, 'gloss', TAU, 18);
           kit.scallop([-1.02, 4.4, 7.72], [1.02, 4.4, 7.72], 0.34, i % 2 ? GOLD : CREAM);
           for (let k = 0; k < 4; k++) {
-            kit.bulb(-0.9 + k * 0.5, 5.28, 7.86, LAMPS[(i + k) % 6], k / 4, 0.17);
+            kit.bulb(-0.9 + k * 0.5, 5.28, 7.86, LAMPS[(i + k) % LAMPS.length], k / 4, 0.17);
             kit.bulb(-0.9 + k * 0.5, 4.42, 7.86, 0xffd27a, k / 4, 0.15);
           }
           for (let k = 0; k < 5; k++) kit.bulb(0, 4.36, 2.6 + k * 1.05, 0xffe0a8, k / 5, 0.2);
@@ -299,7 +297,7 @@ export class RoyalCarousel extends Ride {
 
 const CARS = 4,
   CAR = 2.7;
-export class Naga extends Ride {
+export class JadeDragon extends Ride {
   override readonly view = { back: 5.5, up: 1.6 };
   override readonly sight = 700;
   readonly track = new Track();
@@ -383,25 +381,11 @@ export class Naga extends Ride {
       [6.7, 12, 5, 1.4],
     ] as const)
       still.in({ x: -12, z: -22 }, () => {
-        still.canopy(w, d, rise, [0x1f7a4a, 0x2a9160], y);
-        still.box(w + 0.2, 0.12, d + 0.2, GOLD, 0, y, 0, {}, 'gloss');
-        for (const a of [-1, 1])
-          for (const b of [-1, 1])
-            still.tube(
-              [
-                [a * (w / 2 - 0.3), y, b * (d / 2 - 0.2)],
-                [a * (w / 2 + 0.3), y + 0.1, b * (d / 2 + 0.2)],
-                [a * (w / 2 + 0.55), y + 0.6, b * (d / 2 + 0.4)],
-              ],
-              0.07,
-              GOLD,
-              'gloss',
-              10,
-            );
+        roof(still, w, d, y, rise, { tile: GREENTILE });
       });
     still.marquee(
-      'THE NAGA',
-      board('THE NAGA', '#1f7a4a'),
+      'THE JADE DRAGON',
+      board('THE JADE DRAGON', '#123c2a'),
       6.4,
       1.6,
       { x: -12, y: 6.4, z: -26.6, ry: Math.PI },
@@ -443,57 +427,7 @@ export class Naga extends Ride {
       kit.bulb(0.66, 0.6, -1.15, 0x7dffa8, 0, 0.2);
     });
     this.part(this.head, (kit) => {
-      // The dragon that leads the train.
-      kit.ball(0.6, 0x1f7a4a, 0, 0.72, 0, 'gloss', 0.85);
-      kit.box(0.72, 0.3, 0.9, 0x2a9160, 0, 0.78, -0.66, {}, 'gloss');
-      kit.box(0.62, 0.14, 0.8, RED, 0, 0.45, -0.58, { rx: 0.22 }, 'gloss');
-      for (const s of [-1, 1]) {
-        kit.ball(0.19, 0xfff2b0, s * 0.32, 1.12, -0.28, 'glow');
-        kit.ball(0.085, 0x111111, s * 0.36, 1.14, -0.43, 'gloss');
-        kit.ball(0.1, 0x2a9160, s * 0.2, 0.96, -1.04, 'gloss');
-        kit.tube(
-          [
-            [s * 0.3, 1.2, 0.1],
-            [s * 0.52, 1.7, 0.35],
-            [s * 0.45, 2.05, 0.8],
-          ],
-          0.075,
-          GOLD,
-          'gloss',
-          12,
-        );
-        kit.tube(
-          [
-            [s * 0.3, 0.8, -1],
-            [s * 0.85, 0.95, -0.9],
-            [s * 1.15, 0.7, -0.3],
-          ],
-          0.025,
-          GOLD,
-          'gloss',
-          12,
-        );
-        for (let i = 0; i < 5; i++)
-          kit.cyl(0.001, 0.045, 0.16, CREAM, s * 0.3, 0.57, -0.98 + i * 0.15, 5, 'gloss', {
-            rx: Math.PI,
-          });
-        kit.quads(
-          [
-            [
-              [s * 0.5, 1, 0.1],
-              [s * 0.45, 0.4, 0.2],
-            ],
-            [
-              [s * 1.05, 1.35, 0.6],
-              [s * 0.95, 0.35, 0.65],
-            ],
-          ],
-          PINK,
-          'cloth',
-        );
-        kit.bulb(s * 0.32, 1.12, -0.32, 0xffe27a, 0, 0.5);
-      }
-      kit.cyl(0.02, 0.12, 0.7, 0xff7a2a, 0, 0.52, -1.35, 8, 'glow', { rx: -Math.PI / 2 });
+      dragonHead(kit);
     });
     this.group.add(this.head);
     for (let i = 0; i < CARS; i++) {
@@ -521,12 +455,12 @@ export class Naga extends Ride {
   }
 }
 
-// ----- the helter skelter ------------------------------------------------------------------------
+// ----- the pagoda slide ------------------------------------------------------------------------
 
-export const HELTER = { height: 8.6, turns: 2.4, inner: 1.7, outer: 2.9, seconds: 8 };
+export const CHUTE = { height: 8.6, turns: 2.4, inner: 1.7, outer: 2.9, seconds: 8 };
 /** On the chute, `u` of the way down: where, and which way round it is heading. */
-export function helterAt(u: number, out: THREE.Vector3) {
-  const { height, turns, inner, outer } = HELTER;
+export function chuteAt(u: number, out: THREE.Vector3) {
+  const { height, turns, inner, outer } = CHUTE;
   const run = 0.93;
   const start = -Math.PI / 2;
   if (u < run) {
@@ -547,59 +481,62 @@ export function helterAt(u: number, out: THREE.Vector3) {
   );
   return Math.atan2(Math.sin(a), -Math.cos(a));
 }
-export class HelterSkelter extends Ride {
+export class PagodaSlide extends Ride {
   constructor() {
     super('slide');
   }
   build(still: Kit) {
-    const { height } = HELTER;
-    // A lighthouse of a tower in spiral stripes, a door at the bottom, a lantern room on top.
-    const twist = new THREE.CylinderGeometry(1.25, 1.62, height + 0.6, 48, 48, true);
-    // Wound with its stripes, so that every edge of one runs along the mesh.
-    const about = new THREE.Vector3(0, 1, 0),
-      corner = new THREE.Vector3();
-    for (const name of ['position', 'normal'] as const) {
-      const attribute = twist.getAttribute(name);
-      for (let i = 0; i < attribute.count; i++) {
-        const y = -(height + 0.6) / 2 + (height + 0.6) * (1 - Math.floor(i / 49) / 48);
-        corner.fromBufferAttribute(attribute, i).applyAxisAngle(about, (y * 0.9 * Math.PI) / 4);
-        attribute.setXYZ(i, corner.x, corner.y, corner.z);
-      }
-    }
-    still.add(
-      twist,
-      (x, y, z) =>
-        Math.floor(((Math.atan2(z, x) / Math.PI) * 4 + 40 + y * 0.9) % 2) ? RED : CREAM,
-      { y: (height + 0.6) / 2 },
-      'gloss',
-      true,
-    );
-    still.cyl(1.95, 1.95, 0.16, GOLD, 0, height + 0.5, 0, 32, 'gloss');
-    for (let i = 0; i < 8; i++) {
-      const a = (i / 8) * TAU + 0.2;
-      still.cyl(0.07, 0.07, 1.9, CREAM, Math.cos(a) * 1.7, height + 1.5, Math.sin(a) * 1.7, 8);
-      if (i !== 5 && i !== 6)
-        still.bar(
-          [Math.cos(a) * 1.7, height + 1.35, Math.sin(a) * 1.7],
-          [Math.cos(a + TAU / 8) * 1.7, height + 1.35, Math.sin(a + TAU / 8) * 1.7],
-          0.035,
-          RED,
-          'gloss',
+    const { height } = CHUTE;
+    // An eight-sided tower of brick and lacquer, a lantern room on top under a tiled roof.
+    still.cyl(1.24, 1.6, height + 0.6, 0xe6dcc6, 0, (height + 0.6) / 2, 0, 8, 'plaster');
+    still.cyl(1.66, 1.8, 0.9, GRANITE, 0, 0.45, 0, 8, 'stone');
+    for (let i = 0; i < 8; i++)
+      still.in({ ry: ((i + 0.5) / 8) * TAU }, () => {
+        const lean = Math.atan2(0.36, height + 0.6);
+        still.in({ z: 1.6, rx: -lean }, () =>
+          still.box(0.14, height + 0.6, 0.14, LACQUER, 0, (height + 0.6) / 2, 0, {}, 'gloss'),
+        );
+      });
+    for (const y of [2.4, 4.8, 7.2]) {
+      const r = 1.6 - (0.36 * y) / (height + 0.6);
+      still.cyl(r + 0.06, r + 0.08, 0.3, AZURE, 0, y, 0, 8, 'gloss');
+      for (const s of [-1, 1])
+        still.cyl(r + 0.09, r + 0.1, 0.05, GILT, 0, y + s * 0.17, 0, 8, 'gloss');
+      for (let i = 0; i < 8; i += 2)
+        still.in({ ry: (i / 8) * TAU, y: y + 0.45 }, () =>
+          lattice(still, 0.62, 1.1, 0, 0, r * Math.cos(Math.PI / 8) + 0.02, { solid: 0.05 }),
         );
     }
-    still.lathe(
-      [
-        [2.15, height + 2.4],
-        [1.4, height + 3.1],
-        [0.6, height + 4],
-        [0.05, height + 5],
-      ],
-      (x, _y, z) => (Math.floor((Math.atan2(z, x) / Math.PI) * 8 + 8) % 2 ? RED : CREAM),
-      {},
-      'cloth',
-      32,
-    );
-    still.ball(0.16, GOLD, 0, height + 5.05, 0, 'gloss');
+    still.cyl(1.95, 1.95, 0.16, GILT, 0, height + 0.5, 0, 32, 'gloss');
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * TAU + 0.2;
+      still.cyl(
+        0.07,
+        0.07,
+        1.9,
+        LACQUER,
+        Math.cos(a) * 1.7,
+        height + 1.5,
+        Math.sin(a) * 1.7,
+        8,
+        'gloss',
+      );
+      if (i !== 5 && i !== 6)
+        for (const y of [0.95, 1.35])
+          still.bar(
+            [Math.cos(a) * 1.7, height + y, Math.sin(a) * 1.7],
+            [Math.cos(a + TAU / 8) * 1.7, height + y, Math.sin(a + TAU / 8) * 1.7],
+            0.035,
+            LACQUER,
+            'gloss',
+          );
+    }
+    roundRoof(still, 2.9, 0.15, height + 2.5, 1.7, { tile: GREENTILE, sweep: 0.5, roll: 0.3 });
+    finial(still, height + 4.1, 1);
+    for (let i = 0; i < 8; i++) {
+      const a = ((i + 0.5) / 8) * TAU;
+      lantern(still, Math.cos(a) * 2.6, height + 2.7, Math.sin(a) * 2.6, 0.38);
+    }
     // The chute: a trough wound round the tower.
     const rows: [number, number, number][][] = [];
     const p = new THREE.Vector3();
@@ -607,7 +544,7 @@ export class HelterSkelter extends Ride {
     const lip = 0.34;
     for (let i = 0; i <= n; i++) {
       const u = (i / n) * 0.96;
-      helterAt(u, p);
+      chuteAt(u, p);
       const a = Math.atan2(p.z, p.x),
         r = Math.hypot(p.x, p.z),
         y = p.y - 0.32;
@@ -643,9 +580,9 @@ export class HelterSkelter extends Ride {
         );
       }
       if (i % 3 === 0)
-        still.bulb(...at(0.62, lip + 0.18), LAMPS[(i / 3) % 6], ((i / 3) % 4) / 4, 0.19);
+        still.bulb(...at(0.62, lip + 0.18), LAMPS[(i / 3) % LAMPS.length], ((i / 3) % 4) / 4, 0.19);
     }
-    still.quads(rows, (_x, y) => (Math.floor(y * 3) % 2 ? 0xf7b719 : 0xffcf4a), 'cloth');
+    still.quads(rows, (_x, y) => (Math.floor(y * 3) % 2 ? 0xb8261f : 0xc53327), 'cloth');
     // The way in, and the mats.
     still.box(1, 1.9, 0.3, DARKWOOD, 0, 0.95, -1.55);
     still.cyl(0.5, 0.5, 0.3, DARKWOOD, 0, 1.9, -1.55, 18, 'matt', { rx: Math.PI / 2 });
@@ -655,8 +592,8 @@ export class HelterSkelter extends Ride {
       });
     still.box(2, 0.12, 3.4, NAVY, p.x, 0.06, p.z);
     still.marquee(
-      'HELTER SKELTER',
-      board('HELTER SKELTER', '#b81d2c'),
+      'PAGODA SLIDE',
+      board('PAGODA SLIDE', '#b81d2c'),
       3.2,
       0.8,
       { y: height + 2.1, z: -1.95, ry: Math.PI },
@@ -880,30 +817,18 @@ export class WellOfDeath extends Ride {
         IRON,
       );
     }
-    // A striped top over it all.
-    for (let i = 0; i < 12; i++)
-      still.cyl(
-        0.05,
-        0.05,
-        2.6,
-        CREAM,
-        Math.cos((i / 12) * TAU) * (r + gallery),
-        height + 1.2,
-        Math.sin((i / 12) * TAU) * (r + gallery),
-        6,
-      );
-    still.lathe(
-      [
-        [r + gallery + 0.5, height + 2.4],
-        [4.5, height + 3.5],
-        [1.6, height + 4.8],
-        [0.1, height + 6],
-      ],
-      (x, _y, z) => (Math.floor((Math.atan2(z, x) / Math.PI) * 10 + 10) % 2 ? RED : 0xf7d774),
-      {},
-      'cloth',
-      40,
-    );
+    // Lacquered posts and a tiled roof over it all, open at the crown to let the smoke out.
+    for (let i = 0; i < 12; i++) {
+      const x = Math.cos((i / 12) * TAU) * (r + gallery),
+        z = Math.sin((i / 12) * TAU) * (r + gallery);
+      still.cyl(0.09, 0.09, 2.6, LACQUER, x, height + 1.2, z, 10, 'gloss');
+      lantern(still, x * 1.05, height + 2.45, z * 1.05, 0.5);
+    }
+    still.ring(r + gallery, 0.12, AZURE, { y: height + 2.35 }, 'gloss', TAU, 48);
+    roundRoof(still, r + gallery + 1.6, 3.6, height + 2.55, 2.1, { tile: GREYTILE, sides: 12 });
+    still.cyl(3.4, 3.4, 0.9, LACQUER, 0, height + 4.9, 0, 12, 'gloss');
+    roundRoof(still, 4.6, 0.2, height + 5.4, 1.7, { tile: GREYTILE, sides: 12 });
+    finial(still, height + 7, 1.2);
     for (let i = 0; i < 10; i++)
       still.in({ x: -(r + gallery) - 0.28 - i * 0.44, y: 0 }, () =>
         still.box(0.44, 0.08, 1.5, WOOD, 0, (height - 0.95) * (1 - (i + 0.5) / 10.5), 0),
@@ -924,8 +849,8 @@ export class WellOfDeath extends Ride {
       );
     }
     still.marquee(
-      'MAUT KA KUAN',
-      board('MAUT KA KUAN', '#a3281f', '#ffe27a'),
+      'WALL OF DEATH',
+      board('WALL OF DEATH', '#3a1410', '#f6cf6a'),
       6.4,
       1.6,
       { y: height + 1.7, z: -(r + gallery) - 0.1, ry: Math.PI },
@@ -1081,7 +1006,7 @@ export class Dodgems extends Ride {
     const X = halfX + 1.6,
       Z = halfZ + 1.6;
     still.box(X * 2, 0.26, Z * 2, 0x7b8288, 0, 0.13, 0);
-    still.box(halfX * 2, 0.05, halfZ * 2, 0x565d66, 0, y - 0.03, 0, {}, 'gloss');
+    still.box(halfX * 2, 0.05, halfZ * 2, 0x565d66, 0, y - 0.03, 0);
     for (let i = -5; i <= 5; i++) fine.box(0.025, 0.004, halfZ * 2, 0x3c4148, i * 2.18, y, 0);
     for (let i = -3; i <= 3; i++) fine.box(halfX * 2, 0.004, 0.025, 0x3c4148, 0, y, i * 2.1);
     // The kerb the cars bounce off, posts, and the roof with its live grid.
@@ -1099,7 +1024,7 @@ export class Dodgems extends Ride {
         const x = -X + 0.2 + (i / 5) * (X * 2 - 0.4);
         still.cyl(0.11, 0.13, 4.4, CREAM, x, 2.2, s * (Z - 0.2), 10);
         for (let k = 0; k < 6; k++)
-          still.bulb(x, 0.7 + k * 0.62, s * (Z - 0.05), LAMPS[(i + k) % 6], k / 6, 0.2);
+          still.bulb(x, 0.7 + k * 0.62, s * (Z - 0.05), LAMPS[(i + k) % LAMPS.length], k / 6, 0.2);
       }
     still.box(X * 2 + 0.6, 0.9, 0.14, NAVY, 0, 4.55, -Z - 0.1, {}, 'gloss');
     still.box(X * 2 + 0.6, 0.9, 0.14, NAVY, 0, 4.55, Z + 0.1, {}, 'gloss');
@@ -1148,7 +1073,7 @@ export class Dodgems extends Ride {
       board('DODGEM PALACE', '#24407c'),
       8,
       2,
-      { y: 5.5, z: -Z - 0.5, ry: Math.PI },
+      { y: 6.35, z: -Z - 0.5, ry: Math.PI },
       0.3,
     );
     this.fleet = new Fleet(this.group, DODGEM_COLORS.slice(0, FLOOR.cars), dodgemCar);
@@ -1296,7 +1221,7 @@ export class BouncyCastle extends Ride {
           -half + (i / 13) * half * 2,
           3.35 + 1.6 * Math.sin((i / 13) * Math.PI),
           half + 0.5,
-          LAMPS[i % 6],
+          LAMPS[i % LAMPS.length],
           (i % 4) / 4,
           0.2,
         );
@@ -1416,4 +1341,233 @@ export class ParkSwings extends Ride {
     this.plank.rotation.z = 0.32 * Math.sin(clock * 1.9 + 0.5 * Math.sin(clock * 1.9));
     this.wheel.rotation.y = clock * 1.3 + Math.sin(clock * 0.3) * 2;
   }
+}
+
+/** The dragon at the front of the train: looks along −z, its jaw at the height of a car. */
+export function dragonHead(kit: Kit, pearl = true) {
+  const scale = 0x1f7a4a,
+    pale = 0x3fa56b,
+    belly = 0xe2c26a;
+  // The skull, long in the snout, brows over the eyes and nostrils on a rounded nose.
+  kit.ball(0.56, scale, 0, 0.8, 0.02, 'gloss', 0.86);
+  kit.in({ y: 0.82, z: -0.62, sx: 0.4, sy: 0.24, sz: 0.62 }, () =>
+    kit.ball(1, scale, 0, 0, 0, 'gloss'),
+  );
+  kit.in({ y: 0.86, z: -1.12, sx: 0.31, sy: 0.2, sz: 0.2 }, () =>
+    kit.ball(1, pale, 0, 0, 0, 'gloss'),
+  );
+  kit.in({ y: 0.5, z: -0.55, rx: 0.2, sx: 0.31, sy: 0.1, sz: 0.62 }, () =>
+    kit.ball(1, scale, 0, 0, 0, 'gloss'),
+  );
+  kit.in({ y: 0.6, z: -0.5, rx: 0.12, sx: 0.27, sy: 0.05, sz: 0.55 }, () =>
+    kit.ball(1, 0x8c1420, 0, 0, 0, 'gloss'),
+  );
+  kit.tube(
+    [
+      [0, 0.58, -0.3],
+      [0, 0.6, -0.8],
+      [0.06, 0.55, -1.15],
+      [0.12, 0.62, -1.35],
+    ],
+    0.05,
+    0xc8323a,
+    'gloss',
+    14,
+    false,
+    7,
+  );
+  // Scales down the brow and neck, each one a shield lapping the next.
+  for (let row = 0; row < 9; row++)
+    for (let i = -3; i <= 3; i++) {
+      const a = i * 0.3 + (row % 2) * 0.15,
+        z = -0.42 + row * 0.12;
+      const r = z < 0 ? 0.42 + (z + 0.42) * 0.3 : 0.54;
+      kit.in({ x: Math.sin(a) * r, y: 0.8 + Math.cos(a) * r * 0.86, z, rz: -a, rx: 0.3 }, () =>
+        kit.ball(0.085, (row + i) % 3 ? scale : pale, 0, 0, 0, 'gloss', 0.32),
+      );
+    }
+  for (const s of [-1, 1]) {
+    // Eyes: a gold iris, a slit, a heavy brow.
+    kit.ball(0.15, 0xf7e9b0, s * 0.33, 1.06, -0.3, 'gloss');
+    kit.ball(0.105, 0xe08a1a, s * 0.37, 1.07, -0.36, 'silk');
+    kit.in({ x: s * 0.41, y: 1.08, z: -0.44, sx: 0.025, sy: 0.075, sz: 0.03 }, () =>
+      kit.ball(1, 0x0c0c0c, 0, 0, 0, 'gloss'),
+    );
+    kit.tube(
+      [
+        [s * 0.16, 1.14, -0.5],
+        [s * 0.34, 1.26, -0.4],
+        [s * 0.54, 1.18, -0.16],
+      ],
+      0.065,
+      GILT,
+      'gloss',
+      12,
+      false,
+      7,
+    );
+    for (let i = 0; i < 4; i++)
+      kit.tube(
+        [
+          [s * (0.26 + i * 0.08), 1.24, -0.4 + i * 0.07],
+          [s * (0.36 + i * 0.12), 1.44 - i * 0.03, -0.3 + i * 0.1],
+        ],
+        0.022,
+        0xe0872a,
+        'cloth',
+        4,
+        false,
+        4,
+      );
+    // Nostrils and the whiskers that stream back from them.
+    kit.ball(0.085, pale, s * 0.17, 0.98, -1.16, 'gloss');
+    kit.ball(0.04, 0x1a0d0a, s * 0.18, 0.99, -1.235, 'matt');
+    kit.tube(
+      [
+        [s * 0.26, 0.86, -1.12],
+        [s * 0.72, 1.02, -1.14],
+        [s * 1.02, 0.8, -0.62],
+        [s * 1.3, 1, 0.1],
+        [s * 1.2, 0.86, 0.75],
+      ],
+      0.026,
+      GILT,
+      'gloss',
+      26,
+      false,
+      6,
+    );
+    // Antlers, branching twice.
+    kit.tube(
+      [
+        [s * 0.24, 1.2, 0.08],
+        [s * 0.42, 1.62, 0.34],
+        [s * 0.4, 1.98, 0.78],
+        [s * 0.5, 2.2, 1.16],
+      ],
+      0.06,
+      0xc79a4a,
+      'gloss',
+      18,
+      false,
+      8,
+    );
+    kit.tube(
+      [
+        [s * 0.4, 1.58, 0.3],
+        [s * 0.62, 1.8, 0.24],
+        [s * 0.7, 2.04, 0.36],
+      ],
+      0.04,
+      0xc79a4a,
+      'gloss',
+      10,
+      false,
+      6,
+    );
+    kit.tube(
+      [
+        [s * 0.4, 1.92, 0.7],
+        [s * 0.6, 2.08, 0.66],
+        [s * 0.7, 2.3, 0.78],
+      ],
+      0.032,
+      0xc79a4a,
+      'gloss',
+      10,
+      false,
+      6,
+    );
+    // Teeth, the front ones long.
+    for (let i = 0; i < 8; i++) {
+      const z = -1.16 + i * 0.12,
+        x = s * (0.17 + Math.min(i, 3) * 0.045);
+      const long = i === 1 ? 0.2 : 0.1;
+      kit.cyl(0.028, 0.002, long, 0xf6efdc, x, 0.72 - long / 2, z, 6, 'gloss');
+      if (i)
+        kit.cyl(
+          0.002,
+          0.024,
+          long * 0.8,
+          0xf6efdc,
+          x * 0.92,
+          0.58 + long * 0.35,
+          z + 0.04,
+          6,
+          'gloss',
+        );
+    }
+    // Ears, cheek fins and a mane in locks, swept back.
+    kit.quads(
+      [
+        [
+          [s * 0.46, 1.08, 0.02],
+          [s * 0.5, 0.92, 0.08],
+        ],
+        [
+          [s * 0.76, 1.24, 0.26],
+          [s * 0.74, 0.98, 0.28],
+        ],
+        [
+          [s * 0.86, 1.2, 0.56],
+          [s * 0.86, 1.18, 0.57],
+        ],
+      ],
+      pale,
+      'cloth',
+    );
+    for (let i = 0; i < 11; i++) {
+      const a = -0.5 + i * 0.27,
+        c = [0xd8542a, 0xe0872a, 0xb8261f][i % 3]!;
+      const y = 0.72 + Math.sin(a) * 0.46,
+        x = s * Math.cos(a) * 0.5;
+      kit.tube(
+        [
+          [x, y, 0.18],
+          [x * 1.45, y + 0.12 * Math.sin(a), 0.5],
+          [x * 1.4, y + 0.28 * Math.sin(a) + 0.06, 0.9],
+          [x * 1.65, y + 0.34 * Math.sin(a), 1.22],
+        ],
+        0.055,
+        c,
+        'cloth',
+        12,
+        false,
+        5,
+      );
+    }
+    kit.bulb(s * 0.37, 1.08, -0.42, 0xffd27a, 0, 0.5);
+  }
+  // Beard, belly plates and the pearl it chases.
+  for (let i = -2; i <= 2; i++)
+    kit.tube(
+      [
+        [i * 0.07, 0.42, -0.95 + Math.abs(i) * 0.08],
+        [i * 0.1, 0.18, -0.92],
+        [i * 0.13, 0.08, -0.62],
+      ],
+      0.03,
+      0xe0872a,
+      'cloth',
+      8,
+      false,
+      5,
+    );
+  for (let i = 0; i < 5; i++)
+    kit.in({ y: 0.42 - i * 0.01, z: -0.1 + i * 0.14, sx: 0.36, sy: 0.07, sz: 0.1 }, () =>
+      kit.ball(1, belly, 0, 0, 0, 'gloss'),
+    );
+  if (!pearl) return;
+  kit.ball(0.17, 0xfff3d0, 0, 1.0, -1.72, 'glow');
+  kit.tube(
+    [
+      [0, 0.92, -1.3],
+      [0, 0.94, -1.6],
+    ],
+    0.02,
+    GILT,
+    'gloss',
+    4,
+  );
+  kit.bulb(0, 1, -1.72, 0xffe6b0, 0, 0.7);
 }

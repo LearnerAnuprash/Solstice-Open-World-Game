@@ -5,6 +5,7 @@ import {
   GAMES,
   LAUNCH,
   RIDES,
+  inFair,
   SIGNS,
   STALL,
   fairAt,
@@ -13,50 +14,71 @@ import {
 } from '../../../shared/fair.js';
 import { seededRandom } from '../../core/math.js';
 import type { City } from '../City.js';
-import { Kit, board, lettering, type Place } from './Kit.js';
+import { Lawn, TURF_GROUND } from './Lawn.js';
+import { Kit, banner, board, lettering, type Place } from './Kit.js';
 import {
-  CASHEW,
-  SILVER,
-  SYRUP,
+  AZURE,
+  GILT,
+  GLAZE,
+  GRANITE,
+  GREENTILE,
+  GREYTILE,
+  JADE,
+  LACQUER,
+  TIMBER,
+  brackets,
+  column,
+  hall,
+  lantern,
+  lanternLine,
+  lattice,
+  roof,
+} from './Palace.js';
+import { buildOldTown, lanternPost, plum } from './OldTown.js';
+import {
+  BAMBOO,
+  COBALT,
+  PORCELAIN,
+  TEA,
   balloon,
-  barfi,
+  basket,
+  bun,
   floss,
-  jalebi,
-  leafPlate,
-  momo,
+  haw,
+  jianbing,
+  lid,
+  mooncake,
+  noodleBowl,
+  plate,
   plush,
-  popped,
-  puri,
-  selroti,
+  skewer,
+  soupDumpling,
+  sugarDragon,
+  tanghulu,
+  teacup,
 } from './Treats.js';
 
-export const RED = 0xd4252f,
-  CREAM = 0xfff1d6,
-  GOLD = 0xf0b429,
-  TEAL = 0x1f9c93,
-  NAVY = 0x24407c,
-  PINK = 0xec5c9a,
-  LEAF = 0x3f9b4f,
-  PURPLE = 0x7b46b0,
+export const RED = 0xb8261f,
+  CREAM = 0xf3e6c8,
+  GOLD = GILT,
+  TEAL = 0x2a7f78,
+  NAVY = 0x1f3a66,
+  PINK = 0xe58aa8,
+  LEAF = 0x3c7d4c,
+  PURPLE = 0x6a3f86,
   WOOD = 0x8a5a34,
-  DARKWOOD = 0x5a3820,
+  DARKWOOD = 0x4a2c1c,
   STEEL = 0xb9c2c9,
   IRON = 0x33383f;
-export const FLAGS = [RED, GOLD, TEAL, PINK, 0x3d78d8, LEAF, 0xf07c26] as const;
-export const LAMPS = [0xffd27a, 0xff6a5e, 0x7fe0ff, 0xffd27a, 0x9dff8f, 0xff9ff0] as const;
+export const FLAGS = [RED, GOLD, JADE, 0xd9622b, AZURE, 0xe8b84a, 0x9c2f3c] as const;
+export const LAMPS = [0xffc070, 0xff6a3a, 0xffd890, 0xffb050] as const;
+/** The stalls' glazed roofs, and the lacquer under each. */
 const STALL_COLORS: readonly (readonly [number, number])[] = [
-  [RED, CREAM],
-  [TEAL, CREAM],
-  [GOLD, 0xb8322c],
-  [0x2f62b8, CREAM],
-  [PINK, CREAM],
-  [LEAF, 0xf7e08a],
-  [PURPLE, 0xf7d774],
-  [0xe8702a, CREAM],
-  [0x2aa3c4, 0xfff5b8],
-  [0xb3283a, 0xf2c14b],
+  [GREENTILE, LACQUER],
+  [GREYTILE, 0x7a2b1e],
+  [GLAZE, LACQUER],
+  [0x2c5a86, 0x5b2a1c],
 ];
-const hex = (color: number) => `#${color.toString(16).padStart(6, '0')}`;
 
 /** Somewhere to sit, on the ground's level: which way the sitter looks, and how high it is. */
 export interface Seat {
@@ -67,9 +89,11 @@ export interface Seat {
   table: boolean;
 }
 export interface Grounds {
+  plan: Plan[];
   /** Built around the fountain, y 0 on the ground. */
   group: THREE.Group;
   seats: Seat[];
+  grass: Lawn;
 }
 /** The prize counter and the firework stand, facing the east avenue. */
 export const PRIZE_STALL = { x: 22, z: -12 },
@@ -87,17 +111,28 @@ export const stallPlace = (index: number, side: 1 | -1): Place => ({
   ry: side > 0 ? Math.PI : 0,
 });
 
+/** What the maps show of the city: middles and sizes, in the world. */
+export interface Plan {
+  x: number;
+  z: number;
+  w: number;
+  d: number;
+  kind: 'roof' | 'water' | 'lawn';
+}
 export function buildGrounds(city: City): Grounds {
   const group = new THREE.Group();
-  group.name = 'Solstice Mela';
+  group.name = 'Lantern City';
   group.position.set(FAIR.x, FAIR.elevation, FAIR.z);
   // Big things in big cells; small things in cells left out from further off (see Fairground).
   const kit = new Kit(48),
-    fine = new Kit(24);
+    fine = kit.finer(24);
   const seats: Seat[] = [];
   /** Something solid: middle and size, from the fountain; `top` when it can be cleared. */
+  const plan: Plan[] = [];
   const solid = (x: number, z: number, w: number, d: number, top?: number, bottom = 0) => {
     const at = fairAt(x, z);
+    // Anything the size of a building is on the map.
+    if (w * d > 14 && !bottom) plan.push({ x: at.x, z: at.z, w, d, kind: 'roof' });
     city.colliders.push({
       minX: at.x - w / 2,
       maxX: at.x + w / 2,
@@ -108,10 +143,61 @@ export function buildGrounds(city: City): Grounds {
         : { minY: FAIR.elevation + bottom - 0.2, maxY: FAIR.elevation + top }),
     });
   };
-  const site = { city, kit, fine, seats, solid };
-  paving(city);
-  fence(site);
-  gate(site);
+  /** A floor to stand on, `y` over the ground. */
+  const floor = (x: number, z: number, w: number, d: number, y: number) => {
+    const at = fairAt(x, z);
+    city.surfaces.add({
+      minX: at.x - w / 2,
+      maxX: at.x + w / 2,
+      minZ: at.z - d / 2,
+      maxZ: at.z + d / 2,
+      y: FAIR.elevation + y,
+    });
+  };
+  const water = (x: number, z: number, w: number, d: number, y: number) => {
+    plan.unshift({ ...fairAt(x, z), w, d, kind: 'water' });
+    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, d).rotateX(-Math.PI / 2), POOL);
+    mesh.position.set(x, y, z);
+    mesh.receiveShadow = true;
+    group.add(mesh);
+  };
+  const lawn = (x: number, z: number, w: number, d: number) => {
+    const at = fairAt(x, z);
+    plan.unshift({ ...at, w, d, kind: 'lawn' });
+    city.batch.add(
+      new THREE.PlaneGeometry(w, d).rotateX(-Math.PI / 2),
+      TURF_GROUND,
+      at.x,
+      FAIR.elevation + 0.055,
+      at.z,
+    );
+  };
+  const site = { city, kit, fine, seats, solid, floor, water, lawn };
+  // Whatever grew here before the walls went up.
+  for (const [x, z] of [
+    [30, -110],
+    [150, -90],
+    [190, -88],
+    [17, -160],
+    [240, -60],
+    [230, -40],
+    [140, -20],
+    [240, 60],
+    [220, 100],
+  ] as const) {
+    const at = fairAt(x, z);
+    city.clearPlants(at.x, at.z, 26);
+  }
+  city.clearWild((p) => inFair(p, 7));
+  for (const ride of RIDES) {
+    const at = fairAt(ride.x, ride.z);
+    city.clearPlants(at.x, at.z, 13);
+  }
+  paving(site);
+  buildOldTown(site);
+  entrance(site);
+  northSquare(site);
+  teaGarden(site);
   avenue(site);
   FOODS.forEach((food, i) => foodStall(site, food.id, food.stall, i));
   GAMES.forEach((game, i) => gameStall(site, game.id, game.name, i));
@@ -125,205 +211,143 @@ export function buildGrounds(city: City): Grounds {
   boothsAndQueues(site);
   services(site);
   trees(city);
+  const grass = new Lawn(plan, kit);
+  group.add(grass.mesh);
   kit.build(group, { name: 'Fair' });
   const near = new THREE.Group();
   near.name = 'Fair close up';
   fine.build(near, { name: 'Fair close up', shadows: false });
   group.add(near);
-  return { group, seats };
+  return { group, seats, plan, grass };
 }
-interface Site {
+/** Still, dark water: a canal or a pond. */
+const POOL = new THREE.MeshStandardMaterial({
+  color: 0x2f5f58,
+  roughness: 0.08,
+  metalness: 0.35,
+  transparent: true,
+  opacity: 0.88,
+});
+export interface Site {
   city: City;
   kit: Kit;
   fine: Kit;
   seats: Seat[];
   solid(x: number, z: number, w: number, d: number, top?: number, bottom?: number): void;
+  /** Somewhere to stand, a height over the ground; and still water; and grass. */
+  floor(x: number, z: number, w: number, d: number, y: number): void;
+  water(x: number, z: number, w: number, d: number, y: number): void;
+  lawn(x: number, z: number, w: number, d: number): void;
 }
 
 // ----- the ground --------------------------------------------------------------------------
 
-function paving(city: City) {
-  const { pavers, dirt, grass, sand } = city.materials;
-  const flat = (w: number, d: number) => new THREE.PlaneGeometry(w, d).rotateX(-Math.PI / 2);
-  const round = (r: number) => new THREE.CircleGeometry(r, 48).rotateX(-Math.PI / 2);
-  const lay = (g: THREE.BufferGeometry, m: THREE.Material, x: number, z: number, y: number) => {
-    const at = fairAt(x, z);
-    city.batch.add(g, m, at.x, FAIR.elevation + y, at.z);
-  };
-  // Trodden earth under everything, lawn left in the park and round the edges.
-  lay(flat(176, 34), dirt!, 3, 0, 0.02);
-  lay(flat(118, 34), dirt!, 27, -34, 0.021);
-  lay(flat(100, 34), dirt!, 0, 33, 0.022);
-  lay(flat(120, 20), dirt!, 12, -62, 0.023);
-  lay(flat(74, 24), dirt!, -38, 60, 0.024);
-  // Brick: the avenue, the circle round the fountain, and the ways off it.
-  lay(flat(82, 14.6), pavers!, -54, 0, 0.045);
-  lay(round(17.5), pavers!, 0, 0, 0.05);
-  lay(flat(48, 14.6), pavers!, 39, 0, 0.046);
-  lay(flat(7, 52), pavers!, -11, -36, 0.047);
-  lay(flat(7, 40), pavers!, -9, 33, 0.047);
-  lay(flat(7, 34), pavers!, 41, -30, 0.047);
-  lay(flat(66, 6), pavers!, -45, 43.5, 0.048);
-  lay(flat(84, 6), pavers!, 6, -47, 0.048);
-  lay(flat(38, 6), pavers!, -46, -45.5, 0.049);
-  // Out to the road, and somewhere to leave a car.
-  lay(flat(62, 12), dirt!, -125, 0, 0.03);
-  lay(flat(32, 74), dirt!, -119, 0, 0.026);
-  lay(flat(10, 8), sand!, -86, -42, 0.05);
-  lay(round(5), grass!, 0, 0, 0.06);
-}
-
-function fence({ kit, solid }: Site) {
-  const { halfX, halfZ } = FAIR;
-  const side = (x0: number, z0: number, x1: number, z1: number) => {
-    const length = Math.hypot(x1 - x0, z1 - z0),
-      count = Math.round(length / 3.1);
-    const ry = Math.atan2(-(z1 - z0), x1 - x0);
-    for (let i = 0; i < count; i++) {
-      const t = (i + 0.5) / count;
-      kit.in({ x: x0 + (x1 - x0) * t, z: z0 + (z1 - z0) * t, ry }, () => {
-        const w = length / count;
-        const color = FLAGS[i % FLAGS.length]!;
-        kit.box(w - 0.12, 0.09, 0.05, CREAM, 0, 0.42, 0);
-        kit.box(w - 0.12, 0.09, 0.05, CREAM, 0, 1.36, 0);
-        for (let k = 0; k < 9; k++) {
-          const x = -w / 2 + ((k + 0.5) / 9) * w;
-          const tall = 1.52 + 0.24 * Math.sin((k / 8) * Math.PI);
-          kit.box(0.17, tall, 0.03, k % 2 ? CREAM : color, x, tall / 2 + 0.05, 0.03);
-          kit.box(0.12, 0.12, 0.03, k % 2 ? CREAM : color, x, tall + 0.05, 0.03, {
-            rz: Math.PI / 4,
-          });
-        }
-        kit.cyl(0.075, 0.085, 2.1, 0xf6e7c0, -w / 2, 1.05, 0, 8);
-        kit.ball(0.12, GOLD, -w / 2, 2.18, 0, 'gloss');
-        kit.bulb(-w / 2, 2.36, 0, LAMPS[i % LAMPS.length], (i % 4) / 4, 0.2);
-      });
-    }
-    solid((x0 + x1) / 2, (z0 + z1) / 2, Math.abs(x1 - x0) + 0.3, Math.abs(z1 - z0) + 0.3);
-  };
-  side(-halfX, -halfZ, halfX, -halfZ);
-  side(halfX, -halfZ, halfX, halfZ);
-  side(halfX, halfZ, -halfX, halfZ);
-  side(-halfX, halfZ, -halfX, FAIR.gate.half + 2.6);
-  side(-halfX, -FAIR.gate.half - 2.6, -halfX, -halfZ);
-}
-
-function onionDome(kit: Kit, x: number, y: number, z: number, r: number, color: number) {
-  const profile: [number, number][] = [
-    [0.72, 0],
-    [0.98, 0.22],
-    [1.04, 0.55],
-    [0.9, 0.95],
-    [0.55, 1.35],
-    [0.22, 1.65],
-    [0.08, 1.95],
-    [0.03, 2.2],
-  ];
-  kit.lathe(
-    profile.map(([a, b]) => [a * r, b * r]),
-    (px, _y, pz) => (Math.floor((Math.atan2(pz, px) / Math.PI) * 6 + 6) % 2 ? color : CREAM),
-    { x, y, z },
-    'gloss',
-  );
-  kit.cyl(0.74 * r, 0.8 * r, 0.16 * r, GOLD, x, y, z, 18, 'gloss');
-  kit.ball(0.1 * r, GOLD, x, y + 2.24 * r, z, 'gloss');
-  kit.cyl(0.01, 0.03 * r, 0.5 * r, GOLD, x, y + 2.5 * r, z, 6, 'gloss');
-}
-
-function gate({ kit, fine, solid }: Site) {
-  const x = -FAIR.halfX;
-  for (const side of [-1, 1]) {
-    const z = side * 9.2;
-    solid(x, z, 3.4, 3.4);
-    kit.in({ x, z }, () => {
-      kit.box(3.4, 0.7, 3.4, 0xb8322c, 0, 0.35, 0);
-      kit.box(3, 7.6, 3, 0xf7e4b8, 0, 4.4, 0);
-      for (const [a, b] of [
-        [-1, -1],
-        [1, -1],
-        [-1, 1],
-        [1, 1],
-      ] as const) {
-        kit.cyl(0.2, 0.22, 7.7, RED, a * 1.5, 4.45, b * 1.5, 10, 'gloss');
-        for (let i = 0; i < 14; i++)
-          kit.bulb(a * 1.72, 1 + i * 0.53, b * 1.72, 0xffd27a, (i % 4) / 4, 0.13);
-        onionDome(kit, a * 1.5, 8.5, b * 1.5, 0.34, TEAL);
+function paving({ city, kit, lawn }: Site) {
+  const { west, east, north, south } = FAIR;
+  // Granite flags from wall to wall, in slabs of slightly different grey.
+  const slabs = (
+    x0: number,
+    z0: number,
+    x1: number,
+    z1: number,
+    y: number,
+    step: number,
+    tones: readonly number[],
+  ) => {
+    const nx = Math.max(1, Math.round((x1 - x0) / step)),
+      nz = Math.max(1, Math.round((z1 - z0) / step));
+    for (let i = 0; i < nx; i++)
+      for (let k = 0; k < nz; k++) {
+        const a = x0 + ((x1 - x0) * i) / nx,
+          b = x0 + ((x1 - x0) * (i + 1)) / nx;
+        const c = z0 + ((z1 - z0) * k) / nz,
+          d = z0 + ((z1 - z0) * (k + 1)) / nz;
+        kit.in({ x: (a + b) / 2, z: (c + d) / 2, y }, () =>
+          kit.quads(
+            [
+              [
+                [(a - b) / 2, 0, (c - d) / 2],
+                [(b - a) / 2, 0, (c - d) / 2],
+              ],
+              [
+                [(a - b) / 2, 0, (d - c) / 2],
+                [(b - a) / 2, 0, (d - c) / 2],
+              ],
+            ],
+            tones[(i * 7 + k * 5 + i * k) % tones.length]!,
+            'stone',
+          ),
+        );
       }
-      kit.box(3.7, 0.4, 3.7, GOLD, 0, 8.25, 0, {}, 'gloss');
-      // Arched niches with painted flowers on each face.
-      for (let f = 0; f < 4; f++)
-        kit.in({ ry: (f * Math.PI) / 2 }, () => {
-          for (const h of [2.6, 5.6]) {
-            kit.box(1.5, 1.9, 0.08, TEAL, 0, h, 1.51);
-            kit.cyl(0.75, 0.75, 0.08, TEAL, 0, h + 0.95, 1.51, 20, 'matt', { rx: Math.PI / 2 });
-            for (let p = 0; p < 8; p++) {
-              const a = (p / 8) * Math.PI * 2;
-              fine.ball(
-                0.17,
-                p % 2 ? PINK : 0xf07c26,
-                Math.cos(a) * 0.34,
-                h + 0.2 + Math.sin(a) * 0.34,
-                1.56,
-                'matt',
-                1,
-              );
-            }
-            fine.ball(0.17, GOLD, 0, h + 0.2, 1.58, 'gloss');
-          }
-        });
-      onionDome(kit, 0, 8.45, 0, 1.45, RED);
-    });
-  }
-  // The arch between them, scalloped underneath, and the name both ways.
-  const curve = (t: number) => 6.1 + 1.5 * Math.sin(Math.PI * t);
-  for (let i = 0; i < 24; i++) {
-    const t = (i + 0.5) / 24,
-      z = -7.7 + 15.4 * t;
-    const low = curve(t) - 0.35 * Math.abs(Math.sin(t * Math.PI * 8));
-    kit.box(0.7, 9.6 - low, 15.4 / 24 + 0.01, i % 2 ? RED : 0xf7e4b8, x, (9.6 + low) / 2, z);
-    kit.bulb(x - 0.4, low + 0.12, z, 0xffd27a, (i % 3) / 3, 0.15);
-    kit.bulb(x + 0.4, low + 0.12, z, 0xffd27a, (i % 3) / 3, 0.15);
-  }
-  kit.box(0.95, 0.35, 15.6, GOLD, x, 9.7, 0, {}, 'gloss');
-  const name = board('SOLSTICE MELA', '#a11a2b');
-  for (const side of [-1, 1])
-    kit.marquee(
-      'gate',
-      name,
-      9.4,
-      2.35,
-      { x: x + side * 0.55, y: 8.75, ry: (side * Math.PI) / 2 },
-      0.3,
+  };
+  const flags = [0x646059, 0x6a665e, 0x5e5b55, 0x666258];
+  slabs(west, north, east, south, 0.02, 11, flags);
+  // The processional ways: paler stone edged in dark, and carpets of brick at the doors.
+  const way = (x0: number, z0: number, x1: number, z1: number, y = 0.045) => {
+    slabs(x0, z0, x1, z1, y, 5.5, [0x7d766b, 0x827c70, 0x787265]);
+    const along = x1 - x0 > z1 - z0;
+    for (const s of [0, 1]) {
+      const at = along ? (s ? z1 : z0) : s ? x1 : x0;
+      if (along) kit.box(x1 - x0, 0.05, 0.4, 0x42413e, (x0 + x1) / 2, y - 0.01, at, {}, 'stone');
+      else kit.box(0.4, 0.05, z1 - z0, 0x42413e, at, y - 0.01, (z0 + z1) / 2, {}, 'stone');
+    }
+  };
+  way(west - 11, -6.6, -12, 6.6);
+  way(12, -6.6, 102.5, 6.6);
+  way(121.6, -2.2, 186, 10.2);
+  way(12.5, north - 11, 21.5, -48, 0.05);
+  way(-14.4, -50, -7.6, -12, 0.052);
+  way(-12.6, 12, -5.6, 48, 0.052);
+  way(37.5, -48, 44.5, -7, 0.05);
+  way(121.6, -33, 187, -26.6);
+  way(121.6, 37, 187, 43.4);
+  way(173.6, -61, 182.4, -47, 0.05);
+  const round = (r: number, y: number, tone: number, x = 0, z = 0) =>
+    kit.lathe(
+      [
+        [r, 0],
+        [0.01, 0.001],
+      ],
+      tone,
+      { x, z, y },
+      'stone',
+      56,
     );
-  for (const z of [-5, 0, 5]) onionDome(kit, x, 9.85, z, z ? 0.6 : 0.95, z ? TEAL : GOLD);
-  // Marigold garlands hanging in the arch.
-  for (let i = 0; i < 9; i++) {
-    const z = -6 + i * 1.5,
-      top = curve((z + 7.7) / 15.4) - 0.1;
-    const long = 1 + 0.6 * Math.abs(i - 4) * 0.35;
-    for (let k = 0; k < long / 0.11; k++)
-      fine.bead(0.075, k % 5 === 4 ? 0xfff3d0 : k % 2 ? 0xf59a18 : 0xf2700f, x, top - k * 0.11, z);
+  round(17.8, 0.056, 0x42413e);
+  round(17.4, 0.06, 0x80796d);
+  round(9.2, 0.064, 0x79352a);
+  round(8.8, 0.068, 0x777166);
+  round(18.4, 0.05, 0x42413e, 206, 4);
+  round(18, 0.055, 0x80796d, 206, 4);
+  // Lawns: the children's park, and strips along the walls.
+  lawn(-76, -51, 36, 62);
+  lawn(-60, 82.5, 68, 13);
+  lawn(35, 84, 120, 11);
+  const sand = fairAt(-86, -42),
+    lot = fairAt(-122, 0);
+  const flat = (w: number, d: number) => new THREE.PlaneGeometry(w, d).rotateX(-Math.PI / 2);
+  city.batch.add(flat(10, 8), city.materials.sand!, sand.x, FAIR.elevation + 0.09, sand.z);
+  // Out to the road, and somewhere to leave a car.
+  city.batch.add(flat(32, 74), city.materials.dirt!, lot.x, FAIR.elevation + 0.026, lot.z);
+  const road = fairAt(-130, 0);
+  city.batch.add(flat(50, 12), city.materials.dirt!, road.x, FAIR.elevation + 0.03, road.z);
+}
+
+/** Ticket kiosks before the great gate, and the board with everything on it inside. */
+function entrance({ kit, fine, solid }: Site) {
+  const x = FAIR.west;
+  for (const side of [-1, 1]) {
+    kit.in({ x: x - 13, z: side * 15, ry: -Math.PI / 2 }, () =>
+      kiosk(kit, fine, 'TICKETS', side > 0 ? GREENTILE : GLAZE),
+    );
+    solid(x - 13, side * 15, 2.4, 2.4);
   }
-  // Bollards: people walk between them, cars do not.
-  for (let i = -3; i <= 3; i++) {
-    const z = i * 1.9;
-    kit.cyl(0.13, 0.16, 0.95, RED, x, 0.47, z, 12, 'gloss');
-    kit.cyl(0.135, 0.135, 0.12, CREAM, x, 0.72, z, 12);
-    kit.ball(0.17, GOLD, x, 1.02, z, 'gloss');
-    solid(x, z, 0.3, 0.3);
-  }
-  // Ticket kiosks outside, and the board with everything on it just inside.
-  for (const side of [-1, 1])
-    kit.in({ x: x - 5, z: side * 13, ry: -Math.PI / 2 }, () => {
-      kiosk(kit, fine, 'TICKETS', side > 0 ? TEAL : PINK);
-      solid(x - 5, side * 13, 2.4, 2.4);
-    });
   const map = (g: CanvasRenderingContext2D, w: number, h: number) => {
     g.fillStyle = '#fbf0d2';
     g.fillRect(0, 0, w, h);
-    g.fillStyle = '#a11a2b';
+    g.fillStyle = '#7c1512';
     g.fillRect(0, 0, w, 74);
-    lettering(g, 'WHAT IS ON', w / 2, 40, 44, w - 40, '#ffe9a8', '#5b1220');
+    lettering(g, '游乐指南  WHAT IS ON', w / 2, 40, 44, w - 40, '#ffe9a8', '#5b1220');
     g.textAlign = 'left';
     g.textBaseline = 'middle';
     RIDES.forEach((ride, i) => {
@@ -336,129 +360,327 @@ function gate({ kit, fine, solid }: Site) {
       g.textAlign = 'left';
     });
   };
-  kit.in({ x: x + 7, z: 9.4, ry: -Math.PI / 2 + 0.5 }, () => {
-    kit.box(3.3, 2.7, 0.14, DARKWOOD, 0, 2, 0);
+  kit.in({ x: x + 9, z: 9.6, ry: -Math.PI / 2 + 0.5 }, () => {
+    kit.box(3.4, 2.8, 0.14, LACQUER, 0, 2, 0, {}, 'gloss');
     kit.sign('board of rides', map, 3.05, 2.4, { y: 2, z: 0.08 }, 3);
-    for (const s of [-1, 1]) kit.cyl(0.09, 0.09, 3.5, DARKWOOD, s * 1.72, 1.75, 0, 8);
-    kit.box(3.9, 0.12, 0.7, RED, 0, 3.5, 0);
+    for (const s of [-1, 1]) column(kit, s * 1.8, 0, 3.7, 0.1);
+    roof(kit, 4.9, 1.5, 3.65, 0.6, { tile: GREENTILE, sweep: 0.24, roll: 0.24 });
   });
-  solid(x + 7, 9.4, 1.8, 3);
+  solid(x + 9, 9.6, 1.8, 3);
 }
 
-/** A little round-roofed booth; its window toward +z. */
-export function kiosk(kit: Kit, fine: Kit, text: string, color: number, narrow = 2) {
+/** A little pavilion to buy tickets at; its window toward +z. */
+export function kiosk(kit: Kit, fine: Kit, text: string, tile: number, narrow = 2) {
   const w = narrow;
-  kit.box(w, 1, w, color, 0, 0.5, 0);
-  kit.box(w + 0.16, 0.08, w + 0.3, CREAM, 0, 1.04, 0.04);
-  for (const [a, b] of [
-    [-1, -1],
-    [1, -1],
-    [-1, 1],
-    [1, 1],
-  ] as const)
-    kit.box(0.12, 1.5, 0.12, CREAM, a * (w / 2 - 0.06), 1.8, b * (w / 2 - 0.06));
-  kit.box(w, 1.5, 0.06, color, 0, 1.8, -w / 2 + 0.03);
-  for (let i = -2; i <= 2; i++) kit.box(0.03, 0.96, 0.03, GOLD, (i * w) / 6, 0.5, w / 2 + 0.02);
-  kit.box(w + 0.5, 0.1, w + 0.5, GOLD, 0, 2.6, 0, {}, 'gloss');
-  kit.lathe(
-    [
-      [w * 0.78, 0],
-      [w * 0.52, 0.35],
-      [w * 0.22, 0.8],
-      [0.04, 1.35],
-    ],
-    (x, _y, z) => (Math.floor((Math.atan2(z, x) / Math.PI) * 8 + 8) % 2 ? color : CREAM),
-    { y: 2.64 },
-    'cloth',
-    16,
+  kit.box(w, 0.3, w, GRANITE, 0, 0.15, 0, {}, 'stone');
+  kit.box(w, 0.75, w, LACQUER, 0, 0.66, 0, {}, 'gloss');
+  for (const s of [-1, 0, 1]) {
+    fine.box(w * 0.27, 0.46, 0.03, 0x7c1512, s * w * 0.31, 0.66, w / 2 + 0.01, {}, 'gloss');
+    fine.ring(
+      0.13,
+      0.014,
+      GILT,
+      { x: s * w * 0.31, y: 0.66, z: w / 2 + 0.03, rx: Math.PI / 2 },
+      'gloss',
+      6.284,
+      18,
+    );
+  }
+  kit.box(w + 0.16, 0.08, w + 0.3, 0x7a4526, 0, 1.06, 0.04, {}, 'wood');
+  for (const a of [-1, 1])
+    for (const b of [-1, 1])
+      kit.cyl(0.07, 0.07, 1.6, LACQUER, a * (w / 2 - 0.07), 1.85, b * (w / 2 - 0.07), 10, 'gloss');
+  kit.box(w - 0.1, 1.5, 0.05, 0xe8dcc0, 0, 1.82, -w / 2 + 0.05, {}, 'plaster');
+  for (const s of [-1, 1])
+    kit.in({ ry: (s * Math.PI) / 2 }, () =>
+      lattice(kit, w - 0.2, 1.5, 0, 1.08, w / 2 - 0.05, { fine, solid: 0.02 }),
+    );
+  brackets(fine, w, 2.6, w / 2, 0.2);
+  roof(kit, w + 1.1, w + 1.1, 2.72, 1.05, { tile, sweep: 0.3, roll: 0.24 });
+  kit.marquee(
+    text,
+    board(text, '#5c1410'),
+    w * 1.1,
+    (w * 1.1) / 4,
+    { y: 2.98, z: w / 2 + 0.62 },
+    0.22,
   );
-  kit.ball(0.1, GOLD, 0, 4.02, 0, 'gloss');
-  kit.marquee(text, board(text, hex(color)), w, w / 4, { y: 2.9, z: w / 2 + 0.22 }, 0.22);
-  fine.box(0.32, 0.2, 0.22, 0x2b2f36, w * 0.24, 1.18, 0.3);
-  fine.box(0.24, 0.02, 0.15, CREAM, -w * 0.16, 1.09, w * 0.42, { ry: 0.2 });
-  fine.cyl(0.05, 0.05, 0.05, RED, -w * 0.32, 1.1, w * 0.4, 12);
-}
-
-function lampPost(kit: Kit, x: number, z: number, h = 4.2) {
-  kit.in({ x, z }, () => {
-    kit.cyl(0.13, 0.2, 0.5, 0x24463f, 0, 0.25, 0, 10);
-    kit.cyl(0.055, 0.075, h, 0x24463f, 0, h / 2, 0, 8);
-    kit.ring(0.12, 0.025, GOLD, { y: h * 0.6 }, 'gloss', Math.PI * 2, 12);
-    for (const s of [-1, 1]) {
-      kit.tube(
-        [
-          [0, h - 0.5, 0],
-          [s * 0.35, h - 0.2, 0],
-          [s * 0.55, h - 0.05, 0],
-        ],
-        0.03,
-        0x24463f,
-        'matt',
-        8,
+  for (const s of [-1, 1])
+    lantern(kit, s * (w / 2 + 0.38), 2.72, w / 2 + 0.38, 0.34, undefined, 0.08);
+  // The till, a roll of tickets and an abacus.
+  fine.box(0.32, 0.2, 0.22, 0x2b2f36, w * 0.24, 1.2, 0.3);
+  fine.cyl(0.05, 0.05, 0.05, RED, -w * 0.36, 1.13, w * 0.4, 12);
+  fine.box(0.34, 0.015, 0.18, DARKWOOD, -w * 0.08, 1.11, w * 0.4, {}, 'wood');
+  for (let i = 0; i < 7; i++)
+    for (let k = 0; k < 5; k++)
+      fine.bead(
+        0.012,
+        k > 3 ? RED : 0x2a1a12,
+        -w * 0.08 - 0.14 + i * 0.046,
+        1.125,
+        w * 0.4 - 0.06 + k * 0.027,
+        'gloss',
       );
-      kit.ball(0.19, 0xfff0c4, s * 0.58, h + 0.14, 0, 'glow');
-      kit.bulb(s * 0.58, h + 0.14, 0, 0xffd9a0, 0, 0.42);
-      kit.cyl(0.02, 0.13, 0.14, 0x24463f, s * 0.58, h + 0.38, 0, 8);
-    }
-    kit.ball(0.08, GOLD, 0, h + 0.05, 0, 'gloss');
-  });
 }
 
-function avenue({ kit, solid }: Site) {
-  // Poles both sides with bulbs zigzagging over, bunting straight across.
-  const pole = (x: number, z: number) => {
-    kit.cyl(0.07, 0.09, 6.4, CREAM, x, 3.2, z, 8);
-    kit.ball(0.14, GOLD, x, 6.45, z, 'gloss');
-    for (let i = 0; i < 6; i++) kit.cyl(0.078, 0.078, 0.35, RED, x, 0.8 + i * 1, z, 8);
-    solid(x, z, 0.2, 0.2);
+function avenue(site: Site) {
+  const { kit, solid } = site;
+  // Lacquered masts down both sides, lanterns zigzagging over between them.
+  const mast = (x: number, z: number) => {
+    kit.box(0.5, 0.5, 0.5, GRANITE, x, 0.25, z, {}, 'stone');
+    kit.cyl(0.08, 0.11, 6.3, LACQUER, x, 3.4, z, 10, 'gloss');
+    kit.cyl(0.12, 0.12, 0.1, GILT, x, 6.3, z, 10, 'gloss');
+    kit.ball(0.16, GILT, x, 6.62, z, 'gloss', 1.2);
+    const side = Math.sign(z);
+    kit.box(0.07, 0.07, 1.1, LACQUER, x, 5.2, z - side * 0.5, {}, 'gloss');
+    lantern(kit, x, 5.18, z - side * 0.95, 0.62);
+    kit.in({ x: x + 0.13, y: 3.55, z }, () =>
+      kit.sign('banner 灯城', banner('灯城庙会'), 1.9, 0.475, { ry: Math.PI / 2, rz: Math.PI / 2 }),
+    );
+    kit.in({ x: x - 0.13, y: 3.55, z }, () =>
+      kit.sign('banner 灯城', banner('灯城庙会'), 1.9, 0.475, {
+        ry: -Math.PI / 2,
+        rz: Math.PI / 2,
+      }),
+    );
+    solid(x, z, 0.46, 0.46);
   };
-  const line = [-87, -75, -63, -51, -39, -27];
-  line.forEach((x, i) => {
-    pole(x, -7.9);
-    pole(x, 7.9);
-    kit.bunting([x, 6.1, -7.9], [x, 6.1, 7.9], 0.9, FLAGS);
-    const next = line[i + 1];
-    if (next === undefined) return;
-    kit.string([x, 6.35, -7.9], [next, 6.35, 7.9], 0.8, LAMPS);
-    kit.string([x, 6.35, 7.9], [next, 6.35, -7.9], 0.8, LAMPS);
-  });
-  const east = [20, 31, 42, 53];
-  east.forEach((x, i) => {
-    pole(x, -7.4);
-    pole(x, 7.4);
-    kit.bunting([x, 6.1, -7.4], [x, 6.1, 7.4], 0.9, FLAGS);
-    const next = east[i + 1];
-    if (next === undefined) return;
-    kit.string([x, 6.35, -7.4], [next, 6.35, 7.4], 0.8, LAMPS);
-    kit.string([x, 6.35, 7.4], [next, 6.35, -7.4], 0.8, LAMPS);
-  });
+  const lines = (xs: readonly number[], z: number) =>
+    xs.forEach((x, i) => {
+      mast(x, -z);
+      mast(x, z);
+      const next = xs[i + 1];
+      if (next === undefined) return;
+      lanternLine(kit, [x, 6.2, -z], [next, 6.2, z], 0.8, 7, 0.46);
+      lanternLine(kit, [x, 6.2, z], [next, 6.2, -z], 0.8, 7, 0.46);
+    });
+  lines([-87, -75, -63, -51, -39, -27], 7.9);
+  lines([20, 31, 42, 53, 72, 86], 7.4);
   for (const [x, z] of [
-    [-15, -52],
-    [-7, -30],
-    [-15, -24],
-    [-5, 24],
-    [-13, 40],
+    [-15.4, -52],
+    [-6.6, -30],
+    [-15.4, -24],
+    [-4.6, 24],
+    [-13.6, 40],
     [-40, 46.8],
     [-70, 40],
     [36.5, -36],
     [45.5, -24],
-    [12, -50],
+    [9, -50],
     [45, -50],
     [-56, -48.8],
     [-60, -22],
     [60, 14],
     [24, 40],
-  ] as const) {
-    lampPost(kit, x, z);
-    solid(x, z, 0.3, 0.3);
+    [11.5, -70],
+    [22.5, -84],
+    [11.5, -98],
+    [22.5, -112],
+    [11.5, -126],
+  ] as const)
+    lanternPost(site, x, z);
+}
+
+/** The square of the dragon dance, north of the stage: halls round a paved court. */
+export const DANCE = { x: 66, z: -108, r: 11 };
+function northSquare(site: Site) {
+  const { kit, fine, solid } = site;
+  const { x, z } = DANCE;
+  const place = (
+    px: number,
+    pz: number,
+    ry: number,
+    w: number,
+    d: number,
+    storeys: number,
+    tile: number,
+  ) => {
+    const at = { x: px, z: pz, ry };
+    kit.in(at, () => {
+      kit.box(w + 1.6, 0.35, d + 1.6, GRANITE, 0, 0.17, 0, {}, 'stone');
+      kit.in({ y: 0.35 }, () => hall(kit, fine, w, d, 4, { storeys, tile }));
+    });
+    const across = Math.abs(Math.sin(ry)) > 0.5;
+    solid(px, pz, (across ? d : w) + 1.6, (across ? w : d) + 1.6);
+  };
+  place(x, -136, 0, 27, 8, 2, GREENTILE);
+  place(x - 29, z, Math.PI / 2, 19, 6.5, 1, GREYTILE);
+  place(x + 29.5, z, -Math.PI / 2, 19, 6.5, 1, GREYTILE);
+  kit.lathe(
+    [
+      [DANCE.r + 3, 0],
+      [0.01, 0.001],
+    ],
+    0x8f3f32,
+    { x, z, y: 0.045 },
+    'stone',
+    56,
+  );
+  kit.lathe(
+    [
+      [DANCE.r + 2.4, 0],
+      [0.01, 0.001],
+    ],
+    0x857d6e,
+    { x, z, y: 0.05 },
+    'stone',
+    56,
+  );
+  for (let i = 0; i < 6; i++) {
+    const a = ((i + 0.5) / 6) * Math.PI * 2;
+    const px = x + Math.cos(a) * 17.5,
+      pz = z + Math.sin(a) * 17.5;
+    lanternPost(site, px, pz);
+    lanternLine(
+      kit,
+      [px, 3.4, pz],
+      [x + Math.cos(a + 1.047) * 17.5, 3.4, z + Math.sin(a + 1.047) * 17.5],
+      0.9,
+      7,
+      0.4,
+    );
+  }
+  // The great drum that calls the steps.
+  kit.in({ x, z: z - 16.6, y: 0 }, () => {
+    kit.cyl(0.8, 0.8, 1.1, LACQUER, 0, 1.3, 0, 24, 'gloss');
+    kit.cyl(0.79, 0.79, 0.03, 0xe9d8b4, 0, 1.86, 0, 24);
+    for (let i = 0; i < 22; i++)
+      fine.bead(
+        0.04,
+        GILT,
+        Math.cos((i / 22) * 6.283) * 0.8,
+        1.76,
+        Math.sin((i / 22) * 6.283) * 0.8,
+        'gloss',
+      );
+    for (let i = 0; i < 4; i++)
+      kit.bar(
+        [Math.cos(i * 1.571) * 0.95, 0, Math.sin(i * 1.571) * 0.95],
+        [Math.cos(i * 1.571) * 0.55, 1.2, Math.sin(i * 1.571) * 0.55],
+        0.06,
+        TIMBER,
+        'wood',
+      );
+  });
+  solid(x, z - 16.6, 1.9, 1.9);
+}
+/** A tea garden south of the shopping streets: a long house, plums and stone tables. */
+function teaGarden(site: Site) {
+  const { kit, fine, solid } = site;
+  const at = { x: 153, z: 80, ry: Math.PI };
+  kit.in(at, () => {
+    kit.box(25.4, 0.35, 9.4, GRANITE, 0, 0.17, 0, {}, 'stone');
+    kit.in({ y: 0.35 }, () => {
+      hall(kit, fine, 24, 7.4, 4, { storeys: 2, tile: GREYTILE });
+      kit.marquee(
+        'TEA GARDEN',
+        board('TEA GARDEN', '#173a2c', '#f6cf6a', '#081811', '听雨轩'),
+        4.4,
+        1.1,
+        { y: 4.9, z: 5.4, rx: 0.08 },
+        0.28,
+      );
+    });
+  });
+  solid(at.x, at.z, 25.6, 9.6);
+  for (let i = 0; i < 4; i++) {
+    const x = 138 + i * 10,
+      z = 66;
+    kit.cyl(0.62, 0.62, 0.1, 0xcfc8b8, x, 0.74, z, 20, 'stone');
+    kit.cyl(0.24, 0.34, 0.7, GRANITE, x, 0.35, z, 12, 'stone');
+    fine.in({ x: x - 0.12, y: 0.79, z }, () => teaSet(fine));
+    for (let k = 0; k < 4; k++) {
+      const a = (k / 4) * 6.283 + 0.785;
+      const sx = x + Math.cos(a) * 1.1,
+        sz = z + Math.sin(a) * 1.1;
+      kit.lathe(
+        [
+          [0.17, 0],
+          [0.24, 0.22],
+          [0.18, 0.44],
+          [0.01, 0.45],
+        ],
+        PORCELAIN,
+        { x: sx, z: sz },
+        'china',
+        16,
+      );
+      for (const y of [0.05, 0.4])
+        fine.ring(0.19, 0.012, COBALT, { x: sx, y, z: sz }, 'china', 6.284, 18);
+      site.seats.push({ x: sx, z: sz, angle: Math.atan2(sx - x, sz - z), table: true });
+    }
+    solid(x, z, 1.3, 1.3, 0.8);
+    if (i < 3) plum(site, x + 5, z + 1.5, 20 + i);
+  }
+  lanternPost(site, 134, 61);
+  lanternPost(site, 172, 61);
+}
+/** A pot and four cups, round (0, 0, 0). */
+function teaSet(kit: Kit) {
+  kit.lathe(
+    [
+      [0.04, 0],
+      [0.075, 0.03],
+      [0.085, 0.07],
+      [0.05, 0.11],
+      [0.035, 0.115],
+    ],
+    PORCELAIN,
+    {},
+    'china',
+    18,
+  );
+  kit.cyl(0.03, 0.045, 0.02, COBALT, 0, 0.122, 0, 14, 'china');
+  kit.bead(0.012, COBALT, 0, 0.14, 0, 'china');
+  kit.tube(
+    [
+      [0.07, 0.04, 0],
+      [0.12, 0.07, 0],
+      [0.14, 0.11, 0],
+    ],
+    0.012,
+    PORCELAIN,
+    'china',
+    8,
+  );
+  kit.tube(
+    [
+      [-0.07, 0.09, 0],
+      [-0.125, 0.09, 0],
+      [-0.12, 0.04, 0],
+      [-0.075, 0.03, 0],
+    ],
+    0.008,
+    PORCELAIN,
+    'china',
+    12,
+  );
+  for (let i = 0; i < 4; i++) {
+    const a = i * 1.571 + 0.6;
+    kit.in({ x: Math.cos(a) * 0.24 + 0.05, z: Math.sin(a) * 0.24 }, () => {
+      kit.lathe(
+        [
+          [0.018, 0],
+          [0.032, 0.015],
+          [0.036, 0.04],
+          [0.033, 0.04],
+          [0.028, 0.012],
+        ],
+        PORCELAIN,
+        {},
+        'china',
+        14,
+      );
+      kit.cyl(0.032, 0.032, 0.002, TEA, 0, 0.031, 0, 14, 'wet');
+    });
   }
 }
 
 // ----- stalls ------------------------------------------------------------------------------
 
-const PRODUCE = [0xd23a2a, 0xe8b23a, 0x7fa63a, 0xb0507f, 0xf0ead8, 0xe07a2c] as const;
+const PRODUCE = [0xa8231f, 0xd9a637, 0x3c7d4c, 0x6b3a22, 0xe9e1cf, 0xc8682a] as const;
 
-/** The frame every stall shares: posts, counter, walls, a striped roof and its name in lights. */
+/** The frame every stall shares: lacquered posts, a carved counter, a tiled roof, its name in lights. */
 function shell(
   { kit, fine, solid }: Site,
   index: number,
@@ -467,88 +689,85 @@ function shell(
   open = false,
 ) {
   const { width: w, depth: d } = STALL;
-  const colors = STALL_COLORS[(index * 3 + (side > 0 ? 0 : 4)) % STALL_COLORS.length]!;
-  const [main, second] = colors;
-  for (const [a, b] of [
-    [-1, -1],
-    [1, -1],
-    [-1, 1],
-    [1, 1],
-  ] as const) {
-    kit.cyl(0.055, 0.055, 2.8, CREAM, a * (w / 2 - 0.08), 1.4, b * (d / 2 - 0.08), 8);
-    for (let i = 0; i < 5; i++)
-      kit.cyl(0.06, 0.06, 0.26, main, a * (w / 2 - 0.08), 0.35 + i * 0.52, b * (d / 2 - 0.08), 8);
-  }
-  // Back and sides of cloth in broad stripes.
-  const bands = 9;
-  for (let i = 0; i < bands; i++) {
-    const c = i % 2 ? second : main;
-    kit.box(
-      w / bands,
-      2.7,
-      0.03,
-      c,
-      -w / 2 + ((i + 0.5) / bands) * w,
-      1.4,
-      -d / 2 + 0.05,
-      {},
-      'cloth',
-    );
-  }
+  const [tile, lacquer] = STALL_COLORS[(index + (side > 0 ? 0 : 2)) % STALL_COLORS.length]!;
+  for (const a of [-1, 1])
+    for (const b of [-1, 1])
+      column(kit, a * (w / 2 - 0.1), b * (d / 2 - 0.1), 2.85, 0.09, 0, lacquer);
+  // Boards at the back and lattice at the sides.
+  kit.box(w - 0.2, 2.7, 0.06, 0x6e452b, 0, 1.4, -d / 2 + 0.06, {}, 'wood');
   for (const s of [-1, 1])
-    for (let i = 0; i < 4; i++)
-      kit.box(
-        0.03,
-        2.7,
-        d / 5,
-        i % 2 ? main : second,
-        s * (w / 2 - 0.05),
-        1.4,
-        -d / 2 + (i + 0.5) * (d / 5),
-        {},
-        'cloth',
-      );
+    kit.in({ x: s * (w / 2 - 0.08), ry: (s * Math.PI) / 2 }, () => {
+      lattice(kit, d * 0.42, 2.6, 0, 0.1, 0, { color: lacquer, fine, solid: 0.34 });
+      kit.box(d * 0.29, 0.9, 0.05, lacquer, s * d * 0.33, 0.55, 0, {}, 'gloss');
+    });
   if (!open) {
-    kit.box(w - 0.1, 0.92, 0.5, main, 0, 0.46, d / 2 - 0.35);
-    kit.box(w + 0.1, 0.07, 0.78, 0xc58d54, 0, 0.955, d / 2 - 0.33);
-    // Swags of cloth and gold studs on the front.
-    for (let i = 0; i < 6; i++) {
-      const x0 = -w / 2 + 0.08 + (i / 6) * (w - 0.16),
-        x1 = x0 + (w - 0.16) / 6;
-      kit.scallop([x0, 0.92, d / 2 - 0.075], [x1, 0.92, d / 2 - 0.075], 0.42, second);
-      fine.bead(0.045, GOLD, x0, 0.88, d / 2 - 0.06, 'gloss');
+    kit.box(w - 0.1, 0.16, 0.56, GRANITE, 0, 0.08, d / 2 - 0.35, {}, 'stone');
+    kit.box(w - 0.1, 0.78, 0.5, lacquer, 0, 0.53, d / 2 - 0.35, {}, 'gloss');
+    kit.box(w + 0.1, 0.07, 0.78, 0x8f5a32, 0, 0.955, d / 2 - 0.33, {}, 'wood');
+    // Carved panels along the front, each with a gilt cloud.
+    const panels = 5;
+    for (let i = 0; i < panels; i++) {
+      const x = -w / 2 + 0.15 + ((i + 0.5) / panels) * (w - 0.3),
+        z = d / 2 - 0.095;
+      const wide = (w - 0.3) / panels - 0.1;
+      kit.box(wide, 0.52, 0.02, 0x4a1812, x, 0.53, z, {}, 'gloss');
+      for (const t of [-1, 1]) {
+        fine.box(wide, 0.018, 0.03, GILT, x, 0.53 + t * 0.26, z, {}, 'gloss');
+        fine.box(0.018, 0.52, 0.03, GILT, x + (t * wide) / 2, 0.53, z, {}, 'gloss');
+      }
+      if (i % 2) {
+        for (const [a, b, r] of [
+          [0, 0, 0.09],
+          [-0.13, -0.03, 0.06],
+          [0.13, -0.03, 0.06],
+        ] as const)
+          fine.ring(
+            r,
+            0.013,
+            GILT,
+            { x: x + a, y: 0.54 + b, z: z + 0.015, rx: Math.PI / 2 },
+            'gloss',
+            5,
+            16,
+          );
+      } else {
+        fine.ring(
+          0.17,
+          0.012,
+          GILT,
+          { x, y: 0.53, z: z + 0.015, rx: Math.PI / 2 },
+          'gloss',
+          6.284,
+          24,
+        );
+        for (const [a, b] of [
+          [0, 0.1],
+          [0, -0.1],
+          [0.1, 0],
+          [-0.1, 0],
+        ] as const)
+          fine.box(
+            Math.abs(b) * 1.6 + 0.02,
+            Math.abs(a) * 1.6 + 0.02,
+            0.012,
+            GILT,
+            x + a,
+            0.53 + b,
+            z + 0.015,
+            {},
+            'gloss',
+          );
+      }
     }
-    kit.box(w - 0.06, 0.09, 0.54, GOLD, 0, 0.09, d / 2 - 0.35, {}, 'gloss');
   }
-  kit.canopy(w + 0.7, d + 0.9, 0.95, colors, 2.78);
-  kit.marquee(
-    name,
-    board(name, hex(main === GOLD ? 0xb8322c : main)),
-    4,
-    1,
-    { y: 3.55, z: d / 2 + 0.5 },
-    0.27,
-  );
-  for (const s of [-1, 1]) kit.cyl(0.03, 0.03, 0.9, CREAM, s * 1.7, 3, d / 2 + 0.38, 6);
-  // A lantern and a string of bulbs inside.
+  brackets(fine, w - 0.1, 2.68, d / 2 - 0.05, 0.3);
+  roof(kit, w + 0.75, d + 1, 2.86, 1.15, { tile, sweep: 0.32, roll: 0.3 });
+  kit.marquee(name, board(name, '#4c120e'), 3.8, 0.95, { y: 3.42, z: d / 2 + 0.6, rx: 0.08 }, 0.27);
   for (const s of [-1, 1]) {
-    kit.lathe(
-      [
-        [0.05, -0.2],
-        [0.17, -0.1],
-        [0.2, 0.02],
-        [0.17, 0.14],
-        [0.05, 0.22],
-      ],
-      s > 0 ? 0xffb347 : 0xff6f61,
-      { x: s * 1.3, y: 2.5, z: 0.3 },
-      'glow',
-      12,
-    );
-    kit.bulb(s * 1.3, 2.5, 0.3, 0xffc980, 0, 0.3);
+    kit.bar([s * 1.6, 2.9, d / 2 + 0.42], [s * 1.6, 3.6, d / 2 + 0.42], 0.025, DARKWOOD);
+    lantern(kit, s * (w / 2 - 0.1), 2.8, d / 2 + 0.4, 0.42, undefined, 0.08);
+    lantern(kit, s * 1.3, 2.75, 0.2, 0.36, 0xf0a52a, 0.06);
   }
-  for (let i = 0; i < 11; i++)
-    kit.bulb(-w / 2 + (i / 10) * w, 2.72, d / 2 + 0.44, LAMPS[i % LAMPS.length], (i % 4) / 4, 0.13);
   const x = STALL.first + index * STALL.step,
     z = side * STALL.row;
   if (!open) solid(x, z, w, d);
@@ -561,43 +780,6 @@ function tray(kit: Kit, x: number, y: number, z: number, w: number, d: number, c
   for (const s of [-1, 1]) {
     kit.box(w, 0.035, 0.012, color, x, y + 0.015, z + (s * d) / 2, {}, 'gloss');
     kit.box(0.012, 0.035, d, color, x + (s * w) / 2, y + 0.015, z, {}, 'gloss');
-  }
-}
-function heap(
-  kit: Kit,
-  x: number,
-  y: number,
-  z: number,
-  r: number,
-  h: number,
-  n: number,
-  size: number,
-  colors: readonly number[],
-  seed = 1,
-) {
-  const rng = seededRandom(seed);
-  kit.lathe(
-    [
-      [r, 0],
-      [r * 0.72, h * 0.45],
-      [r * 0.3, h * 0.85],
-      [0.001, h],
-    ],
-    colors[0]!,
-    { x, y, z },
-    'matt',
-    12,
-  );
-  for (let i = 0; i < n; i++) {
-    const q = Math.sqrt(rng()),
-      a = rng() * 6.28;
-    kit.bead(
-      size * (0.7 + rng() * 0.6),
-      colors[Math.floor(rng() * colors.length)]!,
-      x + Math.cos(a) * r * q,
-      y + h * (1 - q * q) + size * 0.2,
-      z + Math.sin(a) * r * q,
-    );
   }
 }
 function pot(
@@ -649,676 +831,770 @@ function foodStall(site: Site, id: string, name: string, index: number) {
   const front = STALL.depth / 2 - 0.33,
     top = 0.99;
   const rng = seededRandom(300 + index);
+  const row = (n: number, x0: number, x1: number, each: (x: number, i: number) => void) => {
+    for (let i = 0; i < n; i++) each(x0 + ((x1 - x0) * i) / Math.max(1, n - 1), i);
+  };
   const goods: Record<string, () => void> = {
-    barfi: () => {
-      // A glass case of sweets on three shelves, and pyramids of laddu on top of the counter.
-      for (let s = 0; s < 3; s++) {
-        const y = top + 0.02 + s * 0.17,
-          z = front + 0.12 - s * 0.16;
-        fine.box(3.4, 0.012, 0.3, 0xe6eef0, -0.4, y - 0.008, z, {}, 'gloss');
-        for (let t = 0; t < 6; t++) {
-          const x = -1.84 + t * 0.57;
-          tray(fine, x, y, z, 0.5, 0.26, s === 1 ? 0xd9b25a : STEEL);
-          const color = [CASHEW, 0xb8cf86, 0xe7b27a, 0xf0a7b4, 0x8f5a34, 0xf4efe2][
-            (t + s * 2) % 6
-          ]!;
-          for (let a = 0; a < 7; a++)
-            for (let b = 0; b < 4; b++)
-              if (rng() > 0.12)
-                barfi(
-                  fine,
-                  x - 0.2 + a * 0.066 + (b % 2) * 0.02,
-                  y + 0.006,
-                  z - 0.09 + b * 0.055,
-                  0,
-                  color,
-                );
-          for (let a = 0; a < 5; a++)
-            barfi(fine, x - 0.14 + a * 0.066, y + 0.026, z - 0.03, 0.1, color);
+    tanghulu: () => {
+      // The straw pole every seller carries, bristling with sticks, and a pan of syrup.
+      for (const x of [-1.75, 1.85]) {
+        kit.cyl(0.03, 0.03, 1.5, BAMBOO, x, top + 0.6, front - 0.1, 8, 'wood');
+        kit.cyl(0.14, 0.14, 0.72, 0xd0a857, x, top + 0.85, front - 0.1, 14, 'cloth');
+        for (const y of [0.52, 0.85, 1.18])
+          fine.ring(0.143, 0.012, RED, { x, y: top + y, z: front - 0.1 }, 'cloth', 6.284, 14);
+        for (let i = 0; i < 20; i++) {
+          const a = i * 2.4;
+          fine.in(
+            {
+              x: x + Math.cos(a) * 0.13,
+              y: top + 0.56 + i * 0.031,
+              z: front - 0.1 + Math.sin(a) * 0.13,
+              ry: -a,
+            },
+            () => fine.in({ rz: -0.95 }, () => tanghulu(fine)),
+          );
         }
       }
-      for (const [x, c] of [
-        [1.65, 0xf29a1c],
-        [2.12, 0xe0781a],
-      ] as const)
-        for (let layer = 0; layer < 5; layer++)
-          for (let i = 0; i < 5 - layer; i++)
-            for (let k = 0; k < 5 - layer; k++)
-              fine.bead(
-                0.036,
-                c,
-                x - 0.14 + (i + layer / 2) * 0.07,
-                top + 0.036 + layer * 0.056,
-                front - 0.12 + (k + layer / 2) * 0.07,
-              );
-      pot(fine, 1.9, top, front - 0.42, 0.17, 0.16, SILVER, 0xc98a3a);
-      for (let i = 0; i < 9; i++)
-        fine.bead(
-          0.036,
-          0x7a3415,
-          1.9 + Math.cos(i * 2.4) * 0.1,
-          top + 0.15,
-          front - 0.42 + Math.sin(i * 2.4) * 0.1,
-          'gloss',
+      tray(fine, 0.1, top, front - 0.02, 2.3, 0.5);
+      row(9, -0.85, 1.05, (x, i) =>
+        fine.in(
+          { x, y: top + 0.03, z: front + 0.2, rx: -Math.PI / 2 + 0.05, rz: (i % 3) * 0.03 },
+          () => tanghulu(fine),
+        ),
+      );
+      stove(kit, -0.9, 0.05);
+      pot(fine, -0.9, 0.8, 0.05, 0.27, 0.13, 0xb87333, 0xc98a2a);
+      pot(fine, 1.1, top, front - 0.36, 0.2, 0.12, BAMBOO, 0x5a1010);
+      for (let i = 0; i < 26; i++)
+        haw(
+          fine,
+          1.1 + Math.cos(i * 2.4) * 0.033 * Math.sqrt(i),
+          top + 0.115 + (1 - i / 26) * 0.03,
+          front - 0.36 + Math.sin(i * 2.4) * 0.033 * Math.sqrt(i),
         );
     },
-    jalebi: () => {
-      stove(kit, -1.4, 0.2);
-      // A wide iron pan of oil with coils frying in it.
-      kit.lathe(
+    jianbing: () => {
+      // The round griddle with a crepe on it, batter, eggs, scallions and sauce.
+      kit.cyl(0.46, 0.5, 0.2, 0x4a4d50, -1.35, top + 0.06, front - 0.06, 28, 'gloss');
+      kit.cyl(0.44, 0.44, 0.03, 0x1c1d1f, -1.35, top + 0.17, front - 0.06, 32, 'gloss');
+      fine.cyl(0.38, 0.38, 0.006, 0xe3b661, -1.35, top + 0.19, front - 0.06, 32, 'crust');
+      fine.lathe(
         [
-          [0.02, 0],
-          [0.34, 0.03],
-          [0.47, 0.14],
-          [0.5, 0.15],
+          [0.3, 0],
+          [0.2, 0.004],
+          [0.01, 0.004],
         ],
-        IRON,
-        { x: -1.4, y: 0.82, z: 0.2 },
+        0xf0c23e,
+        { x: -1.32, y: top + 0.194, z: front - 0.04 },
+        'dough',
+        18,
+      );
+      for (let i = 0; i < 44; i++) {
+        const a = i * 2.4,
+          r = 0.047 * Math.sqrt(i);
+        fine.bead(
+          0.009,
+          i % 4 ? 0x4c8f34 : 0x20150f,
+          -1.35 + Math.cos(a) * r,
+          top + 0.2,
+          front - 0.06 + Math.sin(a) * r,
+          'matt',
+          0.5,
+        );
+      }
+      fine.bar(
+        [-1.05, top + 0.21, front - 0.02],
+        [-0.72, top + 0.3, front + 0.16],
+        0.01,
+        BAMBOO,
+        'wood',
+      );
+      fine.box(0.02, 0.012, 0.3, BAMBOO, -1.08, top + 0.205, front - 0.04, { ry: 0.5 }, 'wood');
+      pot(fine, -0.45, top, front - 0.1, 0.16, 0.17, PORCELAIN, 0xecd9a6);
+      pot(fine, -0.05, top, front - 0.1, 0.11, 0.12, PORCELAIN, 0x5a1c10);
+      pot(fine, 0.24, top, front - 0.1, 0.11, 0.12, PORCELAIN, 0x4c8f34);
+      for (let i = 0; i < 14; i++)
+        fine.ball(
+          0.029,
+          i % 3 ? 0xe2b48a : 0xf1dcc0,
+          0.62 + (i % 5) * 0.07,
+          top + 0.03 + Math.floor(i / 10) * 0.045,
+          front - 0.18 + (Math.floor(i / 5) % 2) * 0.075,
+          'dough',
+          1.25,
+        );
+      row(5, 1.25, 2.15, (x, i) =>
+        fine.in({ x, y: top + 0.11, z: front + 0.02 - (i % 2) * 0.12, ry: 0.3 }, () =>
+          jianbing(fine),
+        ),
+      );
+    },
+    xiaolongbao: () => {
+      stove(kit, -1.4, 0.3);
+      for (const [x, z, n, r] of [
+        [-1.4, 0.3, 5, 0.31],
+        [1.55, front - 0.06, 4, 0.27],
+        [0.9, front - 0.1, 3, 0.27],
+      ] as const) {
+        const y = x < -1 ? 0.8 : top;
+        for (let i = 0; i < n; i++) fine.in({ x, y: y + i * 0.105, z }, () => basket(fine, r, 0.1));
+        if (x === 0.9)
+          for (let k = 0; k < 8; k++) {
+            const a = (k / 7) * 6.283,
+              q = k === 7 ? 0 : r * 0.62;
+            soupDumpling(
+              fine,
+              x + Math.cos(a) * q,
+              y + (n - 1) * 0.105 + 0.035,
+              z + Math.sin(a) * q,
+              0.05,
+            );
+          }
+        else fine.in({ x, y: y + n * 0.105, z }, () => lid(fine, r));
+      }
+      // Open baskets to choose from, vinegar and ginger.
+      row(3, -0.75, 0.25, (x) => {
+        fine.in({ x, y: top, z: front + 0.1 }, () => basket(fine, 0.17, 0.06));
+        for (let k = 0; k < 6; k++) {
+          const a = k * 1.2566,
+            q = k === 5 ? 0 : 0.1;
+          soupDumpling(fine, x + Math.cos(a) * q, top + 0.03, front + 0.1 + Math.sin(a) * q, 0.034);
+        }
+      });
+      for (const x of [-0.5, -0.02]) {
+        fine.lathe(
+          [
+            [0.035, 0],
+            [0.045, 0.05],
+            [0.04, 0.12],
+            [0.014, 0.17],
+            [0.016, 0.2],
+          ],
+          0x2a100a,
+          { x, y: top, z: front - 0.22 },
+          'gloss',
+          14,
+        );
+        fine.in({ x: x + 0.2, y: top, z: front - 0.2 }, () => plate(fine, 0.07));
+      }
+    },
+    baozi: () => {
+      stove(kit, -1.4, 0.3);
+      for (let i = 0; i < 4; i++)
+        fine.in({ x: -1.4, y: 0.8 + i * 0.14, z: 0.3 }, () => basket(fine, 0.36, 0.135));
+      fine.in({ x: -1.4, y: 1.36, z: 0.3 }, () => lid(fine, 0.36));
+      for (const [x, n] of [
+        [-0.45, 1],
+        [0.5, 2],
+        [1.5, 3],
+      ] as const) {
+        for (let i = 0; i < n; i++)
+          fine.in({ x, y: top + i * 0.12, z: front - 0.03 }, () => basket(fine, 0.36, 0.115));
+        const y = top + (n - 1) * 0.12 + 0.045;
+        for (let k = 0; k < 9; k++) {
+          const a = (k / 8) * 6.283,
+            q = k === 8 ? 0 : 0.225;
+          bun(fine, x + Math.cos(a) * q, y, front - 0.03 + Math.sin(a) * q, 0.075);
+        }
+      }
+    },
+    skewers: () => {
+      // A long trough of charcoal with skewers across it.
+      kit.box(2.5, 0.05, 0.42, 0x33373b, -0.75, top + 0.1, front - 0.02, {}, 'gloss');
+      for (const s of [-1, 1]) {
+        kit.box(2.5, 0.2, 0.025, 0x3d4247, -0.75, top + 0.18, front - 0.02 + s * 0.2, {}, 'gloss');
+        for (const e of [-1, 1])
+          kit.cyl(0.02, 0.02, 0.12, IRON, -0.75 + e * 1.15, top + 0.05, front + s * 0.16, 6);
+      }
+      for (let i = 0; i < 90; i++)
+        fine.bead(
+          0.03 + rng() * 0.02,
+          0x2a2624,
+          -1.95 + rng() * 2.4,
+          top + 0.15,
+          front - 0.18 + rng() * 0.32,
+          'matt',
+          0.8,
+        );
+      for (let i = 0; i < 60; i++)
+        fine.bead(
+          0.017 + rng() * 0.012,
+          i % 3 ? 0xff5a1a : 0xffa23a,
+          -1.95 + rng() * 2.4,
+          top + 0.175,
+          front - 0.18 + rng() * 0.32,
+          'glow',
+        );
+      row(17, -1.88, 0.36, (x, i) =>
+        fine.in({ x, y: top + 0.3, z: front + 0.24, rx: -Math.PI / 2, ry: i * 0.7 }, () =>
+          skewer(fine),
+        ),
+      );
+      tray(fine, 1.5, top, front, 1.1, 0.5);
+      row(9, 1.08, 1.92, (x, i) =>
+        fine.in(
+          { x, y: top + 0.03 + (i % 2) * 0.02, z: front + 0.22, rx: -Math.PI / 2 + 0.03 },
+          () => skewer(fine),
+        ),
+      );
+      for (const [x, c] of [
+        [0.7, 0xa8301a],
+        [0.84, 0x9a6a2c],
+        [0.98, 0xf2ecdc],
+      ] as const)
+        fine.cyl(0.05, 0.045, 0.1, c, x, top + 0.05, front - 0.22, 14, 'gloss');
+    },
+    noodles: () => {
+      stove(kit, -1.5, 0.25);
+      pot(kit, -1.5, 0.78, 0.25, 0.36, 0.4, STEEL, 0xe6d9a8);
+      row(4, -0.75, 1.05, (x) => fine.in({ x, y: top, z: front + 0.06 }, () => noodleBowl(fine)));
+      // Pulled noodles over a rail to dry, and flour on the board.
+      fine.bar([-0.9, 2.2, front - 0.55], [1.7, 2.2, front - 0.55], 0.018, BAMBOO, 'wood');
+      for (let i = 0; i < 72; i++) {
+        const x = -0.8 + i * 0.034,
+          l = 0.62 + rng() * 0.12;
+        fine.tube(
+          [
+            [x, 2.2 - l, front - 0.5],
+            [x + 0.005, 2.2, front - 0.52],
+            [x, 2.225, front - 0.55],
+            [x - 0.005, 2.2, front - 0.58],
+            [x, 2.2 - l * 0.95, front - 0.6],
+          ],
+          0.0055,
+          0xf0dfae,
+          'dough',
+          8,
+          false,
+          4,
+        );
+      }
+      fine.box(0.8, 0.03, 0.5, 0xb98a56, 1.8, top + 0.015, front, {}, 'wood');
+      for (let i = 0; i < 4; i++)
+        fine.ball(
+          0.07,
+          0xf0e4c4,
+          1.6 + (i % 2) * 0.2,
+          top + 0.08,
+          front - 0.1 + Math.floor(i / 2) * 0.18,
+          'dough',
+          0.75,
+        );
+      for (let i = 0; i < 6; i++)
+        fine.lathe(
+          [
+            [0.04, 0],
+            [0.09, 0.03],
+            [0.1, 0.06],
+          ],
+          PORCELAIN,
+          { x: -1, y: top + i * 0.022, z: front - 0.2 },
+          'china',
+          16,
+        );
+    },
+    mooncake: () => {
+      // Tiered lacquer trays, boxes with ribbons, and one cut open to show the yolk.
+      for (let t = 0; t < 3; t++) {
+        const y = top + t * 0.15,
+          z = front + 0.14 - t * 0.19;
+        fine.box(2.9, 0.02, 0.18, LACQUER, -0.75, y + 0.01, z, {}, 'gloss');
+        fine.box(2.92, 0.03, 0.012, GILT, -0.75, y + 0.02, z + 0.09, {}, 'gloss');
+        if (t) fine.box(2.8, 0.13, 0.02, 0x5a1611, -0.75, y - 0.07, z + 0.02, {}, 'gloss');
+        row(19, -2.1, 0.6, (x, i) => mooncake(fine, x, y + 0.021, z, 0.058, 0, (i + t) % 6 === 5));
+      }
+      for (let i = 0; i < 7; i++) {
+        const x = 1.15 + (i % 3) * 0.36,
+          y = top + 0.07 + Math.floor(i / 3) * 0.14;
+        fine.box(
+          0.32,
+          0.13,
+          0.3,
+          [LACQUER, 0x173a5c, 0x1f5a40][i % 3]!,
+          x,
+          y,
+          front - 0.08,
+          {},
+          'gloss',
+        );
+        fine.box(0.33, 0.135, 0.03, GILT, x, y, front - 0.08, {}, 'gloss');
+        fine.box(0.03, 0.135, 0.31, GILT, x, y, front - 0.08, {}, 'gloss');
+      }
+      fine.in({ x: 0.92, y: top, z: front + 0.16 }, () => plate(fine, 0.09));
+      mooncake(fine, 0.92, top + 0.012, front + 0.16, 0.05, 1);
+    },
+    sugardragon: () => {
+      // The marble slab the sugar is poured on, a spinner to choose by, and a rack of beasts.
+      fine.box(1.15, 0.05, 0.6, 0xe9e5dc, -0.4, top + 0.025, front - 0.02, {}, 'china');
+      fine.in({ x: -0.75, y: top + 0.055, z: front + 0.2, rx: -Math.PI / 2 }, () =>
+        sugarDragon(fine),
+      );
+      pot(fine, 0.42, top, front - 0.12, 0.13, 0.12, 0xb87333, 0xb5651a);
+      fine.bar(
+        [0.42, top + 0.1, front - 0.12],
+        [0.72, top + 0.3, front - 0.02],
+        0.008,
+        0xb87333,
         'gloss',
       );
-      kit.cyl(0.42, 0.42, 0.012, 0xd98a1a, -1.4, 0.94, 0.2, 24, 'gloss');
-      for (let i = 0; i < 8; i++)
-        jalebi(
-          fine,
-          -1.4 + Math.cos(i * 2.4) * 0.09 * Math.sqrt(i + 1),
-          0.945,
-          0.2 + Math.sin(i * 2.4) * 0.09 * Math.sqrt(i + 1),
-          i,
-          1.25,
-          2.4,
+      fine.cyl(0.33, 0.33, 0.03, 0xf0dcae, -1.7, top + 0.05, front - 0.02, 28, 'wood');
+      for (let i = 0; i < 12; i++) {
+        const a = (i / 12) * 6.283;
+        fine.bar(
+          [-1.7, top + 0.07, front - 0.02],
+          [-1.7 + Math.cos(a) * 0.32, top + 0.07, front - 0.02 + Math.sin(a) * 0.32],
+          0.004,
+          RED,
         );
-      tray(fine, 0.35, top, front, 1.5, 0.52, 0xd9b25a);
-      for (let layer = 0; layer < 5; layer++)
-        for (let i = 0; i < 15 - layer * 3; i++) {
-          const spread = 0.62 - layer * 0.12;
-          jalebi(
-            fine,
-            0.35 + (rng() * 2 - 1) * spread,
-            top + 0.012 + layer * 0.018,
-            front + (rng() * 2 - 1) * (0.2 - layer * 0.03),
-            i * 1.7,
-            1.05,
-            2.4,
-          );
-        }
-      pot(fine, 1.75, top, front, 0.24, 0.17, 0xb87333, SYRUP);
-    },
-    momo: () => {
-      stove(kit, -1.3, 0.3);
-      for (const [x, n] of [
-        [-1.3, 4],
-        [0.9, 3],
-        [1.55, 2],
-      ] as const)
-        for (let i = 0; i < n; i++) {
-          const y = (x < 0 ? 0.82 : top) + i * 0.13,
-            z = x < 0 ? 0.3 : front;
-          fine.cyl(0.29, 0.29, 0.115, 0xcfa468, x, y + 0.06, z, 20);
-          fine.ring(0.292, 0.012, 0x8a5f2e, { x, y: y + 0.02, z }, 'matt', 6.284, 20);
-          fine.ring(0.292, 0.012, 0x8a5f2e, { x, y: y + 0.105, z }, 'matt', 6.284, 20);
-          if (i === n - 1)
-            for (let k = 0; k < 14; k++) {
-              const a = k * 2.4,
-                r = 0.058 * Math.sqrt(k + 0.4);
-              momo(fine, x + Math.cos(a) * r, y + 0.118, z + Math.sin(a) * r);
-            }
-        }
-      for (let i = 0; i < 4; i++)
-        fine.in({ x: -0.55 + i * 0.32, y: top, z: front + 0.12 }, () => {
-          leafPlate(fine, 0.1);
-          for (let k = 0; k < 6; k++)
-            momo(fine, Math.cos(k * 1.05) * 0.05, 0.007, Math.sin(k * 1.05) * 0.05);
-        });
-      for (const [x, c] of [
-        [0.35, 0xc92a18],
-        [0.47, 0xd98a1a],
-        [-0.8, 0x6c8f2e],
-      ] as const) {
-        fine.cyl(0.035, 0.04, 0.16, c, x, top + 0.08, front - 0.15, 10, 'gloss');
-        fine.cyl(0.006, 0.02, 0.05, CREAM, x, top + 0.185, front - 0.15, 8);
-      }
-    },
-    chatpate: () => {
-      const bowls = [
-        0xf3dfae, 0xb0507f, 0xd23a2a, 0x7fa63a, 0xe8c36a, 0xf0ead8, 0x8d5a2a, 0x4f8a3a,
-      ];
-      bowls.forEach((c, i) => {
-        const x = -1.9 + (i % 4) * 0.58,
-          z = front + 0.12 - Math.floor(i / 4) * 0.34;
-        pot(fine, x, top, z, 0.17, 0.11, i % 2 ? STEEL : 0xd9b25a, c);
-        heap(fine, x, top + 0.09, z, 0.14, 0.1, 34, 0.013, [c, c, 0xe9d29a], i + 5);
-      });
-      heap(
-        fine,
-        1.1,
-        top,
-        front - 0.05,
-        0.42,
-        0.34,
-        220,
-        0.016,
-        [0xf3dfae, 0xf7e9c6, 0xe8cd8d],
-        40,
-      );
-      for (let i = 0; i < 7; i++) {
         fine.bead(
-          0.034,
-          i % 2 ? 0xe9d43a : 0xa6bf3a,
-          1.7 + (i % 3) * 0.075,
-          top + 0.034 + Math.floor(i / 5) * 0.05,
-          front - 0.1 + Math.floor(i / 3) * 0.075,
+          0.025,
+          FLAGS[i % 7]!,
+          -1.7 + Math.cos(a + 0.26) * 0.24,
+          top + 0.07,
+          front - 0.02 + Math.sin(a + 0.26) * 0.24,
           'gloss',
+          0.4,
         );
       }
-      for (let i = 0; i < 6; i++)
-        fine.add(
-          new THREE.ConeGeometry(0.045, 0.16, 10, 1, true),
-          0xe7e1cf,
-          {
-            x: 1.75 + (i % 3) * 0.1,
-            y: top + 0.08,
-            z: front + 0.17 - Math.floor(i / 3) * 0.1,
-            rx: Math.PI,
-          },
-          'cloth',
-        );
-      // Strings of snack packets and chillies hung from the roof.
-      for (let s = 0; s < 6; s++)
-        for (let k = 0; k < 6; k++)
-          fine.box(
-            0.17,
-            0.2,
-            0.05,
-            FLAGS[(s + k) % 7]!,
-            -2 + s * 0.8,
-            2.5 - k * 0.21,
-            front - 0.25 - (s % 2) * 0.1,
-            { ry: ((s * k) % 3) * 0.2 },
-            'gloss',
-          );
-    },
-    panipuri: () => {
-      // A glass-sided box heaped with crisp shells.
-      fine.box(1.5, 0.03, 0.62, 0xd9b25a, -0.9, top + 0.02, front - 0.04, {}, 'gloss');
-      for (let layer = 0; layer < 7; layer++)
-        for (let i = 0; i < 60 - layer * 8; i++) {
-          const w = 0.7 - layer * 0.075,
-            d = 0.27 - layer * 0.032;
-          puri(
-            fine,
-            -0.9 + (rng() * 2 - 1) * w,
-            top + 0.055 + layer * 0.034,
-            front - 0.04 + (rng() * 2 - 1) * d,
-          );
-        }
-      for (const s of [-1, 1])
-        fine.box(0.02, 0.4, 0.62, 0xd9b25a, -0.9 + s * 0.75, top + 0.22, front - 0.04, {}, 'gloss');
-      pot(kit, 0.45, top, front - 0.05, 0.27, 0.36, 0xb87333, 0x5d7c2a);
-      pot(kit, 1.08, top, front - 0.05, 0.22, 0.3, STEEL, 0x7a3d1a);
-      pot(fine, 1.62, top, front, 0.18, 0.13, STEEL, 0xe4c987);
-      heap(fine, 1.62, top + 0.11, front, 0.15, 0.09, 50, 0.017, [0xe4c987, 0xd9b36a, 0x5f8a34], 8);
-      for (let i = 0; i < 7; i++)
-        fine.in({ x: 2.05, y: top + i * 0.006, z: front }, () => leafPlate(fine, 0.1));
-    },
-    selroti: () => {
-      stove(kit, -1.5, 0.2);
-      pot(kit, -1.5, 0.82, 0.2, 0.42, 0.16, IRON, 0xc98a2a);
-      for (let i = 0; i < 4; i++)
-        selroti(
-          fine,
-          -1.5 + (i % 2 ? 0.16 : -0.16),
-          0.965,
-          0.2 + (i > 1 ? 0.16 : -0.16),
-          {},
-          0.075,
-        );
-      for (let s = 0; s < 4; s++) {
-        fine.cyl(0.016, 0.016, 0.62, WOOD, -0.3 + s * 0.42, top + 0.31, front - 0.12, 8);
-        fine.cyl(0.13, 0.13, 0.02, WOOD, -0.3 + s * 0.42, top + 0.01, front - 0.12, 14);
-        for (let k = 0; k < 14 - s * 2; k++)
-          selroti(
-            fine,
-            -0.3 + s * 0.42 + (rng() - 0.5) * 0.02,
-            top + 0.02 + k * 0.034,
-            front - 0.12 + (rng() - 0.5) * 0.02,
-            { ry: k },
-            0.085,
-          );
-      }
-      tray(fine, 1.75, top, front, 0.75, 0.5, 0xd9b25a);
-      for (let i = 0; i < 16; i++)
-        selroti(
-          fine,
-          1.5 + (i % 4) * 0.15,
-          top + 0.015 + Math.floor(i / 8) * 0.03,
-          front - 0.15 + (Math.floor(i / 4) % 2) * 0.22,
-          { rx: 0.25 },
-          0.07,
-        );
+      fine.box(0.42, 0.012, 0.03, IRON, -1.7, top + 0.09, front - 0.02, { ry: 0.6 }, 'gloss');
+      kit.box(1.5, 0.12, 0.3, 0xd0a857, 1.55, top + 0.06, front - 0.02, {}, 'wood');
+      row(6, 0.95, 2.15, (x, i) =>
+        fine.in({ x, y: top + 0.08, z: front + 0.02 - (i % 2) * 0.1 }, () => sugarDragon(fine)),
+      );
     },
     candyfloss: () => {
-      // The spinner: a drum with a ring of pink inside.
       kit.cyl(0.5, 0.42, 0.2, 0xe7edf0, -1.2, top + 0.1, front - 0.12, 26, 'gloss');
       kit.ring(0.5, 0.03, STEEL, { x: -1.2, y: top + 0.2, z: front - 0.12 }, 'gloss');
       kit.ring(0.36, 0.085, 0xffb4d6, { x: -1.2, y: top + 0.2, z: front - 0.12 });
       kit.cyl(0.07, 0.09, 0.13, STEEL, -1.2, top + 0.24, front - 0.12, 12, 'gloss');
-      const colors = [0xff9fcb, 0x9fd4ff, 0xffe08a, 0xc9a6ff];
-      for (let i = 0; i < 12; i++) {
-        const x = -0.35 + (i % 6) * 0.47,
-          z = front - 0.02 - Math.floor(i / 6) * 0.36;
-        floss(fine, x, top - 0.02 + Math.floor(i / 6) * 0.22, z, colors[i % 4], 1, 0.98);
-      }
-      kit.box(2.9, 0.05, 0.62, 0xf7c6dc, 0.85, top + 0.02, front - 0.12);
+      kit.box(2.7, 0.14, 0.4, 0xd0a857, 0.95, top + 0.07, front - 0.1, {}, 'wood');
+      const colors = [0xff9fcb, 0xffe08a, 0xc9a6ff, 0xffc2a0];
       for (let i = 0; i < 9; i++)
-        floss(fine, -2 + i * 0.5, 2.05, front - 0.45, colors[(i + 2) % 4], 1, 0.9);
-      fine.box(4.4, 0.04, 0.05, CREAM, 0, 2.05, front - 0.45);
-    },
-    popcorn: () => {
-      kit.in({ x: -0.9, z: front - 0.1, y: top - 0.05 }, () => {
-        kit.box(1.15, 0.16, 0.7, RED, 0, 0.08, 0, {}, 'gloss');
-        kit.box(1.2, 0.2, 0.74, RED, 0, 1.12, 0, {}, 'gloss');
-        kit.box(1.3, 0.05, 0.84, GOLD, 0, 1.24, 0, {}, 'gloss');
-        for (const [a, b] of [
-          [-1, -1],
-          [1, -1],
-          [-1, 1],
-          [1, 1],
-        ] as const)
-          kit.cyl(0.02, 0.02, 0.88, GOLD, a * 0.56, 0.6, b * 0.33, 8, 'gloss');
-        pot(kit, 0.2, 0.62, 0, 0.17, 0.17, STEEL, 0xfbe7ad);
-        kit.cyl(0.01, 0.01, 0.3, STEEL, 0.2, 0.92, 0, 6, 'gloss');
-        for (let i = 0; i < 330; i++) {
-          const x = (rng() * 2 - 1) * 0.52,
-            z = (rng() * 2 - 1) * 0.29;
-          popped(fine, x, 0.18 + rng() * (0.28 - Math.abs(x + 0.2) * 0.26), z, rng() * 6, 2.1);
-        }
-        kit.box(1, 0.02, 0.5, 0xffe9b8, 0, 1.01, 0, {}, 'glow');
-        kit.sign('POPCORN', board('POPCORN', '#d4252f'), 1.1, 0.19, { y: 1.12, z: 0.375 });
-      });
-      for (let i = 0; i < 10; i++)
-        fine.in(
-          { x: 0.35 + (i % 5) * 0.36, y: top, z: front + 0.12 - Math.floor(i / 5) * 0.26 },
-          () => {
-            fine.add(
-              new THREE.CylinderGeometry(0.075, 0.055, 0.22, 14, 1, true),
-              (x, _y, z) => (Math.floor((Math.atan2(z, x) / Math.PI) * 7 + 7) % 2 ? RED : 0xfff7ea),
-              { y: 0.11 },
-              'cloth',
-            );
-            for (let k = 0; k < 24; k++)
-              popped(
-                fine,
-                Math.cos(k * 2.4) * 0.014 * Math.sqrt(k),
-                0.22 + (1 - k / 24) * 0.04,
-                Math.sin(k * 2.4) * 0.014 * Math.sqrt(k),
-                k,
-                1.5,
-              );
-          },
+        floss(
+          fine,
+          -0.15 + (i % 5) * 0.55 + (i > 4 ? 0.27 : 0),
+          top + 0.08 + (i > 4 ? 0.12 : 0),
+          front - 0.02 - (i > 4 ? 0.2 : 0),
+          colors[i % 4],
         );
-    },
-    kulfi: () => {
-      // Clay pots packed in ice, and a fan of kulfi on sticks.
-      kit.box(1.9, 0.3, 0.6, 0x9fd0dc, -1, top + 0.15, front - 0.08, {}, 'gloss');
-      heap(
-        fine,
-        -1,
-        top + 0.29,
-        front - 0.08,
-        0.28,
-        0.1,
-        90,
-        0.035,
-        [0xe4f3f7, 0xcfe8ef, 0xffffff],
-        21,
-      );
-      for (let i = 0; i < 6; i++)
-        fine.lathe(
-          [
-            [0.05, 0],
-            [0.1, 0.07],
-            [0.09, 0.15],
-            [0.06, 0.18],
-            [0.075, 0.2],
-          ],
-          0xb5643a,
-          { x: -1.7 + i * 0.28, y: top + 0.28, z: front - 0.08 + (i % 2) * 0.14 },
-          'matt',
-          12,
-        );
-      const tones = [0xdfe3ae, 0xf6c98a, 0xf3b6c4, 0xf3e8cf];
-      for (let i = 0; i < 16; i++)
-        fine.in(
-          { x: 0.35 + (i % 8) * 0.24, y: top, z: front + 0.1 - Math.floor(i / 8) * 0.24, rx: 0.12 },
-          () => {
-            fine.box(0.014, 0.12, 0.005, 0xd9b98a, 0, 0.06, 0);
-            fine.cyl(0.02, 0.032, 0.15, tones[i % 4]!, 0, 0.18, 0, 12, 'gloss');
-          },
-        );
-      kit.box(1.95, 0.06, 0.45, WOOD, 1.2, top + 0.02, front - 0.02);
     },
     chiya: () => {
       stove(kit, -1.5, 0.3);
-      for (const [x, y, z, s] of [
-        [-1.5, 0.82, 0.3, 1.3],
-        [-0.55, top, front - 0.1, 1],
-        [0.05, top, front - 0.14, 0.85],
+      // Kettles of iron and copper, one of them on the fire.
+      for (const [x, y, z, k, c] of [
+        [-1.5, 0.8, 0.3, 1.35, 0xb87333],
+        [-0.6, top, front - 0.14, 1, IRON],
+        [-0.1, top, front - 0.18, 0.85, 0xb87333],
       ] as const)
-        kit.in({ x, y, z, sx: s, sy: s, sz: s }, () => {
+        kit.in({ x, y, z, sx: k, sy: k, sz: k }, () => {
           kit.lathe(
             [
-              [0.13, 0],
-              [0.19, 0.05],
-              [0.19, 0.16],
-              [0.1, 0.24],
-              [0.09, 0.26],
-              [0.02, 0.3],
+              [0.1, 0],
+              [0.17, 0.03],
+              [0.2, 0.1],
+              [0.17, 0.18],
+              [0.085, 0.235],
+              [0.08, 0.25],
+              [0.02, 0.28],
             ],
-            x < -1 ? 0x8d949a : 0xc9a24a,
+            c,
             {},
             'gloss',
+            28,
           );
-          kit.ball(0.024, IRON, 0, 0.32, 0);
+          kit.ball(0.02, IRON, 0, 0.29, 0, 'gloss');
+          for (const h of [0.06, 0.15]) fine.ring(0.19, 0.005, GILT, { y: h }, 'gloss', 6.284, 28);
           kit.tube(
             [
-              [0.16, 0.08, 0],
-              [0.26, 0.14, 0],
-              [0.29, 0.25, 0],
+              [0.17, 0.07, 0],
+              [0.25, 0.11, 0],
+              [0.28, 0.2, 0],
+              [0.32, 0.22, 0],
             ],
-            0.022,
-            x < -1 ? 0x8d949a : 0xc9a24a,
+            0.02,
+            c,
             'gloss',
+            14,
+            false,
+            8,
           );
           kit.tube(
             [
-              [-0.12, 0.24, 0],
-              [-0.08, 0.4, 0],
-              [0.08, 0.4, 0],
-              [0.12, 0.24, 0],
+              [-0.14, 0.2, 0],
+              [-0.12, 0.36, 0],
+              [0, 0.41, 0],
+              [0.12, 0.36, 0],
+              [0.14, 0.2, 0],
             ],
-            0.012,
+            0.011,
             IRON,
+            'gloss',
+            18,
+            false,
+            6,
           );
         });
-      for (let i = 0; i < 18; i++) {
-        const x = 0.6 + (i % 6) * 0.2,
-          z = front + 0.14 - Math.floor(i / 6) * 0.2;
-        fine.cyl(0.042, 0.034, 0.11, i < 11 ? 0xb8794a : 0xdfe9ea, x, top + 0.055, z, 12, 'gloss');
-        fine.ring(0.042, 0.004, 0xeef4f5, { x, y: top + 0.11, z }, 'gloss', 6.284, 12);
-      }
-      for (let i = 0; i < 4; i++) {
-        fine.cyl(
-          0.09,
-          0.09,
-          0.22,
-          [0xcdb58a, 0x8b5a2e, 0x6f8f4a, 0xb0432e][i]!,
-          -2.1 + i * 0.24,
-          1.72,
-          -1.6,
-          14,
-          'gloss',
+      for (let i = 0; i < 14; i++)
+        fine.in({ x: 0.4 + (i % 7) * 0.2, y: top, z: front + 0.12 - Math.floor(i / 7) * 0.2 }, () =>
+          teacup(fine, i < 9 ? 1 : 0),
         );
-        fine.cyl(0.092, 0.092, 0.03, IRON, -2.1 + i * 0.24, 1.84, -1.6, 14);
-      }
-      kit.box(2.2, 0.05, 0.3, WOOD, -1.7 + 0.35, 1.6, -1.62);
+      fine.in({ x: 2.1, y: top, z: front }, () => teaSet(fine));
+      // Bricks of tea in paper, and caddies.
+      for (let i = 0; i < 5; i++)
+        fine.cyl(
+          0.13,
+          0.13,
+          0.04,
+          i % 2 ? 0xe6d9b8 : 0xd9c79a,
+          -2.15,
+          top + 0.02 + i * 0.041,
+          front,
+          20,
+          'cloth',
+        );
     },
   };
-  kit.in(stallPlace(index, 1), () =>
-    fine.in(stallPlace(index, 1), () => {
-      shell(site, index, 1, name);
-      goods[id]!();
-      // A shelf of jars at the back, and the price.
-      kit.box(4.4, 0.05, 0.32, WOOD, 0, 1.25, -1.7);
-      for (let i = 0; i < 12; i++)
-        fine.cyl(
-          0.075,
-          0.075,
-          0.2,
-          PRODUCE[(i + index) % PRODUCE.length]!,
-          -2 + i * 0.36,
-          1.38,
-          -1.7,
-          10,
+  kit.in(stallPlace(index, 1), () => {
+    shell(site, index, 1, name);
+    goods[id]!();
+    // A shelf of jars at the back, and the price.
+    for (const y of [1.25, 1.85]) {
+      kit.box(4.4, 0.05, 0.32, WOOD, 0, y, -1.7, {}, 'wood');
+      for (let i = 0; i < 12; i++) {
+        const c = PRODUCE[(i + index + (y > 1.5 ? 2 : 0)) % PRODUCE.length]!;
+        fine.lathe(
+          [
+            [0.055, 0],
+            [0.085, 0.05],
+            [0.085, 0.14],
+            [0.05, 0.19],
+          ],
+          c,
+          { x: -2 + i * 0.36, y: y + 0.025, z: -1.7 },
           'gloss',
+          12,
         );
-      const price = FOODS[index]!;
-      fine.sign(
-        `price ${price.id}`,
-        (g, w, h) => {
-          g.fillStyle = '#23302b';
-          g.fillRect(0, 0, w, h);
-          g.strokeStyle = '#b98a50';
-          g.lineWidth = 12;
-          g.strokeRect(6, 6, w - 12, h - 12);
-          lettering(
-            g,
-            `${price.name}  $${price.price}`,
-            w / 2,
-            h / 2,
-            48,
-            w - 60,
-            '#fdf6df',
-            '#23302b',
-          );
-        },
-        1.2,
-        0.3,
-        { x: -1.75, y: 0.55, z: STALL.depth / 2 + 0.0 },
-      );
-    }),
-  );
+        fine.cyl(
+          0.052,
+          0.056,
+          0.03,
+          i % 2 ? RED : 0xe2d2a6,
+          -2 + i * 0.36,
+          y + 0.225,
+          -1.7,
+          12,
+          'cloth',
+        );
+      }
+    }
+    const price = FOODS[index]!;
+    fine.sign(
+      `price ${price.id}`,
+      (g, w, h) => {
+        g.fillStyle = '#2a120d';
+        g.fillRect(0, 0, w, h);
+        g.strokeStyle = '#b98a50';
+        g.lineWidth = 12;
+        g.strokeRect(6, 6, w - 12, h - 12);
+        lettering(
+          g,
+          `${price.name}  $${price.price}`,
+          w / 2,
+          h / 2,
+          48,
+          w - 60,
+          '#fdf6df',
+          '#120605',
+        );
+      },
+      1.2,
+      0.3,
+      { x: -1.75, y: 0.55, z: STALL.depth / 2 - 0.05 },
+    );
+  });
 }
 
 function gameStall(site: Site, id: string, name: string, index: number) {
   const { kit, fine } = site;
   const front = STALL.depth / 2 - 0.33;
   const open = id === 'striker' || id === 'hoops';
-  kit.in(stallPlace(index, -1), () =>
-    fine.in(stallPlace(index, -1), () => {
-      shell(site, index, -1, name, open);
-      // Prizes hung under the roof: what everyone is really playing for.
-      if (id !== 'striker')
-        for (let i = 0; i < 6; i++)
-          fine.in({ x: -2.1 + i * 0.84, y: 2.18, z: -1.5, ry: Math.PI + (i % 3) * 0.25 }, () =>
-            plush(
-              fine,
-              0.38,
-              [0xb47a45, 0xe58fb0, 0x79b4dd, 0xf0d070, 0xa98bd6, 0xf4f1ea][i]!,
-              CREAM,
-              [0xb47a45, 0xe58fb0, 0x79b4dd, 0xf0d070, 0xa98bd6, 0x23252b][i]!,
-            ),
-          );
-      if (id === 'balloons') {
-        kit.box(3.9, 1.5, 0.08, 0x2f5fa8, 0, 1.55, -1.72);
-        for (let i = 0; i < 5; i++) kit.box(3.9, 0.04, 0.1, CREAM, 0, 0.82 + i * 0.36, -1.7);
-      }
-      if (id === 'cans') {
-        kit.box(3.2, 0.95, 0.5, 0x3a6a4a, 0, 0.475, -1);
-        kit.box(3.4, 0.06, 0.6, WOOD, 0, 0.98, -1);
-        kit.box(4.6, 1.8, 0.05, 0x27324a, 0, 1.6, -1.8, {}, 'cloth');
-      }
-      if (id === 'rings') {
-        kit.box(3.4, 0.6, 1.5, 0x7b3f98, 0, 0.3, -0.75);
-        kit.box(3.5, 0.05, 1.6, CREAM, 0, 0.62, -0.75);
-      }
-      if (id === 'moles') {
-        kit.box(3.1, 0.75, 1.3, 0xd98a2b, 0, 0.375, -0.1);
-        kit.box(3.2, 0.06, 1.4, 0x5e8f3c, 0, 0.78, -0.1);
-      }
-      if (id === 'ducks') {
-        kit.box(3.9, 0.62, 1.9, 0x2b7fb8, 0, 0.31, -0.35);
-        for (const s of [-1, 1]) {
-          kit.box(3.96, 0.14, 0.1, CREAM, 0, 0.67, -0.35 + s * 0.95);
-          kit.box(0.1, 0.14, 1.96, CREAM, s * 1.93, 0.67, -0.35);
-        }
-      }
-      if (id === 'burja') {
-        // The cloth: six painted squares.
-        SIGNS.forEach((sign, i) =>
-          fine.sign(`sign ${sign}`, (g, w, h) => signFace(g, w, h, i), 0.62, 0.34, {
-            x: -1.24 + (i % 3) * 0.66 + 0.58,
-            y: 1.002,
-            z: front - 0.17 + (i < 3 ? -0.17 : 0.19),
-            rx: -Math.PI / 2,
-          }),
+  kit.in(stallPlace(index, -1), () => {
+    shell(site, index, -1, name, open);
+    // Prizes hung under the roof: what everyone is really playing for.
+    if (id !== 'striker')
+      for (let i = 0; i < 6; i++)
+        fine.in({ x: -2.1 + i * 0.84, y: 2.18, z: -1.5, ry: Math.PI + (i % 3) * 0.25 }, () =>
+          plush(
+            fine,
+            0.38,
+            [0xb47a45, 0xe58fb0, 0x79b4dd, 0xf0d070, 0xa98bd6, 0xf4f1ea][i]!,
+            CREAM,
+            [0xb47a45, 0xe58fb0, 0x79b4dd, 0xf0d070, 0xa98bd6, 0x23252b][i]!,
+          ),
         );
+    if (id === 'balloons') {
+      kit.box(3.9, 1.5, 0.08, 0x2f5fa8, 0, 1.55, -1.72);
+      for (let i = 0; i < 5; i++) kit.box(3.9, 0.04, 0.1, CREAM, 0, 0.82 + i * 0.36, -1.7);
+    }
+    if (id === 'cans') {
+      kit.box(3.2, 0.95, 0.5, 0x3a6a4a, 0, 0.475, -1);
+      kit.box(3.4, 0.06, 0.6, WOOD, 0, 0.98, -1);
+      kit.box(4.6, 1.8, 0.05, 0x27324a, 0, 1.6, -1.8, {}, 'cloth');
+    }
+    if (id === 'rings') {
+      kit.box(3.4, 0.6, 1.5, 0x7b3f98, 0, 0.3, -0.75);
+      kit.box(3.5, 0.05, 1.6, CREAM, 0, 0.62, -0.75);
+    }
+    if (id === 'moles') {
+      kit.box(3.1, 0.75, 1.3, 0xd98a2b, 0, 0.375, -0.1);
+      kit.box(3.2, 0.06, 1.4, 0x5e8f3c, 0, 0.78, -0.1);
+    }
+    if (id === 'ducks') {
+      kit.box(3.9, 0.62, 1.9, 0x2b7fb8, 0, 0.31, -0.35);
+      for (const s of [-1, 1]) {
+        kit.box(3.96, 0.14, 0.1, CREAM, 0, 0.67, -0.35 + s * 0.95);
+        kit.box(0.1, 0.14, 1.96, CREAM, s * 1.93, 0.67, -0.35);
       }
-    }),
-  );
+    }
+    if (id === 'hoohey') {
+      // The cloth: six painted squares.
+      SIGNS.forEach((sign, i) =>
+        fine.sign(`sign ${sign}`, (g, w, h) => signFace(g, w, h, i), 0.62, 0.34, {
+          x: -1.24 + (i % 3) * 0.66 + 0.58,
+          y: 1.002,
+          z: front - 0.17 + (i < 3 ? -0.17 : 0.19),
+          rx: -Math.PI / 2,
+        }),
+      );
+    }
+  });
 }
-/** One of langur burja's six signs, drawn big: a flag, a crown, a brick and three suits. */
+/** One of hoo hey how's six signs, brushed big: fish, prawn, crab, rooster, gourd and coin. */
 export function signFace(g: CanvasRenderingContext2D, w: number, h: number, index: number) {
-  g.fillStyle = index % 2 ? '#fbe8c0' : '#fff7e4';
+  g.fillStyle = index % 2 ? '#f6e3b8' : '#fff6e0';
   g.fillRect(0, 0, w, h);
-  g.strokeStyle = '#7a1c22';
-  g.lineWidth = 10;
-  g.strokeRect(6, 6, w - 12, h - 12);
-  const red = index === 0 || index === 1 || index === 2;
-  g.fillStyle = red ? '#cf1f2b' : '#1b1d24';
-  g.strokeStyle = g.fillStyle;
+  g.strokeStyle = '#8c1d18';
+  g.lineWidth = h * 0.05;
+  g.strokeRect(h * 0.05, h * 0.05, w - h * 0.1, h * 0.9);
+  const color = ['#1d5c8c', '#c8402a', '#a8231f', '#b5451c', '#3c7d3a', '#b8841c'][index]!;
+  g.fillStyle = g.strokeStyle = color;
+  g.lineCap = g.lineJoin = 'round';
   const x = w / 2,
     y = h / 2,
-    s = h * 0.34;
-  g.beginPath();
-  if (index === 0) {
-    g.fillRect(x - s, y - s, s * 0.14, s * 2);
-    g.moveTo(x - s * 0.86, y - s);
-    g.lineTo(x + s, y - s * 0.4);
-    g.lineTo(x - s * 0.86, y + s * 0.2);
+    s = h * 0.36;
+  const oval = (a: number, b: number, rx: number, ry: number, turn = 0) => {
+    g.beginPath();
+    g.ellipse(x + a * s, y + b * s, rx * s, ry * s, turn, 0, Math.PI * 2);
     g.fill();
-  } else if (index === 1) {
-    g.moveTo(x - s, y + s * 0.7);
-    for (const [a, b] of [
-      [-1, -0.6],
-      [-0.5, 0.1],
-      [0, -1],
-      [0.5, 0.1],
-      [1, -0.6],
-      [1, 0.7],
-    ] as const)
-      g.lineTo(x + a * s, y + b * s);
+  };
+  const shape = (...points: (readonly [number, number])[]) => {
+    g.beginPath();
+    points.forEach(([a, b], i) =>
+      i ? g.lineTo(x + a * s, y + b * s) : g.moveTo(x + a * s, y + b * s),
+    );
+    g.closePath();
     g.fill();
-  } else if (index === 2) {
-    g.moveTo(x, y - s);
-    g.lineTo(x + s * 0.72, y);
-    g.lineTo(x, y + s);
-    g.lineTo(x - s * 0.72, y);
-    g.fill();
-  } else {
-    const lobe = (a: number, b: number, r: number) => {
-      g.beginPath();
-      g.arc(x + a * s, y + b * s, r * s, 0, Math.PI * 2);
-      g.fill();
-    };
-    if (index === 3) {
-      // Paan: a heart.
-      g.fillStyle = '#cf1f2b';
-      lobe(-0.42, -0.3, 0.47);
-      lobe(0.42, -0.3, 0.47);
-      g.beginPath();
-      g.moveTo(x - s * 0.84, y - s * 0.05);
-      g.lineTo(x, y + s);
-      g.lineTo(x + s * 0.84, y - s * 0.05);
-      g.fill();
-    } else {
-      if (index === 4) {
-        lobe(-0.4, 0.2, 0.44);
-        lobe(0.4, 0.2, 0.44);
-        g.beginPath();
-        g.moveTo(x - s * 0.82, y + s * 0.02);
-        g.lineTo(x, y - s);
-        g.lineTo(x + s * 0.82, y + s * 0.02);
-        g.fill();
-      } else {
-        lobe(0, -0.5, 0.42);
-        lobe(-0.46, 0.18, 0.42);
-        lobe(0.46, 0.18, 0.42);
-      }
-      g.beginPath();
-      g.moveTo(x, y);
-      g.lineTo(x + s * 0.4, y + s);
-      g.lineTo(x - s * 0.4, y + s);
-      g.fill();
+  };
+  const stroke = (width: number, ...points: (readonly [number, number])[]) => {
+    g.lineWidth = width * s;
+    g.beginPath();
+    const [first, ...rest] = points;
+    g.moveTo(x + first![0] * s, y + first![1] * s);
+    for (let i = 0; i < rest.length; i += 2) {
+      const c = rest[i]!,
+        e = rest[i + 1] ?? c;
+      g.quadraticCurveTo(x + c[0] * s, y + c[1] * s, x + e[0] * s, y + e[1] * s);
     }
+    g.stroke();
+  };
+  const eye = (a: number, b: number, r = 0.09) => {
+    g.fillStyle = '#fff6e0';
+    oval(a, b, r, r);
+    g.fillStyle = '#17130f';
+    oval(a, b, r * 0.5, r * 0.5);
+    g.fillStyle = color;
+  };
+  if (index === 0) {
+    oval(0.1, 0, 1, 0.52);
+    shape([-0.7, 0], [-1.5, -0.62], [-1.25, 0], [-1.5, 0.62]);
+    shape([-0.2, -0.45], [0.25, -0.92], [0.5, -0.4]);
+    shape([-0.1, 0.45], [0.1, 0.85], [0.35, 0.42]);
+    g.strokeStyle = '#f6e3b8';
+    for (let r = 0; r < 3; r++)
+      for (let k = 0; k < 3; k++)
+        stroke(
+          0.05,
+          [-0.4 + k * 0.3, -0.28 + r * 0.24],
+          [-0.22 + k * 0.3, -0.16 + r * 0.24],
+          [-0.4 + k * 0.3, -0.04 + r * 0.24],
+        );
+    eye(0.76, -0.12, 0.12);
+  } else if (index === 1) {
+    for (let i = 0; i < 7; i++) {
+      const a = -0.5 + i * 0.44;
+      oval(
+        Math.cos(a) * 0.62 - 0.1,
+        Math.sin(a) * 0.62,
+        0.34 - i * 0.03,
+        0.27 - i * 0.022,
+        a + 1.57,
+      );
+      stroke(
+        0.05,
+        [Math.cos(a) * 0.4 - 0.1, Math.sin(a) * 0.4],
+        [Math.cos(a) * 0.1 - 0.1, Math.sin(a) * 0.2 + 0.1],
+      );
+    }
+    shape([-0.72, 0.4], [-1.25, 0.1], [-1.05, 0.5], [-1.3, 0.85], [-0.66, 0.66]);
+    stroke(0.05, [0.4, -0.6], [1.2, -1.2], [1.5, -0.2]);
+    stroke(0.05, [0.35, -0.6], [0.2, -1.2], [1.2, -1.05]);
+    eye(0.42, -0.5);
+  } else if (index === 2) {
+    oval(0, 0.12, 0.8, 0.52);
+    for (const e of [-1, 1]) {
+      for (let k = 0; k < 3; k++)
+        stroke(
+          0.1,
+          [e * 0.6, 0.15 + k * 0.17],
+          [e * 1.2, -0.05 + k * 0.25],
+          [e * 1.35, 0.55 + k * 0.2],
+        );
+      stroke(0.14, [e * 0.6, -0.15], [e * 1.2, -0.25], [e * 1.05, -0.65]);
+      oval(e * 1, -0.82, 0.3, 0.22, e * -0.8);
+      g.fillStyle = '#fff6e0';
+      shape([e * 0.95, -1.15], [e * 1.02, -0.8], [e * 1.2, -1.05]);
+      g.fillStyle = color;
+      stroke(0.06, [e * 0.22, -0.3], [e * 0.24, -0.5]);
+      eye(e * 0.24, -0.56, 0.11);
+    }
+  } else if (index === 3) {
+    oval(-0.05, 0.2, 0.62, 0.46, -0.25);
+    oval(0.5, -0.38, 0.27, 0.3);
+    shape([0.05, 0], [0.3, -0.6], [0.75, -0.3], [0.5, 0.35]);
+    for (let k = 0; k < 4; k++)
+      stroke(
+        0.13,
+        [-0.5, 0.1],
+        [-1 - k * 0.06, -0.9 + k * 0.3],
+        [-1.25 + k * 0.04, -0.2 + k * 0.25],
+      );
+    g.fillStyle = '#c8201a';
+    for (const [a, b] of [
+      [0.36, -0.72],
+      [0.52, -0.8],
+      [0.67, -0.7],
+      [0.72, -0.08],
+    ] as const)
+      oval(a, b, 0.11, 0.14);
+    g.fillStyle = '#d99a1c';
+    shape([0.72, -0.48], [1.02, -0.35], [0.72, -0.26]);
+    g.strokeStyle = '#d99a1c';
+    for (const a of [-0.1, 0.15]) {
+      stroke(0.07, [a, 0.6], [a, 0.95]);
+      stroke(0.06, [a - 0.14, 1], [a, 0.92], [a + 0.18, 1]);
+    }
+    eye(0.56, -0.42);
+  } else if (index === 4) {
+    oval(0, 0.45, 0.6, 0.55);
+    oval(0, -0.32, 0.37, 0.36);
+    stroke(0.09, [0, -0.65], [0.05, -1], [0.3, -1.02]);
+    g.fillStyle = '#c8201a';
+    g.fillRect(x - 0.42 * s, y - 0.06 * s, 0.84 * s, 0.14 * s);
+    g.strokeStyle = '#c8201a';
+    stroke(0.06, [0.36, 0], [0.8, 0.1], [0.78, 0.6]);
+    g.fillStyle = '#8dbb6a';
+    oval(-0.2, 0.3, 0.1, 0.22, 0.4);
+  } else {
+    oval(0, 0, 0.92, 0.92);
+    g.strokeStyle = '#fff0c0';
+    g.lineWidth = 0.06 * s;
+    g.beginPath();
+    g.arc(x, y, 0.78 * s, 0, Math.PI * 2);
+    g.stroke();
+    g.fillStyle = '#fff6e0';
+    g.fillRect(x - 0.24 * s, y - 0.24 * s, 0.48 * s, 0.48 * s);
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.font = `${0.38 * s}px serif`;
+    [...'招财进宝'].forEach((c, i) =>
+      g.fillText(c, x + [0, 0, 0.5, -0.5][i]! * s, y + [-0.5, 0.52, 0, 0][i]! * s),
+    );
   }
 }
 
 function prizeStall({ kit, fine, solid }: Site) {
   const { x, z } = PRIZE_STALL;
-  kit.in({ x, z }, () =>
-    fine.in({ x, z }, () => {
-      kit.box(6, 0.95, 0.7, PURPLE, 0, 0.475, 1.65);
-      kit.box(6.2, 0.07, 0.9, GOLD, 0, 0.98, 1.65, {}, 'gloss');
-      kit.box(6, 2.9, 0.08, 0x3a2360, 0, 1.45, -1.9);
-      for (const s of [-1, 1]) kit.box(0.08, 2.9, 3.6, 0x4c2f7d, s * 3, 1.45, -0.1);
-      kit.canopy(6.8, 4.8, 1.1, [PURPLE, 0xf7d774], 2.9);
-      kit.marquee('PRIZES', board('PRIZES', '#5d3292'), 4.6, 1.15, { y: 3.75, z: 2.5 }, 0.27);
-      for (let shelf = 0; shelf < 3; shelf++) {
-        kit.box(5.8, 0.05, 0.6, WOOD, 0, 0.75 + shelf * 0.72, -1.5);
-        for (let i = 0; i < 8; i++) {
-          const c = [0xb47a45, 0xf4f1ea, 0xe58fb0, 0x79b4dd, 0xf0d070][(i + shelf * 2) % 5]!;
-          fine.in({ x: -2.5 + i * 0.71, y: 0.78 + shelf * 0.72, z: -1.45, ry: Math.PI }, () =>
-            plush(fine, i % 3 === 1 ? 0.6 : 0.42, c, CREAM, c === 0xf4f1ea ? 0x23252b : c),
-          );
-        }
-      }
-      for (let i = 0; i < 7; i++) {
-        balloon(
-          fine,
-          2.3 + Math.cos(i * 0.9) * 0.3,
-          2.95 + (i % 3) * 0.24,
-          1.9 + Math.sin(i * 0.9) * 0.3,
-          FLAGS[i]!,
-        );
-        fine.bar(
-          [2.3, 1, 1.7],
-          [2.3 + Math.cos(i * 0.9) * 0.3, 2.95 + (i % 3) * 0.24, 1.9 + Math.sin(i * 0.9) * 0.3],
-          0.004,
-          CREAM,
-          'matt',
-          3,
+  kit.in({ x, z }, () => {
+    kit.box(6, 0.95, 0.7, LACQUER, 0, 0.475, 1.65, {}, 'gloss');
+    kit.box(6.2, 0.07, 0.9, GOLD, 0, 0.98, 1.65, {}, 'gloss');
+    kit.box(6, 2.9, 0.08, 0x5b3420, 0, 1.45, -1.9, {}, 'wood');
+    for (const s of [-1, 1]) kit.box(0.08, 2.9, 3.6, 0x5b3420, s * 3, 1.45, -0.1, {}, 'wood');
+    kit.canopy(6.8, 4.8, 1.2, [GLAZE, LACQUER], 2.9);
+    for (const a of [-1, 1])
+      for (const b of [-1, 1]) column(kit, a * 2.95, b * 1.75 - 0.05, 2.9, 0.1);
+    kit.marquee('PRIZES', board('PRIZES', '#5c1410'), 4.6, 1.15, { y: 3.75, z: 2.5 }, 0.27);
+    for (let shelf = 0; shelf < 3; shelf++) {
+      kit.box(5.8, 0.05, 0.6, WOOD, 0, 0.75 + shelf * 0.72, -1.5);
+      for (let i = 0; i < 8; i++) {
+        const c = [0xb47a45, 0xf4f1ea, 0xe58fb0, 0x79b4dd, 0xf0d070][(i + shelf * 2) % 5]!;
+        fine.in({ x: -2.5 + i * 0.71, y: 0.78 + shelf * 0.72, z: -1.45, ry: Math.PI }, () =>
+          plush(fine, i % 3 === 1 ? 0.6 : 0.42, c, CREAM, c === 0xf4f1ea ? 0x23252b : c),
         );
       }
-      kit.bulb(-1.6, 2.6, 0.6, 0xffc980, 0, 0.4);
-      kit.bulb(1.6, 2.6, 0.6, 0xffc980, 0, 0.4);
-    }),
-  );
+    }
+    for (let i = 0; i < 7; i++) {
+      balloon(
+        fine,
+        2.3 + Math.cos(i * 0.9) * 0.3,
+        2.95 + (i % 3) * 0.24,
+        1.9 + Math.sin(i * 0.9) * 0.3,
+        FLAGS[i]!,
+      );
+      fine.bar(
+        [2.3, 1, 1.7],
+        [2.3 + Math.cos(i * 0.9) * 0.3, 2.95 + (i % 3) * 0.24, 1.9 + Math.sin(i * 0.9) * 0.3],
+        0.004,
+        CREAM,
+        'matt',
+        3,
+      );
+    }
+    kit.bulb(-1.6, 2.6, 0.6, 0xffc980, 0, 0.4);
+    kit.bulb(1.6, 2.6, 0.6, 0xffc980, 0, 0.4);
+  });
   solid(x, z + 0.05, 6.2, 4.1);
 }
 function rocketStall({ kit, fine, solid }: Site) {
   const { x, z } = ROCKET_STALL;
-  kit.in({ x, z }, () =>
-    fine.in({ x, z }, () => {
-      kit.box(4.6, 0.95, 0.7, 0x1d2a55, 0, 0.475, 1.65);
-      kit.box(4.8, 0.07, 0.9, RED, 0, 0.98, 1.65);
-      kit.box(4.6, 2.8, 0.08, 0x141d3d, 0, 1.4, -1.6);
-      kit.canopy(5.4, 4.4, 1, [0x1d2a55, 0xf2c14b], 2.85);
-      for (const a of [-1, 1])
-        for (const b of [-1, 1]) kit.cyl(0.05, 0.05, 2.85, CREAM, a * 2.25, 1.42, b * 1.7, 8);
-      kit.marquee('FIREWORKS', board('FIREWORKS', '#1d2a55'), 4, 1, { y: 3.6, z: 2.35 }, 0.27);
-      for (let i = 0; i < 22; i++) {
-        const c = FLAGS[i % 7]!;
-        fine.in(
-          { x: -1.9 + (i % 11) * 0.36, y: 1.02, z: 1.5 + Math.floor(i / 11) * 0.28, rx: -0.12 },
-          () => {
-            fine.cyl(0.035, 0.035, 0.26, c, 0, 0.3, 0, 10);
-            fine.cyl(0.002, 0.045, 0.1, i % 2 ? GOLD : CREAM, 0, 0.48, 0, 10);
-            fine.cyl(0.006, 0.006, 0.5, 0xcfae78, 0.036, 0.22, 0, 5);
-          },
-        );
-      }
-      for (let i = 0; i < 9; i++)
-        fine.box(
-          0.36,
-          0.26,
-          0.26,
-          FLAGS[(i + 2) % 7]!,
-          -1.7 + (i % 5) * 0.8,
-          0.15 + (i > 4 ? 0.27 : 0),
-          -1.1,
-        );
-    }),
-  );
+  kit.in({ x, z }, () => {
+    kit.box(4.6, 0.95, 0.7, LACQUER, 0, 0.475, 1.65, {}, 'gloss');
+    kit.box(4.8, 0.07, 0.9, RED, 0, 0.98, 1.65);
+    kit.box(4.6, 2.8, 0.08, 0x5b3420, 0, 1.4, -1.6, {}, 'wood');
+    kit.canopy(5.4, 4.4, 1.1, [0x2c5a86, LACQUER], 2.85);
+    for (const a of [-1, 1]) for (const b of [-1, 1]) column(kit, a * 2.25, b * 1.7, 2.85, 0.09);
+    kit.marquee('FIREWORKS', board('FIREWORKS', '#5c1410'), 4, 1, { y: 3.6, z: 2.35 }, 0.27);
+    for (let i = 0; i < 22; i++) {
+      const c = FLAGS[i % 7]!;
+      fine.in(
+        { x: -1.9 + (i % 11) * 0.36, y: 1.02, z: 1.5 + Math.floor(i / 11) * 0.28, rx: -0.12 },
+        () => {
+          fine.cyl(0.035, 0.035, 0.26, c, 0, 0.3, 0, 10);
+          fine.cyl(0.002, 0.045, 0.1, i % 2 ? GOLD : CREAM, 0, 0.48, 0, 10);
+          fine.cyl(0.006, 0.006, 0.5, 0xcfae78, 0.036, 0.22, 0, 5);
+        },
+      );
+    }
+    for (let i = 0; i < 9; i++)
+      fine.box(
+        0.36,
+        0.26,
+        0.26,
+        FLAGS[(i + 2) % 7]!,
+        -1.7 + (i % 5) * 0.8,
+        0.15 + (i > 4 ? 0.27 : 0),
+        -1.1,
+      );
+  });
   solid(x, z + 0.2, 4.8, 3.9);
 }
 
@@ -1381,7 +1657,7 @@ function flowerBed(kit: Kit, x: number, z: number, r: number, seed: number) {
     kit.cyl(0.004, 0.07, h, 0x4c8a3a, px, 0.1 + h / 2, pz, 4);
     kit.bead(
       0.055,
-      [0xf59a18, 0xf2700f, 0xf7d117, 0xe0455c, 0xfff3e0][Math.floor((q / r) * 5)]!,
+      [0xf7d6e0, 0xf08fb0, 0xd8486e, 0xb8263f, 0xf4c9d6][Math.floor((q / r) * 5)]!,
       px,
       0.12 + h,
       pz,
@@ -1407,7 +1683,7 @@ function plaza(site: Site) {
     ],
     stone,
     {},
-    'matt',
+    'stone',
     48,
   );
   const bowl = (r: number, y: number) =>
@@ -1423,7 +1699,7 @@ function plaza(site: Site) {
       ],
       stone,
       {},
-      'matt',
+      'stone',
       32,
     );
   kit.lathe(
@@ -1436,7 +1712,7 @@ function plaza(site: Site) {
     ],
     shade,
     {},
-    'matt',
+    'stone',
     20,
   );
   bowl(2.4, 1.75);
@@ -1481,18 +1757,16 @@ function plaza(site: Site) {
     const a = (i / 6) * Math.PI * 2 + Math.PI / 6;
     const x = Math.cos(a) * 16.4,
       z = Math.sin(a) * 16.4;
-    lampPost(kit, x, z, 4.6);
-    solid(x, z, 0.3, 0.3);
+    lanternPost(site, x, z);
     const b = a + Math.PI / 3;
-    kit.string([x, 4.6, z], [Math.cos(b) * 16.4, 4.6, Math.sin(b) * 16.4], 1, LAMPS);
-    kit.bunting([x, 4.2, z], [Math.cos(b) * 16.4, 4.2, Math.sin(b) * 16.4], 1.1, FLAGS);
+    lanternLine(kit, [x, 3.5, z], [Math.cos(b) * 16.4, 3.5, Math.sin(b) * 16.4], 0.7, 7, 0.4);
   }
 }
 
 function park(site: Site) {
   const { kit, fine, solid } = site;
   kit.in({ x: -74, z: -20.5 }, () => {
-    kit.marquee('CHILDRENS PARK', board("CHILDREN'S PARK", '#2f8a46'), 5.2, 1.3, { y: 3.3 }, 0.3);
+    kit.marquee("CHILDREN'S PARK", board("CHILDREN'S PARK", '#1c4a34'), 5.2, 1.3, { y: 3.3 }, 0.3);
     for (const s of [-1, 1]) kit.cyl(0.09, 0.11, 3.9, 0xf07c26, s * 2.8, 1.95, 0, 10);
   });
   for (const s of [-1, 1]) solid(-74 + s * 2.8, -20.5, 0.3, 0.3);
@@ -1635,7 +1909,6 @@ function foodCourt(site: Site) {
     for (let i = 0; i < 6; i++) {
       const x = -82 + i * 9.4 + row * 3,
         z = 22 + row * 10.5;
-      const colors = STALL_COLORS[(i + row * 3) % STALL_COLORS.length]!;
       kit.in({ x, z }, () => {
         // A long table with a bench each side, under an umbrella.
         kit.box(2.3, 0.05, 0.8, 0xb77f49, 0, 0.75, 0);
@@ -1646,53 +1919,78 @@ function foodCourt(site: Site) {
             kit.box(0.06, 0.45, 0.24, 0x7c5230, e * 0.85, 0.22, s * 0.82);
           }
         }
-        kit.cyl(0.03, 0.03, 2.7, CREAM, 0, 1.35, 0, 8);
+        // An oiled-paper umbrella: ribs, a painted ring of plum blossom, a bamboo pole.
+        const paper = [0xb8261f, 0xe0a13a, 0x2f7d62, 0xd98aa6][(i + row * 2) % 4]!;
+        kit.cyl(0.03, 0.03, 2.8, BAMBOO, 0, 1.4, 0, 8, 'wood');
         kit.lathe(
           [
-            [1.75, 2.28],
-            [1.1, 2.52],
-            [0.4, 2.78],
-            [0.02, 2.9],
+            [1.8, 2.2],
+            [1.3, 2.4],
+            [1.22, 2.43],
+            [0.7, 2.62],
+            [0.12, 2.82],
+            [0.02, 2.86],
           ],
-          (px, _y, pz) =>
-            Math.floor((Math.atan2(pz, px) / Math.PI) * 5 + 5) % 2 ? colors[0] : colors[1],
+          (px, _y, pz) => {
+            const q = Math.hypot(px, pz);
+            return q > 1.12 && q < 1.5 ? 0xf4e4c0 : paper;
+          },
           {},
           'cloth',
-          20,
+          24,
         );
-        for (let k = 0; k < 10; k++) {
-          const a = (k / 10) * 6.283,
-            b = ((k + 1) / 10) * 6.283;
-          kit.scallop(
-            [Math.cos(a) * 1.75, 2.28, Math.sin(a) * 1.75],
-            [Math.cos(b) * 1.75, 2.28, Math.sin(b) * 1.75],
-            0.2,
-            colors[k % 2]!,
+        for (let k = 0; k < 24; k++) {
+          const a = (k / 24) * 6.283;
+          fine.bar(
+            [Math.cos(a) * 1.78, 2.18, Math.sin(a) * 1.78],
+            [Math.cos(a) * 0.1, 2.8, Math.sin(a) * 0.1],
+            0.008,
+            BAMBOO,
+            'wood',
+            4,
           );
-          kit.bulb(Math.cos(a) * 1.7, 2.3, Math.sin(a) * 1.7, 0xffd27a, (k % 4) / 4, 0.11);
+          if (k % 2)
+            fine.bar(
+              [Math.cos(a) * 0.95, 2.48, Math.sin(a) * 0.95],
+              [0, 2.1, 0],
+              0.007,
+              BAMBOO,
+              'wood',
+              4,
+            );
         }
+        kit.ball(0.05, GILT, 0, 2.9, 0, 'gloss');
+        for (let k = 0; k < 4; k++)
+          lantern(
+            kit,
+            Math.cos(k * 1.571 + 0.8) * 1.6,
+            2.24,
+            Math.sin(k * 1.571 + 0.8) * 1.6,
+            0.26,
+            undefined,
+            0.05,
+          );
         // What people are in the middle of eating.
-        fine.in({ x: -0.6, y: 0.78, z: 0.2 }, () => {
-          leafPlate(fine, 0.11);
-          for (let k = 0; k < 4; k++)
-            momo(fine, Math.cos(k * 1.6) * 0.05, 0.007, Math.sin(k * 1.6) * 0.05);
-        });
+        fine.in({ x: -0.6, y: 0.78, z: 0.2 }, () => noodleBowl(fine, 0.7));
         fine.in({ x: 0.55, y: 0.78, z: -0.2 }, () => {
-          leafPlate(fine, 0.11);
-          for (let k = 0; k < 3; k++) jalebi(fine, k * 0.04 - 0.04, 0.008 + k * 0.006, 0, k);
+          basket(fine, 0.15, 0.06);
+          for (let k = 0; k < 5; k++)
+            soupDumpling(
+              fine,
+              Math.cos(k * 1.2566) * 0.08,
+              0.03,
+              Math.sin(k * 1.2566) * 0.08,
+              0.034,
+            );
         });
-        for (const [px, pz] of [
-          [0.2, 0.25],
-          [-0.25, -0.24],
-        ] as const)
-          fine.cyl(0.034, 0.028, 0.09, 0xb8794a, px, 0.82, pz, 10, 'gloss');
+        fine.in({ x: 0.05, y: 0.78, z: 0 }, () => teaSet(fine));
       });
       solid(x, z, 2.3, 1.9, 0.8);
       for (const s of [-1, 1])
         for (const e of [-0.6, 0.6])
           site.seats.push({ x: x + e, z: z + s * 0.82, angle: s > 0 ? 0 : Math.PI, table: true });
     }
-  // Bins, shaped like open-mouthed frogs, because children feed them.
+  // Bins shaped like open-mouthed toads, for luck, because children feed them.
   for (const [x, z] of [
     [-60, 28],
     [-34, 26],
@@ -1728,8 +2026,8 @@ function photoWall({ kit, fine, solid }: Site) {
       );
     for (let i = 0; i <= 5; i++)
       kit.cyl(0.11, 0.13, 5, DARKWOOD, -width / 2 + (i / 5) * width, 2.5, -0.32, 8);
-    kit.canopy(width + 1.2, 2.4, 0.6, [TEAL, CREAM], 4.95);
-    kit.marquee('PHOTO WALL', board('PHOTO WALL', '#1b7f78'), 6.4, 1.1, { y: 5.85, z: 1.05 }, 0.28);
+    kit.canopy(width + 1.2, 2.4, 0.8, [GREENTILE, LACQUER], 4.95);
+    kit.marquee('PHOTO WALL', board('PHOTO WALL', '#5c1410'), 6.4, 1.1, { y: 5.85, z: 1.05 }, 0.28);
     for (let i = 0; i < 12; i++) {
       const px = -width / 2 + ((i + 0.5) / 12) * width;
       kit.cyl(0.03, 0.12, 0.2, IRON, px, 4.72, 0.75, 8, 'matt', { rx: -0.6 });
@@ -1750,25 +2048,43 @@ function photoWall({ kit, fine, solid }: Site) {
       'backdrop',
       (g, w, h) => {
         const sky = g.createLinearGradient(0, 0, 0, h);
-        sky.addColorStop(0, '#3d6fc2');
-        sky.addColorStop(0.55, '#f7b26a');
+        sky.addColorStop(0, '#e9d7ac');
+        sky.addColorStop(0.55, '#f3e3bf');
         sky.addColorStop(1, '#f9d9a0');
         g.fillStyle = sky;
         g.fillRect(0, 0, w, h);
-        for (const [color, base, tall, step] of [
-          ['#e8eef6', 0.62, 0.42, 90],
-          ['#6d86ad', 0.72, 0.24, 64],
-          ['#3f7a52', 0.88, 0.14, 120],
-        ] as const) {
-          g.fillStyle = color;
+        // Mountains in ink, one behind another in the mist, a red sun and a pagoda.
+        g.fillStyle = '#d8402a';
+        g.beginPath();
+        g.arc(w * 0.7, h * 0.24, h * 0.09, 0, Math.PI * 2);
+        g.fill();
+        for (let layer = 0; layer < 5; layer++) {
+          const base = 0.5 + layer * 0.1;
+          const mist = g.createLinearGradient(0, h * (base - 0.28), 0, h * (base + 0.12));
+          const tone = 150 - layer * 26;
+          mist.addColorStop(0, `rgba(${tone - 20},${tone},${tone + 6},.92)`);
+          mist.addColorStop(1, 'rgba(240,226,196,.5)');
+          g.fillStyle = mist;
           g.beginPath();
           g.moveTo(0, h);
-          for (let px = 0; px <= w + step; px += step / 2)
-            g.lineTo(
-              px,
-              h * (base - ((px / (step / 2)) % 2 ? tall : tall * 0.3) * (0.7 + 0.3 * Math.sin(px))),
-            );
+          for (let px = 0; px <= w; px += 4) {
+            const t = px / w;
+            const peak =
+              Math.abs(Math.sin(t * (5 + layer * 1.7) + layer * 2.1)) ** 1.6 * 0.2 +
+              Math.sin(t * 31 + layer) * 0.012;
+            g.lineTo(px, h * (base - peak));
+          }
           g.lineTo(w, h);
+          g.fill();
+        }
+        g.fillStyle = '#3a2420';
+        for (let i = 0; i < 6; i++) {
+          const wide = 0.1 - i * 0.012,
+            y = h * (0.8 - i * 0.055);
+          g.fillRect(w * 0.24 - wide * w * 0.3, y, wide * w * 0.6, h * 0.055);
+          g.beginPath();
+          g.moveTo(w * 0.24 - wide * w * 0.8, y + 4);
+          g.quadraticCurveTo(w * 0.24, y - h * 0.045, w * 0.24 + wide * w * 0.8, y + 4);
           g.fill();
         }
       },
@@ -1813,118 +2129,160 @@ function photoWall({ kit, fine, solid }: Site) {
 function stage({ kit, fine, solid, city }: Site) {
   const { x, z, width: w, depth: d, height: h } = STAGE;
   kit.in({ x, z }, () => {
-    kit.box(w, h, d, 0x2c2436, 0, h / 2, 0);
-    kit.box(w, 0.05, d, 0x6d4a30, 0, h + 0.02, 0);
-    for (let i = 0; i < 14; i++)
-      kit.scallop(
-        [-w / 2 + (i / 14) * w, h, d / 2 + 0.02],
-        [-w / 2 + ((i + 1) / 14) * w, h, d / 2 + 0.02],
-        0.8,
-        i % 2 ? GOLD : RED,
+    kit.box(w, h, d, GRANITE, 0, h / 2, 0, {}, 'stone');
+    kit.box(w + 0.2, 0.16, d + 0.2, 0xcfc8b8, 0, h - 0.06, 0, {}, 'stone');
+    kit.box(w - 0.4, 0.05, d - 0.4, 0x7d4a2c, 0, h + 0.02, 0, {}, 'wood');
+    kit.box(w * 0.55, 0.02, d * 0.6, 0x9c1f1a, 0, h + 0.05, 0.8, {}, 'cloth');
+    for (let i = 0; i < 7; i++) {
+      kit.box(
+        1.7,
+        0.66,
+        0.05,
+        0x8f8a7c,
+        -w / 2 + 1.05 + i * 2.15,
+        h * 0.48,
+        d / 2 + 0.01,
+        {},
+        'stone',
       );
-    // Truss: four towers and a grid on top with lights.
-    const truss = (a: [number, number, number], b: [number, number, number]) => {
-      const along = new THREE.Vector3(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
-      const n = Math.max(2, Math.round(along.length() / 0.7));
-      const p = 0.17;
-      const off: [number, number, number][] =
-        Math.abs(along.y) > 1
-          ? [
-              [p, 0, p],
-              [-p, 0, p],
-              [-p, 0, -p],
-              [p, 0, -p],
-            ]
-          : Math.abs(along.x) > 1
-            ? [
-                [0, p, p],
-                [0, -p, p],
-                [0, -p, -p],
-                [0, p, -p],
-              ]
-            : [
-                [p, p, 0],
-                [-p, p, 0],
-                [-p, -p, 0],
-                [p, -p, 0],
-              ];
-      const on = (t: number, o: [number, number, number]): [number, number, number] => [
-        a[0] + along.x * t + o[0],
-        a[1] + along.y * t + o[1],
-        a[2] + along.z * t + o[2],
-      ];
-      off.forEach((o, k) => {
-        kit.bar(on(0, o), on(1, o), 0.022, STEEL, 'gloss', 5);
-        for (let i = 0; i < n; i++)
-          kit.bar(on(i / n, o), on((i + 1) / n, off[(k + 1) % 4]!), 0.011, STEEL, 'gloss', 4);
-      });
-    };
-    const top = 6.8;
-    for (const a of [-1, 1])
-      for (const b of [-1, 1])
-        truss([(a * w) / 2, 0, (b * d) / 2], [(a * w) / 2, top, (b * d) / 2]);
-    for (const b of [-1, 1]) truss([-w / 2, top, (b * d) / 2], [w / 2, top, (b * d) / 2]);
-    for (const a of [-1, 1]) truss([(a * w) / 2, top, -d / 2], [(a * w) / 2, top, d / 2]);
-    for (let i = 0; i < 9; i++) {
-      const px = -w / 2 + ((i + 0.5) / 9) * w;
-      const c = [0xff5a6e, 0x5ac8ff, 0xffd257, 0xb07bff, 0x6dffa0][i % 5]!;
-      kit.cyl(0.1, 0.16, 0.34, 0x17191e, px, top - 0.35, d / 2, 10, 'matt', { rx: 0.7 });
-      kit.cyl(0.14, 0.14, 0.02, c, px, top - 0.48, d / 2 + 0.11, 12, 'glow', { rx: 0.7 });
-      kit.bulb(px, top - 0.5, d / 2 + 0.13, c, (i % 3) / 3, 0.45);
+      fine.ring(
+        0.24,
+        0.03,
+        0xcfc8b8,
+        { x: -w / 2 + 1.05 + i * 2.15, y: h * 0.48, z: d / 2 + 0.04, rx: Math.PI / 2 },
+        'stone',
+        6.284,
+        22,
+      );
     }
-    kit.box(w - 0.6, 4.6, 0.1, 0x1a1428, 0, h + 2.4, -d / 2 + 0.3);
+    // A theatre's own roof on four great columns, the back closed by a painted screen.
+    kit.in({ y: h }, () => {
+      for (const a of [-1, 1])
+        for (const b of [-1, 1]) column(kit, a * (w / 2 - 0.5), b * (d / 2 - 0.5), 5.6, 0.26);
+      for (const a of [-1, 1]) column(kit, a * (w / 2 - 4), -d / 2 + 0.5, 5.6, 0.2);
+      brackets(kit, w - 0.6, 5.3, d / 2 - 0.5, 0.6);
+      for (const e of [-1, 1])
+        kit.in({ ry: (e * Math.PI) / 2 }, () => brackets(kit, d - 0.6, 5.3, w / 2 - 0.5, 0.6));
+      roof(kit, w + 3.2, d + 3.2, 5.85, 3.3, { tile: GLAZE });
+      kit.marquee(
+        'stage name',
+        board('LANTERN OPERA', '#16305e', '#f3d27a', '#0a1630', '灯城大戏台'),
+        6.4,
+        1.6,
+        { y: 6.5, z: d / 2 + 1.1, rx: 0.1 },
+        0.28,
+      );
+      for (let i = 0; i < 6; i++)
+        lantern(kit, -w / 2 + 1.2 + i * ((w - 2.4) / 5), 5.5, d / 2 + 0.55, 0.72);
+      // Silk swags across the front.
+      for (let i = 0; i < 8; i++)
+        kit.scallop(
+          [-w / 2 + 0.7 + (i / 8) * (w - 1.4), 4.72, d / 2 - 0.42],
+          [-w / 2 + 0.7 + ((i + 1) / 8) * (w - 1.4), 4.72, d / 2 - 0.42],
+          0.75,
+          i % 2 ? GILT : LACQUER,
+        );
+    });
+    for (const s of [-1, 1])
+      kit.in({ x: s * (w / 2 - 2.2), y: h, z: -d / 2 + 0.55 }, () =>
+        lattice(kit, 3, 4.6, 0, 0, 0, { fine }),
+      );
     kit.sign(
       'stage',
       (g, sw, sh) => {
-        g.fillStyle = '#1a1230';
+        const glow = g.createRadialGradient(sw / 2, sh / 2, 20, sw / 2, sh / 2, sw * 0.6);
+        glow.addColorStop(0, '#d8402a');
+        glow.addColorStop(1, '#6d120f');
+        g.fillStyle = glow;
         g.fillRect(0, 0, sw, sh);
-        for (let i = 0; i < 18; i++) {
-          g.fillStyle = `hsl(${i * 20} 85% 58% / .8)`;
-          g.beginPath();
-          g.moveTo(sw / 2, sh);
-          g.lineTo((i / 18) * sw * 1.6 - sw * 0.3, -10);
-          g.lineTo(((i + 0.5) / 18) * sw * 1.6 - sw * 0.3, -10);
-          g.fill();
-        }
-        lettering(g, 'MELA', sw / 2, sh * 0.42, 150, sw - 40, '#fff4cf', '#7a1457');
-        lettering(g, 'LIVE TONIGHT', sw / 2, sh * 0.76, 54, sw - 80, '#ffd257', '#7a1457');
+        // Clouds in gilt, row over row, and a round moon with the theatre's name.
+        g.strokeStyle = 'rgba(243,205,110,.55)';
+        g.lineWidth = 3;
+        for (let r = 0; r < 9; r++)
+          for (let c = -1; c < 13; c++)
+            for (const q of [0.5, 0.34, 0.18]) {
+              g.beginPath();
+              g.arc((c + (r % 2) * 0.5) * (sw / 11), sh - r * 20 + 10, q * (sw / 11), Math.PI, 0);
+              g.stroke();
+            }
+        g.fillStyle = '#f3cd6e';
+        g.beginPath();
+        g.arc(sw / 2, sh * 0.44, sh * 0.34, 0, Math.PI * 2);
+        g.fill();
+        g.fillStyle = '#8c1a14';
+        g.textAlign = 'center';
+        g.textBaseline = 'middle';
+        g.font = `${sh * 0.42}px "Kaiti SC", KaiTi, "Noto Serif CJK SC", "Songti SC", SimSun, serif`;
+        g.fillText('戏', sw / 2, sh * 0.45);
       },
-      9,
-      4.4,
-      { y: h + 2.4, z: -d / 2 + 0.37 },
+      7,
+      4.5,
+      { y: h + 2.4, z: -d / 2 + 0.62 },
       2,
     );
-    for (const s of [-1, 1]) {
-      for (let k = 0; k < 3; k++) {
-        kit.box(1.3, 1.25, 1, 0x15171b, s * (w / 2 + 1.1), 0.65 + k * 1.28, d / 2 - 0.6);
-        for (const e of [-0.28, 0.28])
-          kit.cyl(
-            0.24,
-            0.26,
-            0.05,
-            0x2b2f36,
-            s * (w / 2 + 1.1) + e,
-            0.65 + k * 1.28,
-            d / 2 - 0.09,
-            16,
-            'gloss',
-            { rx: Math.PI / 2 },
-          );
-      }
-    }
-    // Drums, a harmonium and two microphones.
-    for (const [px, pz, r, c] of [
-      [-2.6, -0.6, 0.3, 0xb5643a],
-      [-1.9, -0.4, 0.22, SILVER],
-      [-3.3, -0.4, 0.26, RED],
+    // Drums on stands, a hanging gong, a zither on its table and two microphones.
+    for (const [px, pz, r] of [
+      [-3.2, -1.2, 0.42],
+      [-4.3, -0.9, 0.32],
     ] as const) {
-      kit.cyl(r, r * 0.86, r * 1.7, c, px, h + r * 0.9, pz, 18, 'gloss');
-      kit.cyl(r * 0.95, r * 0.95, 0.02, CREAM, px, h + r * 1.76, pz, 18);
-      kit.cyl(r * 0.38, r * 0.38, 0.022, 0x1b1b1b, px, h + r * 1.77, pz, 14);
+      kit.lathe(
+        [
+          [r * 0.86, 0],
+          [r, r * 0.55],
+          [r * 0.86, r * 1.1],
+        ],
+        LACQUER,
+        { x: px, y: h + 0.5, z: pz },
+        'gloss',
+        22,
+      );
+      kit.cyl(r * 0.85, r * 0.85, 0.02, 0xe9d8b4, px, h + 0.5 + r * 1.1, pz, 22);
+      for (let i = 0; i < 18; i++)
+        fine.bead(
+          0.018,
+          GILT,
+          px + Math.cos(i * 0.349) * r * 0.88,
+          h + 0.47 + r * 1.1,
+          pz + Math.sin(i * 0.349) * r * 0.88,
+          'gloss',
+        );
+      for (let i = 0; i < 4; i++)
+        kit.bar(
+          [px + Math.cos(i * 1.571) * r, h, pz + Math.sin(i * 1.571) * r],
+          [px + Math.cos(i * 1.571) * r * 0.7, h + 0.55, pz + Math.sin(i * 1.571) * r * 0.7],
+          0.025,
+          TIMBER,
+          'wood',
+        );
     }
-    kit.box(0.7, 0.3, 0.36, 0x8a4b26, 2.6, h + 0.6, -0.5, {}, 'gloss');
-    kit.box(0.62, 0.02, 0.14, 0xf8f4ea, 2.6, h + 0.76, -0.38);
-    kit.box(0.6, 0.45, 0.3, DARKWOOD, 2.6, h + 0.22, -0.5);
+    for (const s of [-1, 1])
+      kit.cyl(0.05, 0.05, 1.9, LACQUER, 4.2 + s * 0.7, h + 0.95, -1.4, 8, 'gloss');
+    kit.box(1.7, 0.08, 0.1, LACQUER, 4.2, h + 1.9, -1.4, {}, 'gloss');
+    kit.cyl(0.45, 0.45, 0.05, 0xc79a3c, 4.2, h + 1.25, -1.4, 28, 'gloss', { rx: Math.PI / 2 });
+    kit.ball(0.12, 0xb98a30, 4.2, h + 1.25, -1.36, 'gloss', 1);
+    kit.in({ x: 2.4, y: h, z: -0.5 }, () => {
+      kit.quads(
+        Array.from({ length: 7 }, (_, i) => {
+          const a = (i / 6) * Math.PI;
+          return [
+            [-0.8, 0.66 + Math.sin(a) * 0.06, Math.cos(a) * 0.15],
+            [0.8, 0.66 + Math.sin(a) * 0.06, Math.cos(a) * 0.13],
+          ];
+        }),
+        0x5a2c1a,
+        'gloss',
+      );
+      for (let i = 0; i < 13; i++)
+        fine.bar(
+          [-0.78, 0.74, -0.1 + i * 0.0165],
+          [0.78, 0.74, -0.09 + i * 0.015],
+          0.0015,
+          0xe8e2d0,
+          'gloss',
+          3,
+        );
+      for (const s of [-1, 1]) kit.box(0.06, 0.62, 0.34, TIMBER, s * 0.6, 0.31, 0, {}, 'wood');
+    });
     for (const px of [-0.8, 0.9]) {
       kit.cyl(0.015, 0.015, 1.5, IRON, px, h + 0.77, 2.2, 6);
       fine.ball(0.045, 0x2b2f36, px, h + 1.55, 2.2, 'gloss');
@@ -1940,10 +2298,9 @@ function stage({ kit, fine, solid, city }: Site) {
     y: FAIR.elevation + h + 0.04,
   });
   solid(x, z, w, d, h - 0.05);
-  for (const s of [-1, 1]) {
-    solid(x + s * (w / 2 + 1.1), z + d / 2 - 0.6, 1.3, 1);
-    solid(x + (s * w) / 2, z + d / 2, 0.5, 0.5);
-  }
+  for (const s of [-1, 1])
+    for (const e of [-1, 1]) solid(x + s * (w / 2 - 0.5), z + e * (d / 2 - 0.5), 0.6, 0.6, 7, h);
+  solid(x, z - d / 2 + 0.55, w - 1, 0.4, 6, h);
   // Steps up at the side.
   for (let i = 0; i < 4; i++) {
     const sz = z + d / 2 - 2.3;
@@ -1965,7 +2322,7 @@ function stage({ kit, fine, solid, city }: Site) {
       y: FAIR.elevation + (h * (i + 1)) / 5,
     });
   }
-  // The dance floor: squares that light up.
+  // Where people dance: a carpet of dark and red stone laid like a chequerboard.
   const f = STAGE.floor;
   for (let a = 0; a < 9; a++)
     for (let b = 0; b < 6; b++)
@@ -1973,29 +2330,29 @@ function stage({ kit, fine, solid, city }: Site) {
         1.36,
         0.06,
         1.36,
-        [0x8f1f3d, 0x15578a, 0x8f6d14, 0x4a2a94, 0x18744a][(a * 2 + b * 3) % 5]!,
+        (a + b) % 2 ? 0x7c3329 : 0xb9ae9a,
         f.x - 5.6 + a * 1.4,
-        0.07,
+        0.055,
         f.z - 3.5 + b * 1.4,
         {},
-        'glow',
+        'stone',
       );
 }
 
 // ----- pay booths, queues and the rest --------------------------------------------------------
 
 const RIDE_COLORS: Partial<Record<RideId, number>> = {
-  wheel: 0x2f62b8,
-  ship: 0x8a3b1f,
-  carousel: PINK,
-  swing: TEAL,
-  tower: 0x3b2f6b,
-  cups: 0xe8702a,
-  coaster: 0x1f7a4a,
-  slide: RED,
-  wall: 0xa3281f,
-  dodgems: 0x24407c,
-  castle: GOLD,
+  wheel: 0x2c5a86,
+  ship: GREYTILE,
+  carousel: GLAZE,
+  swing: GREENTILE,
+  tower: 0x2c5a86,
+  cups: GLAZE,
+  coaster: GREENTILE,
+  slide: GREENTILE,
+  wall: GREYTILE,
+  dodgems: 0x2c5a86,
+  castle: GLAZE,
 };
 /** Which way someone at a ride's booth looks: toward the ride. */
 function boothPlace(id: RideId): Place & { dx: number; dz: number } {
@@ -2014,9 +2371,7 @@ function boothsAndQueues({ kit, fine, solid }: Site) {
     const kx = x - dz * 3.1 + dx * 0.6,
       kz = z + dx * 3.1 + dz * 0.6;
     kit.in({ x: kx, z: kz, ry: Math.atan2(-dx, -dz) }, () =>
-      fine.in({ x: kx, z: kz, ry: Math.atan2(-dx, -dz) }, () =>
-        kiosk(kit, fine, ride.name.toUpperCase(), color, 1.7),
-      ),
+      kiosk(kit, fine, ride.name.toUpperCase(), color, 1.7),
     );
     solid(kx, kz, 1.8, 1.8);
     // Rails either side of the way in.
@@ -2029,7 +2384,7 @@ function boothsAndQueues({ kit, fine, solid }: Site) {
         ];
         const b: [number, number, number] = [a[0] - dx * 1.6, 0, a[2] - dz * 1.6];
         for (const p of [a, b]) {
-          kit.cyl(0.035, 0.045, 1, GOLD, p[0], 0.5, p[2], 8, 'gloss');
+          kit.cyl(0.045, 0.055, 1, LACQUER, p[0], 0.5, p[2], 8, 'gloss');
           kit.ball(0.06, GOLD, p[0], 1.03, p[2], 'gloss');
         }
         for (const y of [0.55, 0.92])
@@ -2047,7 +2402,7 @@ function boothsAndQueues({ kit, fine, solid }: Site) {
   }
 }
 function services({ kit, fine, solid }: Site) {
-  // Toilets, first aid and the generator, along the back fence.
+  // Toilets, first aid and the generator, along the south wall.
   for (let i = 0; i < 6; i++) {
     const x = -90 + i * 1.7,
       z = 80;
@@ -2064,14 +2419,14 @@ function services({ kit, fine, solid }: Site) {
     kit.box(0.3, 1, 0.05, RED, 0, 1.7, 1.33);
   });
   solid(-72, 78.7, 4, 3);
-  kit.in({ x: 88, z: -78 }, () => {
+  kit.in({ x: -62, z: 83 }, () => {
     kit.box(4.2, 2, 2, 0xd8a020, 0, 1.3, 0);
     for (let i = 0; i < 9; i++) kit.box(0.08, 1.4, 0.04, IRON, -1.6 + i * 0.4, 1.3, 1.02);
     for (const s of [-1, 1])
       kit.cyl(0.42, 0.42, 0.25, 0x17191c, s * 1.3, 0.42, 1, 16, 'matt', { rx: Math.PI / 2 });
     kit.cyl(0.08, 0.08, 0.8, IRON, 1.4, 2.6, 0, 8);
   });
-  solid(88, -78, 4.4, 2.4);
+  solid(-62, 83, 4.4, 2.4);
   // The mortars for the big show, roped off in the field outside.
   kit.in({ x: LAUNCH.x - FAIR.x, z: LAUNCH.z - FAIR.z }, () => {
     for (let r = 0; r < 4; r++) {
@@ -2102,18 +2457,8 @@ function services({ kit, fine, solid }: Site) {
       );
     }
   });
-  // Hay bales by the car park.
-  for (const [x, z] of [
-    [-104, 24],
-    [-104, 25.2],
-    [-104, -26],
-    [-104, -22],
-  ] as const) {
-    kit.box(0.6, 0.55, 1.1, 0xd9b45c, x, 0.28, z);
-    solid(x, z, 0.6, 1.1, 0.55);
-  }
 }
-/** Where the trees stand: round the fence, in the park and by the food court. */
+/** Where the trees stand: along the walls, in the park and by the food court. */
 const TREES: readonly (readonly [number, number, number])[] = [
   [-90, -79, 0.95],
   [-72, -79, 0.8],

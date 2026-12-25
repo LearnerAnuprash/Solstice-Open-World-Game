@@ -152,8 +152,11 @@ export class Waymark {
     const pulse = 0.5 + 0.5 * Math.sin(this.time * 2.6);
     this.ground.rotation.y = this.time * 0.35;
     this.ground.material.opacity = 0.65 + pulse * 0.35;
-    // Standing in it, the light is only a haze round your feet.
-    this.light.material.opacity = (0.3 + pulse * 0.12) * Math.min(1, distance / 14);
+    // Seen from inside, the wall of light would color everything: it all but goes there.
+    const radius = this.light.scale.x;
+    const outside = THREE.MathUtils.smoothstep(distance, radius * 0.9, radius * 1.5);
+    this.light.material.opacity =
+      (0.3 + pulse * 0.12) * Math.min(1, distance / 14) * (0.12 + 0.88 * outside);
     // From far off the light stands taller, so it shows over the rooftops.
     this.light.scale.y = 1 + Math.min(4, Math.max(0, distance - 60) / 90);
     this.sign.position.y = 2.7 + Math.sin(this.time * 1.7) * 0.08 + Math.min(9, distance / 45);

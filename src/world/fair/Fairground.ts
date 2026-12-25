@@ -1,17 +1,20 @@
 import * as THREE from 'three';
-import { FAIR, STALL, fairAt, inFair, type RideId } from '../../../shared/fair.js';
+import { FAIR, STALL, fairAt, fairAway, inFair, type RideId } from '../../../shared/fair.js';
 import type { Position2D } from '../../core/types.js';
 import type { City } from '../City.js';
-import { ChiyaCups, Columbus, FlyingChairs, SkyWheel, ThunderDrop } from './BigRides.js';
-import { FOUNTAIN, STAGE, buildGrounds, type Seat } from './Grounds.js';
+import { PorcelainCups, Columbus, LanternChairs, MoonWheel, ThunderDrop } from './BigRides.js';
+import { Lawn } from './Lawn.js';
+import { DANCE, FOUNTAIN, STAGE, buildGrounds, type Plan, type Seat } from './Grounds.js';
+import { DragonDance } from './Dance.js';
+import { PAGODA, TEMPLE } from './OldTown.js';
 import { Kit, bulbTime, lamps, paintSheet, setBulbScale } from './Kit.js';
 import {
   BouncyCastle,
   Dodgems,
-  HelterSkelter,
-  Naga,
+  PagodaSlide,
+  JadeDragon,
   ParkSwings,
-  RoyalCarousel,
+  JadeCarousel,
   WELL,
   WellOfDeath,
 } from './MoreRides.js';
@@ -39,13 +42,15 @@ export class Fairground {
   readonly group: THREE.Group;
   readonly seats: readonly Seat[];
   readonly rides: ReadonlyMap<RideId, Ride>;
-  readonly cups: ChiyaCups;
+  readonly cups: PorcelainCups;
   readonly dodgems: Dodgems;
   readonly swings: ParkSwings;
   readonly well: WellOfDeath;
-  readonly naga: Naga;
+  readonly dragon: JadeDragon;
   readonly people: readonly Person[];
   readonly crowd: FairCrowd;
+  readonly plan: readonly Plan[];
+  private readonly grass: Lawn;
   readonly fireworks: Fireworks;
   /** Made once there is a renderer to print with. */
   wall: PhotoWall | null = null;
@@ -61,25 +66,29 @@ export class Fairground {
   /** The rides move while the player is about; frozen, nobody can see them. */
   awake = false;
   private painted = false;
+  private readonly dance = new DragonDance();
   constructor(city: City) {
-    const { group, seats } = buildGrounds(city);
+    const { group, seats, plan, grass } = buildGrounds(city);
+    this.grass = grass;
+    this.plan = plan;
     this.group = group;
     this.seats = seats;
+    group.add(this.dance.group);
     this.near = group.getObjectByName('Fair close up')!;
-    this.cups = new ChiyaCups();
+    this.cups = new PorcelainCups();
     this.dodgems = new Dodgems();
     this.swings = new ParkSwings();
     this.well = new WellOfDeath();
-    this.naga = new Naga();
+    this.dragon = new JadeDragon();
     const rides: Ride[] = [
-      new SkyWheel(),
+      new MoonWheel(),
       new Columbus(),
-      new RoyalCarousel(),
-      new FlyingChairs(),
+      new JadeCarousel(),
+      new LanternChairs(),
       new ThunderDrop(),
       this.cups,
-      this.naga,
-      new HelterSkelter(),
+      this.dragon,
+      new PagodaSlide(),
       this.well,
       this.dodgems,
       new BouncyCastle(),
@@ -89,7 +98,7 @@ export class Fairground {
     const detail = this.near;
     for (const ride of rides) {
       const still = new Kit(),
-        fine = new Kit();
+        fine = still.finer();
       ride.build(still, fine);
       still.build(ride.group, { name: `Ride ${ride.id}` });
       const small = new THREE.Group();
@@ -159,12 +168,12 @@ export class Fairground {
     // The high striker's tower stands out in front of its stall.
     solid(STALL.first + 4 * STALL.step + 0.9, -STALL.row + 2.7, 1.2, 1);
     // The coaster: its platform, and wherever the train passes at head height.
-    const naga = at('coaster');
-    solid(naga.x - 12, naga.z - 22.6, 17.4, 5.6);
-    const { points } = this.naga.track;
+    const dragon = at('coaster');
+    solid(dragon.x - 12, dragon.z - 22.6, 17.4, 5.6);
+    const { points } = this.dragon.track;
     for (let i = 0; i < points.length; i += 8) {
       const p = points[i]!.position;
-      if (p.y < 3.4) solid(naga.x + p.x, naga.z + p.z, 2.4, 2.4);
+      if (p.y < 3.4) solid(dragon.x + p.x, dragon.z + p.z, 2.4, 2.4);
     }
     // The well: a wall one can only look over from the gallery, and the stairs up to it.
     const well = at('wall');
@@ -314,6 +323,15 @@ export class Fairground {
     for (let i = 0; i < 5; i++) pools.add(22 + i * 8, i % 2 ? 4 : -4, 6.5, 0xffd9a0);
     for (let i = 0; i < 6; i++)
       (pools.add(-80 + i * 9.4, 22, 4.2, 0xffcf90), pools.add(-77 + i * 9.4, 32.5, 4.2, 0xffcf90));
+    pools.add(DANCE.x, DANCE.z, 14, 0xffc890);
+    for (let i = 0; i < 7; i++) {
+      pools.add(128 + i * 9.5, 4, 6.5, 0xffb870);
+      pools.add(128 + i * 9.5, -29.8, 5.8, 0xffb070);
+      pools.add(128 + i * 9.5, 40.2, 5.8, 0xffb070);
+    }
+    pools.add(PAGODA.x, PAGODA.z, 18, 0xffc88a);
+    pools.add(TEMPLE.x, TEMPLE.burner.z, 13, 0xffb070);
+    for (const z of [-18, -34, -52]) pools.add(TEMPLE.x, z, 6, 0xffc080);
     pools.add(STAGE.floor.x, STAGE.floor.z, 11, 0xff8fd0);
     pools.add(-95, 0, 11, 0xffcf90);
   }
@@ -321,18 +339,37 @@ export class Fairground {
     this.crowd.useReference(assets);
     this.wall?.useReference(assets);
   }
+  /** Bake the people further off, while the game loads. */
+  prepare(assets: ReferenceAssets) {
+    this.crowd.prepare(assets);
+  }
   /** Paint the signs, once there is a page to paint on. */
   dress() {
     if (this.painted) return;
     this.painted = true;
     paintSheet();
   }
-  /** How far a place is from the fence, 0 inside. */
-  static away(p: Position2D) {
-    return Math.hypot(
-      Math.max(0, Math.abs(p.x - FAIR.x) - FAIR.halfX),
-      Math.max(0, Math.abs(p.z - FAIR.z) - FAIR.halfZ),
+  set robbed(gone: boolean) {
+    this.dance.robbed = gone;
+  }
+  private salute = 0;
+  /** Rockets round the ring where the dragon dances, one after another. */
+  celebrate(dt: number) {
+    this.salute -= dt;
+    if (this.salute > 0) return;
+    this.salute = 0.7;
+    const seed = Math.floor(Math.random() * 1e6),
+      a = Math.random() * Math.PI * 2;
+    this.fireworks.launch(
+      FAIR.x + DANCE.x + Math.cos(a) * 26,
+      FAIR.elevation,
+      FAIR.z + DANCE.z + Math.sin(a) * 26,
+      seed,
     );
+  }
+  /** How far a place is from the walls, 0 inside. */
+  static away(p: Position2D) {
+    return fairAway(p);
   }
   /** `pixels`: how many a meter covers at one meter from the lens. */
   update(
@@ -370,9 +407,12 @@ export class Fairground {
       for (const cell of this.fine)
         cell.mesh.visible = Math.hypot(cell.x - x, cell.z - z) < 42 + cell.r;
     }
+    this.grass.update(eye.x - FAIR.x, eye.y - FAIR.elevation, eye.z - FAIR.z, clock);
     this.motes.points.visible = away < 90;
     this.motes.time.value = clock % 1000;
     this.pools.set(night);
+    this.dance.group.visible = Math.hypot(eye.x - FAIR.x - DANCE.x, eye.z - FAIR.z - DANCE.z) < 220;
+    if (this.dance.group.visible) this.dance.update(clock);
     for (const ride of this.rides.values()) {
       const distance = Math.hypot(eye.x - FAIR.x - ride.info.x, eye.z - FAIR.z - ride.info.z);
       ride.group.visible = distance < ride.sight + 60;
@@ -394,6 +434,8 @@ export class Fairground {
     this.group.visible = this.near.visible = true;
     for (const cell of this.fine) cell.mesh.visible = true;
     this.pools.set(night);
+    this.dance.group.visible = true;
+    this.dance.update(clock);
     for (const ride of this.rides.values()) {
       ride.group.visible = true;
       ride.update(clock, 0);

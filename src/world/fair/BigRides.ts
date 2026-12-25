@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { AZURE, GREENTILE, JADE, LACQUER, finial, roundRoof } from './Palace.js';
 import type { RideTime } from '../../../shared/fair.js';
 import { Kit, board } from './Kit.js';
 import { Fleet, Ride, chance, ease, swell, wound } from './Ride.js';
@@ -35,7 +36,7 @@ export function steps(kit: Kit, x: number, z: number, ry: number, w: number, h: 
 const CABINS = 16,
   WHEEL = { r: 17, hub: 20.6, wide: 1.75 };
 /** Sixteen open gondolas on a double rim, its axle pointing down the avenue. */
-export class SkyWheel extends Ride {
+export class MoonWheel extends Ride {
   override readonly view = { back: 5.2, up: 1.9 };
   override readonly sight = 900;
   private rotor = new THREE.Group();
@@ -59,7 +60,7 @@ export class SkyWheel extends Ride {
             x + s * (2.6 * t + 0.34),
             hub * (1 - t),
             f * 9.2 * t,
-            LAMPS[i % 6],
+            LAMPS[i % LAMPS.length],
             (i % 4) / 4,
             0.24,
           );
@@ -287,7 +288,7 @@ export class Columbus extends Ride {
             (f * 6 * i) / 14,
             top * (1 - i / 14),
             z + s * (0.8 * (i / 14) + 0.27),
-            LAMPS[i % 6],
+            LAMPS[i % LAMPS.length],
             (i % 4) / 4,
             0.2,
           );
@@ -398,7 +399,7 @@ export class Columbus extends Ride {
                 kit.ball(0.09, GOLD, 0, 0.04, 0, 'gloss');
               },
             );
-            kit.bulb(p.x, p.rail + 0.1, s * p.wide, LAMPS[i % 6], (i % 4) / 4, 0.17);
+            kit.bulb(p.x, p.rail + 0.1, s * p.wide, LAMPS[i % LAMPS.length], (i % 4) / 4, 0.17);
           }
         }
       }
@@ -527,7 +528,7 @@ export class Columbus extends Ride {
 // ----- the flying chairs -----------------------------------------------------------------------
 
 const CHAIRS = 24;
-export class FlyingChairs extends Ride {
+export class LanternChairs extends Ride {
   override readonly view = { back: 6, up: 1.4 };
   private crown = new THREE.Group();
   private readonly chairs: THREE.Object3D[] = [];
@@ -548,14 +549,21 @@ export class FlyingChairs extends Ride {
         [0.75, 2],
         [0.6, 6],
       ],
-      (x, _y, z) => (Math.floor((Math.atan2(z, x) / Math.PI) * 8 + 8) % 2 ? TEAL : CREAM),
+      (x, _y, z) => (Math.floor((Math.atan2(z, x) / Math.PI) * 8 + 8) % 2 ? LACQUER : 0xb8372c),
       {},
       'gloss',
       32,
     );
     for (let i = 0; i < 20; i++) {
       const a = (i / 20) * TAU;
-      still.bulb(Math.cos(a) * 1.75, 1.15, Math.sin(a) * 1.75, LAMPS[i % 6], (i % 4) / 4, 0.16);
+      still.bulb(
+        Math.cos(a) * 1.75,
+        1.15,
+        Math.sin(a) * 1.75,
+        LAMPS[i % LAMPS.length],
+        (i % 4) / 4,
+        0.16,
+      );
       if (i % 5)
         still.bar(
           [Math.cos(a) * 11.4, 0, Math.sin(a) * 11.4],
@@ -576,7 +584,7 @@ export class FlyingChairs extends Ride {
           [5.6, 0],
           [6.1, 0.05],
         ],
-        (x, _y, z) => (Math.floor((Math.atan2(z, x) / Math.PI) * 12 + 12) % 2 ? 0xfbe3b0 : PINK),
+        (x, _y, z) => (Math.floor((Math.atan2(z, x) / Math.PI) * 12 + 12) % 2 ? 0xf3dfae : LACQUER),
         {},
         'gloss',
         48,
@@ -587,24 +595,13 @@ export class FlyingChairs extends Ride {
           [6.25, 0.95],
           [6.05, 1],
         ],
-        (x, _y, z) => (Math.floor((Math.atan2(z, x) / Math.PI) * 12 + 12) % 2 ? TEAL : GOLD),
+        (x, _y, z) => (Math.floor((Math.atan2(z, x) / Math.PI) * 12 + 12) % 2 ? AZURE : JADE),
         {},
         'gloss',
         48,
       );
-      kit.lathe(
-        [
-          [6.1, 1],
-          [4, 1.6],
-          [1.8, 2.4],
-          [0.2, 3.4],
-        ],
-        (x, _y, z) => (Math.floor((Math.atan2(z, x) / Math.PI) * 12 + 12) % 2 ? RED : CREAM),
-        {},
-        'cloth',
-        48,
-      );
-      kit.ball(0.35, GOLD, 0, 3.55, 0, 'gloss');
+      roundRoof(kit, 7.1, 0.25, 1.05, 2.5, { tile: GREENTILE, sides: 12 });
+      finial(kit, 3.45, 1.1);
       for (let i = 0; i < 24; i++) {
         const a = (i / 24) * TAU;
         // Mirrors in gold frames.
@@ -614,7 +611,14 @@ export class FlyingChairs extends Ride {
             kit.ring(0.33, 0.05, GOLD, { y: 0.5, z: 6.24, rx: Math.PI / 2 }, 'gloss', TAU, 16);
           }
           for (let k = 0; k < 7; k++)
-            kit.bulb(0, -1.05 + k * 0.17, 1.6 + k * 0.64, LAMPS[(i + k) % 6], k / 7, 0.18);
+            kit.bulb(
+              0,
+              -1.05 + k * 0.17,
+              1.6 + k * 0.64,
+              LAMPS[(i + k) % LAMPS.length],
+              k / 7,
+              0.18,
+            );
           for (let k = 0; k < 3; k++) kit.bulb((k - 1) * 0.54, 1.02, 6.2, 0xffd27a, k / 3, 0.18);
         });
       }
@@ -799,7 +803,7 @@ export class ThunderDrop extends Ride {
               12,
             );
           kit.bar([-0.14, 0.78, -2.12], [0.14, 0.78, -2.12], 0.035, 0xffd21c, 'gloss');
-          kit.bulb(0, 2.15, -1.6, LAMPS[i % 6], (i % 4) / 4, 0.2);
+          kit.bulb(0, 2.15, -1.6, LAMPS[i % LAMPS.length], (i % 4) / 4, 0.2);
         });
       }
     });
@@ -824,7 +828,22 @@ export class ThunderDrop extends Ride {
 // ----- the teacups --------------------------------------------------------------------------------
 
 const CUPS = 6;
-export class ChiyaCups extends Ride {
+/** Blue on white: a scroll of lotus round the middle, lines above and below it. */
+const glaze =
+  (middle: number, half: number, petals: number) => (x: number, y: number, z: number) => {
+    const a = Math.atan2(z, x),
+      v = (y - middle) / half;
+    const blue = 0x1f3f8f,
+      pale = 0x5f82c4,
+      white = 0xf2f3f0;
+    if (Math.abs(v) > 0.86 && Math.abs(v) < 1.05) return blue;
+    if (Math.abs(v) > 1) return white;
+    const flower = Math.cos(a * petals),
+      vine = Math.sin(a * petals * 1.0) * 0.42;
+    if (flower > 0.62 && Math.abs(v) < 0.5) return flower > 0.86 ? pale : blue;
+    return Math.abs(v - vine) < 0.17 ? blue : white;
+  };
+export class PorcelainCups extends Ride {
   override readonly view = { back: 5, up: 1.7 };
   /** Extra turns someone in each cup has wound it by (the player does this). */
   readonly wind = new Array<number>(CUPS).fill(0);
@@ -848,7 +867,14 @@ export class ChiyaCups extends Ride {
         CREAM,
         'gloss',
       );
-      still.bulb(Math.cos(a) * 7.3, 1.3, Math.sin(a) * 7.3, LAMPS[i % 6], (i % 4) / 4, 0.18);
+      still.bulb(
+        Math.cos(a) * 7.3,
+        1.3,
+        Math.sin(a) * 7.3,
+        LAMPS[i % LAMPS.length],
+        (i % 4) / 4,
+        0.18,
+      );
     }
     still.ring(
       7.3,
@@ -861,7 +887,7 @@ export class ChiyaCups extends Ride {
     );
     this.group.add(this.plate);
     this.part(this.plate, (kit) => {
-      kit.cyl(6.9, 6.9, 0.16, 0xe8702a, 0, 0.36, 0, 48, 'gloss');
+      kit.cyl(6.9, 6.9, 0.16, 0x7c2a1f, 0, 0.36, 0, 48, 'gloss');
       for (let i = 0; i < 12; i++)
         kit.in({ ry: (i / 12) * TAU }, () => {
           kit.box(0.5, 0.02, 2.6, CREAM, 0, 0.45, 5.3);
@@ -877,10 +903,10 @@ export class ChiyaCups extends Ride {
           [0.85, 2.65],
           [0.8, 2.72],
         ],
-        (x, y, z) => (y > 1.2 && y < 1.8 && Math.sin(Math.atan2(z, x) * 9) > 0.2 ? GOLD : 0xf8f3e6),
+        glaze(1.5, 0.62, 9),
         {},
-        'gloss',
-        36,
+        'china',
+        72,
       );
       kit.lathe(
         [
@@ -889,10 +915,10 @@ export class ChiyaCups extends Ride {
           [0.25, 3.1],
           [0.1, 3.15],
         ],
-        0xd4252f,
+        glaze(2.86, 0.12, 14),
         {},
-        'gloss',
-        24,
+        'china',
+        56,
       );
       kit.ball(0.17, GOLD, 0, 3.27, 0, 'gloss');
       kit.tube(
@@ -903,8 +929,8 @@ export class ChiyaCups extends Ride {
           [2.5, 2.5, 0],
         ],
         0.17,
-        0xf8f3e6,
-        'gloss',
+        0xf2f3f0,
+        'china',
         18,
         false,
         10,
@@ -917,8 +943,8 @@ export class ChiyaCups extends Ride {
           [-1.5, 1.05, 0],
         ],
         0.1,
-        0xd4252f,
-        'gloss',
+        0x1f3f8f,
+        'china',
         18,
         false,
         8,
@@ -927,7 +953,7 @@ export class ChiyaCups extends Ride {
     });
     this.fleet = new Fleet(
       this.group,
-      [0xf0607a, 0x59b7e8, 0xf7c94b, 0x7fcf7a, 0xb58ae6, 0xff9a4d],
+      [0xffffff, 0xeaf4ec, 0xffffff, 0xf6ece6, 0xffffff, 0xeaf0f8],
       (kit) => {
         // Saucer, cup, handle, benches round the inside and the wheel in the middle.
         kit.lathe(
@@ -937,10 +963,13 @@ export class ChiyaCups extends Ride {
             [1.85, 0.15],
             [1.7, 0.13],
           ],
-          0xfff7ea,
+          (x, _y, z) => {
+            const q = Math.hypot(x, z);
+            return q > 1.62 || (q > 1.05 && q < 1.12) ? 0x1f3f8f : 0xf2f3f0;
+          },
           {},
-          'gloss',
-          32,
+          'china',
+          48,
         );
         kit.lathe(
           [
@@ -953,15 +982,10 @@ export class ChiyaCups extends Ride {
             [1.05, 0.3],
             [0.05, 0.26],
           ],
-          (x, y, z) =>
-            y > 0.98
-              ? GOLD
-              : y > 0.55 && y < 0.82 && Math.sin(Math.atan2(z, x) * 10) > 0.1
-                ? 0xfff7ea
-                : 0xffffff,
+          glaze(0.7, 0.34, 7),
           {},
-          'gloss',
-          40,
+          'china',
+          70,
         );
         kit.tube(
           [
@@ -971,8 +995,8 @@ export class ChiyaCups extends Ride {
             [1.25, 0.38, 0],
           ],
           0.08,
-          0xffffff,
-          'gloss',
+          0x1f3f8f,
+          'china',
           18,
           false,
           8,

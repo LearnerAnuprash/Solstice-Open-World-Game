@@ -206,10 +206,10 @@ export class HUD {
     if (creature) {
       setText(
         ui.creature,
-        `${creature.kind.toUpperCase()}${creature.windup > 0 ? ' · ATTACKING' : creature.alerted ? ' · HOSTILE' : ''}`,
+        `${creature.kind.toUpperCase()}${creature.chief ? ' CHIEF' : ''}${creature.windup > 0 ? ' · ATTACKING' : creature.alerted ? ' · HOSTILE' : ''}`,
       );
       setStyle(ui.creatureHealth, 'width', percent((creature.health / creature.maxHealth) * 100));
-      setText(ui.creatureXp, `${creature.xp} XP`);
+      setText(ui.creatureXp, `${creature.xp * (creature.chief ? 4 : 1)} XP`);
     }
   }
   money(cash: number) {

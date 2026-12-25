@@ -1,6 +1,7 @@
 // How each crew mission is given out: who meets the crew at the marker, what they say, how
 // it is filmed and what they do with their hands. The server times the scene from this and
 // every member's game plays it from the same clock.
+import { fairAt } from './fair.ts';
 import { RING } from './duel.ts';
 import { BRIDGE } from './race.ts';
 import { RECORDINGS } from './recordings.ts';
@@ -269,6 +270,28 @@ export const BRIEFINGS: Readonly<Record<string, Briefing>> = {
         'And there is a lion. Old Scar. He has taken nine goats and a farm dog.',
       ),
       line('close', 'warn', 'He will not run from you. So do not run from him.'),
+    ],
+  },
+  pearl: {
+    who: 'MEI',
+    place: { ...fairAt(-45, -118), far: 34, up: 9 },
+    lines: [
+      line(
+        'speaker',
+        'open',
+        'In an hour the dragon dances. It dances for its pearl, and the pearl is gone.',
+      ),
+      line(
+        'place',
+        'point',
+        'It lived there, in the pearl house. Four lanterns open the door, lit in the right order.',
+      ),
+      line(
+        'crew',
+        'count',
+        'One of you will hear the old poem. The rest of you, find the lanterns.',
+      ),
+      line('close', 'warn', 'Then find whoever took it. No fighting inside my walls, please.'),
     ],
   },
 };

@@ -1,8 +1,12 @@
+import { angleDelta } from '../core/math.js';
+import { ArmoredTruck } from '../entities/ArmoredTruck.js';
+import { bullion, holdall, Strongbox } from './Loot.js';
 import * as THREE from 'three';
 import { Waymark } from '../world/Waymark.js';
 import type { PictogramName } from '../ui/Pictograms.js';
 import {
   truckAt,
+  type TruckState,
   type CoopState,
   type CrewMission,
   type MissionMark,
@@ -44,6 +48,9 @@ export interface CrewWorld {
   toast(text: string): void;
 }
 
+/** Where the Kings keep their stash (PLACES.lot in server/coop.ts): the middle of their court. */
+const KINGS_STASH = { x: 350, z: 350 };
+
 export const CREW_COLOR = '#ff9f43';
 
 /** The picture on each mission's marker and card. */
@@ -68,6 +75,25 @@ const ICONS: Record<string, PictogramName> = {
 };
 export const missionIcon = (id: string): PictogramName => ICONS[id] ?? 'crew';
 
+/**
+ * Where the truck is drawn. Its route is straight lines between corners: it cuts each a
+ * little, as a driver would, and `turn` is how far its front wheels are steered.
+ */
+export function roundTruck(truck: TruckState, clock: number) {
+  if (truck.stopped) return { ...truckAt(truck, clock), turn: 0 };
+  const reach = 7 / Math.max(4, truck.speed);
+  const behind = truckAt(truck, clock - reach),
+    here = truckAt(truck, clock),
+    ahead = truckAt(truck, clock + reach);
+  const angle = Math.atan2(behind.x - ahead.x, behind.z - ahead.z);
+  return {
+    x: (behind.x + here.x * 2 + ahead.x) / 4,
+    z: (behind.z + here.z * 2 + ahead.z) / 4,
+    angle,
+    turn: Math.max(-0.5, Math.min(0.5, angleDelta(behind.angle, ahead.angle) * 0.35)),
+  };
+}
+
 /** The mission whose circle this is in; the nearest, where some lie side by side. */
 export function startAt<M extends { start: Position2D; race?: boolean | undefined }>(
   missions: readonly M[],
@@ -88,23 +114,21 @@ export function startAt<M extends { start: Position2D; race?: boolean | undefine
 export class CrewPlay {
   private readonly starts = new Map<string, Waymark>();
   private truck: Vehicle | null = null;
-  private readonly loot: THREE.Mesh;
+  /** What the armored truck looks like; a motorcade's cars are ordinary ones. */
+  private armor: ArmoredTruck | null = null;
+  /** What a carrier who fell has dropped: a bag of money, or gold. */
+  private readonly loot = new THREE.Group();
+  private readonly bag = holdall();
+  private readonly gold = bullion();
+  private readonly strongbox = new Strongbox();
   private alarmed = '';
   /** A mission has lent the player a weapon. */
   private loaned = false;
   private time = 0;
   constructor(private readonly world: CrewWorld) {
-    this.loot = new THREE.Mesh(
-      new THREE.BoxGeometry(0.9, 0.6, 0.6),
-      new THREE.MeshStandardMaterial({
-        color: 0xffc83d,
-        emissive: 0x6b4a00,
-        metalness: 0.8,
-        roughness: 0.3,
-      }),
-    );
+    this.loot.add(this.bag, this.gold);
     this.loot.visible = false;
-    world.scene.add(this.loot);
+    world.scene.add(this.loot, this.strongbox.group);
   }
   /** The place at hand where this player can work, holding E. */
   private get job(): MissionMark | null {
@@ -260,6 +284,9 @@ export class CrewPlay {
         this.world.toast('The alarm is ringing · police incoming');
       }
     }
+    // The bank's bell rings until the crew is in the car: nobody shakes them off in there.
+    if (coop?.id === 'getaway' && !coop.brief && coop.phase > 0 && coop.phase < 4)
+      this.world.wanted.ringing(3);
     if (!coop) this.alarmed = '';
     const { arsenal } = this.world;
     if (coop?.lend === undefined) {
@@ -279,13 +306,17 @@ export class CrewPlay {
     const loot = coop?.loot;
     this.loot.visible = !!loot && !coop?.guest;
     if (loot) {
-      this.loot.position.set(
-        loot.x,
-        this.world.city.groundAt(loot.x, loot.z, 2) + 0.6 + Math.sin(this.time * 3) * 0.15,
-        loot.z,
-      );
-      this.loot.rotation.y += dt * 1.5;
+      this.gold.visible = coop!.id === 'armored';
+      this.bag.visible = !this.gold.visible;
+      this.loot.position.set(loot.x, this.world.city.groundAt(loot.x, loot.z, 2), loot.z);
+      this.loot.rotation.y = loot.x + loot.z;
     }
+    if (coop?.id === 'turf' && coop.phase > 0) {
+      const { x, z } = KINGS_STASH;
+      this.strongbox.group.position.set(x, this.world.city.groundAt(x, z, 2), z);
+      const cracking = coop.phase === 2 ? (coop.bar ?? 0) : 0;
+      this.strongbox.show(cracking, coop.phase > 2, dt);
+    } else this.strongbox.hide();
   }
   private heard = '';
   /** Where whoever carries the mission's prize walks; null while they are in a car. */
@@ -299,7 +330,7 @@ export class CrewPlay {
     if (!truck) {
       if (this.truck) {
         this.truck.mesh.removeFromParent();
-        this.truck = null;
+        this.truck = this.armor = null;
       }
       return;
     }
@@ -314,16 +345,27 @@ export class CrewPlay {
         (truck.kind ?? 'van') as VehicleKind,
       );
       this.truck.remote = true;
-      this.world.dress(this.truck);
+      if (truck.kind) this.world.dress(this.truck);
+      else {
+        for (const part of this.truck.mesh.children) part.visible = false;
+        this.armor = new ArmoredTruck();
+        this.truck.mesh.add(this.armor.group);
+      }
     }
     const car = this.truck;
-    const at = truckAt(truck, this.net.clock);
+    const at = roundTruck(truck, this.net.clock);
     car.previousPosition.copy(car.position);
     car.position.set(at.x, this.world.city.groundAt(at.x, at.z, car.position.y + 1), at.z);
     car.angle = at.angle;
     car.speed = truck.stopped ? 0 : truck.speed;
     car.orient((x, z) => this.world.city.groundAt(x, z, car.position.y + 0.5));
-    car.animate(dt);
+    if (this.armor) {
+      const { x, z } = car.previousPosition;
+      const moved = Math.hypot(car.position.x - x, car.position.z - z);
+      const cracked = this.net.coop!.id === 'armored' && this.net.coop!.phase > 2;
+      // A jump (the first sight of it, a late message) is not a turn of the wheels.
+      this.armor.update(dt, moved < 3 ? moved : 0, at.turn, !!truck.stopped, cracked);
+    } else car.animate(dt);
   }
   /** The truck, for collisions with the player's car. */
   get obstacles(): Vehicle[] {

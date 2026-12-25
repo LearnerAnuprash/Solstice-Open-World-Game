@@ -1317,6 +1317,8 @@ export class World {
     const kill = this.creatures.hit(index, damage, player.id, this.siege());
     if (!kill) return;
     this.nearby(creature, NPC_RANGE.creatures, { type: 'creature-down', i: index, by: player.id });
+    // Whoever fells the chief, the village is rid of it.
+    if (kill.chief) for (const { crew } of this.players.values()) crew?.mission?.chiefFell();
     if (player.crew?.mission?.creatureDown(player.member(), now)) this.sendCoop(player.crew, now);
   }
   /** A player as the animals see them: shut in a car, they are out of reach; on a horse, not. */

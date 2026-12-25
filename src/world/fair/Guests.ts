@@ -2,7 +2,8 @@ import * as THREE from 'three';
 import type { FairPose } from '../../../shared/fair.js';
 import type { Avatar } from '../../entities/Avatar.js';
 import type { Fairground } from './Fairground.js';
-import { handTo, holdOn, level, sitIn } from './FairCrowd.js';
+import { carryIt, handTo, holdOn, sitIn } from './FairCrowd.js';
+import { BITE } from './Grip.js';
 import { Kit } from './Kit.js';
 import { DODGEM_COLORS, dodgemCar, wallBike } from './MoreRides.js';
 import { handheld, type Held } from './Treats.js';
@@ -15,6 +16,8 @@ interface Guest {
   /** The motorcycle or dodgem car they came in. */
   machine: { ride: string; group: THREE.Group } | null;
   seat: string;
+  /** When the bite they are taking began, on this game's clock; −1 between bites. */
+  since: number;
 }
 const tilt = new THREE.Euler(0, 0, 0, 'YXZ'),
   offset = new THREE.Vector3();
@@ -27,7 +30,15 @@ export class Guests {
     let guest = this.guests.get(id);
     if (guest?.avatar !== avatar) {
       if (guest) this.drop(id);
-      guest = { avatar, grip: new THREE.Group(), shown: '', held: null, machine: null, seat: '' };
+      guest = {
+        avatar,
+        grip: new THREE.Group(),
+        shown: '',
+        held: null,
+        machine: null,
+        seat: '',
+        since: -1,
+      };
       avatar.hold('r', guest.grip);
       this.guests.set(id, guest);
     }
@@ -102,9 +113,11 @@ export class Guests {
   carry(id: string, avatar: Avatar, pose: FairPose | undefined, angle: number) {
     const guest = this.guests.get(id);
     if (!guest?.held || !pose?.carry || pose.ride) return;
-    avatar.root.updateWorldMatrix(true, false);
-    handTo(avatar, 'r', 0.24, 1.1, -0.34);
-    level(guest.grip, angle);
+    const now = performance.now() / 1000;
+    if (!pose.chewing) guest.since = -1;
+    else if (guest.since < 0) guest.since = now;
+    const t = guest.since < 0 || now - guest.since > BITE.length ? -1 : now - guest.since;
+    carryIt(avatar, guest.grip, pose.carry, pose.bite ?? 0, t, angle);
   }
   private fill(guest: Guest, pose: FairPose | undefined, clock: number) {
     const what = pose?.carry ? `${pose.carry}/${pose.bite ?? 0}` : '';

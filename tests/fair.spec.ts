@@ -4,11 +4,13 @@ import {
   DERBY,
   FAIR,
   FORTUNE,
+  FOODS,
   GAMES,
   PRIZES,
   RIDES,
-  burjaPays,
+  hooPays,
   derbyWinner,
+  foodById,
   inFair,
   parseFairPose,
   parsePhoto,
@@ -19,6 +21,9 @@ import { makeGames, type Hand } from '../src/world/fair/Games.js';
 import { firedAt, VOLLEYS, showTime } from '../src/world/fair/Fireworks.js';
 import { City } from '../src/world/City.js';
 import { doing } from '../src/world/fair/People.js';
+import { CANAL } from '../src/world/fair/OldTown.js';
+import { isHeld } from '../src/world/fair/Grip.js';
+import { handheld } from '../src/world/fair/Treats.js';
 import { withoutPainting } from './helpers/city.js';
 
 let city: City;
@@ -28,10 +33,10 @@ test('nobody at the fair walks through a wall, a stall or a ride', () => {
   const fair = city.fair!;
   const walls = city.colliders.filter(
     (c) =>
-      c.maxX > FAIR.x - 100 &&
-      c.minX < FAIR.x + 100 &&
-      c.maxZ > FAIR.z - 90 &&
-      c.minZ < FAIR.z + 90,
+      c.maxX > FAIR.x + FAIR.west - 5 &&
+      c.minX < FAIR.x + FAIR.east + 5 &&
+      c.maxZ > FAIR.z + FAIR.north - 5 &&
+      c.minZ < FAIR.z + FAIR.south + 5,
   );
   const now = doing();
   const stuck = new Map<string, number>();
@@ -46,9 +51,19 @@ test('nobody at the fair walks through a wall, a stall or a ride', () => {
         // At the top of the slide.
         now.y > 6 ||
         now.seat ||
-        !['walk', 'run', 'stand', 'talk', 'point', 'cheer', 'eat', 'play', 'photo'].includes(
-          now.act,
-        )
+        ![
+          'walk',
+          'run',
+          'stand',
+          'talk',
+          'point',
+          'cheer',
+          'eat',
+          'play',
+          'photo',
+          'pole',
+          'serve',
+        ].includes(now.act)
       )
         return;
       const x = FAIR.x + now.x,
@@ -66,6 +81,69 @@ test('nobody at the fair walks through a wall, a stall or a ride', () => {
       if (hit) stuck.set(`${i} ${now.act} ${now.x.toFixed(0)},${now.z.toFixed(0)}`, clock);
     });
   expect([...stuck.keys()].slice(0, 40)).toEqual([]);
+});
+
+test('the walled city can be walked from gate to gate, over the bridges and up on the walls', () => {
+  const blocked = (x: number, z: number, y = 0) =>
+    city.colliders.find(
+      (c) =>
+        FAIR.x + x > c.minX - 0.3 &&
+        FAIR.x + x < c.maxX + 0.3 &&
+        FAIR.z + z > c.minZ - 0.3 &&
+        FAIR.z + z < c.maxZ + 0.3 &&
+        (c.minY ?? -99) < FAIR.elevation + y + 1.5 &&
+        (c.maxY ?? 99) > FAIR.elevation + y + 0.4,
+    );
+  const stops: string[] = [];
+  const way = (from: [number, number], to: [number, number]) => {
+    const n = Math.ceil(Math.hypot(to[0] - from[0], to[1] - from[1]) / 0.4);
+    let y = 0;
+    for (let i = 0; i <= n; i++) {
+      const x = from[0] + ((to[0] - from[0]) * i) / n,
+        z = from[1] + ((to[1] - from[1]) * i) / n;
+      // Up a bridge step by step, as feet find it.
+      const ground =
+        city.groundAt(FAIR.x + x, FAIR.z + z, FAIR.elevation + y + 0.4, 0) - FAIR.elevation;
+      y = Math.max(0, ground);
+      const wall = blocked(x, z, y);
+      if (wall) stops.push(`${x.toFixed(0)},${z.toFixed(0)}: ${JSON.stringify(wall)}`);
+    }
+  };
+  way([-125, 0.5], [-20, 0.5]);
+  // Between two of the bollards.
+  way([18, -160], [18, -60]);
+  for (const z of CANAL.bridges) way([98, z], [127, z]);
+  way([127, 4], [190, 4]);
+  way([178, 4], [178, -76]);
+  way([127, -27.4], [185, -27.4]);
+  way([127, 38], [185, 38]);
+  expect(stops).toEqual([]);
+  // Shut everywhere else.
+  for (const [x, z] of [
+    [-95, 40],
+    [-95, -60],
+    [100, -145],
+    [235, 0],
+    [60, 90],
+  ] as const)
+    expect(blocked(x, z), `${x},${z}`).toBeTruthy();
+});
+
+test('a cup of chiya is empty after two sips, and every food goes bite by bite', () => {
+  expect(foodById('chiya')).toMatchObject({ bites: 2, drink: true });
+  for (const food of FOODS) {
+    const size = (eaten: number) => {
+      let corners = 0;
+      const box = new THREE.Box3().setFromObject(handheld(food.id, eaten).group);
+      handheld(food.id, eaten).group.traverse((o) => {
+        if (o instanceof THREE.Mesh) corners += o.geometry.getAttribute('position').count;
+      });
+      return `${corners} ${box.max.toArray().map((v) => v.toFixed(4))}`;
+    };
+    const seen = Array.from({ length: food.bites + 1 }, (_, i) => size(i));
+    expect(new Set(seen).size, food.id).toBeGreaterThan(1);
+    expect(isHeld(food.id), food.id).toBe(true);
+  }
 });
 
 test('every ride has a booth on open ground, and room for whoever pays', () => {
@@ -125,13 +203,13 @@ test('the betting stalls pay back a little less than they take', () => {
   const fortune = FORTUNE.reduce<number>((sum, times) => sum + times, 0) / FORTUNE.length;
   expect(fortune).toBeGreaterThan(0.8);
   expect(fortune).toBeLessThan(1);
-  let burja = 0;
+  let hoohey = 0;
   const choose = [1, 6, 15, 20, 15, 6, 1];
   choose.forEach((ways, shown) => {
-    burja += ways * (1 / 6) ** shown * (5 / 6) ** (6 - shown) * burjaPays(shown);
+    hoohey += ways * (1 / 6) ** shown * (5 / 6) ** (6 - shown) * hooPays(shown);
   });
-  expect(burja).toBeGreaterThan(0.75);
-  expect(burja).toBeLessThan(1);
+  expect(hoohey).toBeGreaterThan(0.75);
+  expect(hoohey).toBeLessThan(1);
   const wins = DERBY.map(() => 0);
   for (let i = 0; i < 20000; i++) wins[derbyWinner((i + 0.5) / 20000)]!++;
   DERBY.forEach((horse, i) => {
@@ -182,7 +260,7 @@ test('every game of skill comes to an end with a score, and gives tickets for it
   expect(PRIZES.every((prize) => prize.tickets > 0)).toBe(true);
 });
 test('a bet is settled before anyone can walk away with it', () => {
-  for (const id of ['fortune', 'burja', 'derby']) {
+  for (const id of ['fortune', 'hoohey', 'derby']) {
     const { game, cash } = finish(id, (t) => t > 0.5 && t < 0.6);
     expect(game.rolling, id).toBe(false);
     expect(Number.isInteger(cash), id).toBe(true);
@@ -222,11 +300,11 @@ test('photographs and poses from elsewhere are refused', () => {
         angle: 0,
         pose: 'peace',
         look,
-        carry: 'barfi',
+        carry: 'mooncake',
       },
     ],
   };
-  expect(parsePhoto(good)).toMatchObject({ people: [{ carry: 'barfi', pose: 'peace' }] });
+  expect(parsePhoto(good)).toMatchObject({ people: [{ carry: 'mooncake', pose: 'peace' }] });
   expect(parsePhoto({ ...good, eye: [0, 2, 0] })).toBeNull();
   expect(parsePhoto({ ...good, hour: NaN })).toBeNull();
   expect(parsePhoto({ ...good, people: Array(9).fill(good.people[0]) })).toBeNull();
@@ -236,6 +314,6 @@ test('photographs and poses from elsewhere are refused', () => {
     ride: 'wheel',
     seat: 4,
   });
-  expect(parseFairPose({ carry: 'momo', bite: 2 })).toEqual({ carry: 'momo', bite: 2 });
+  expect(parseFairPose({ carry: 'baozi', bite: 2 })).toEqual({ carry: 'baozi', bite: 2 });
   expect(parseFairPose({ ride: 'rocket' })).toBeNull();
 });

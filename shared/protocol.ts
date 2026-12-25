@@ -394,6 +394,7 @@ export interface MissionMark {
     | 'papers'
     | 'recorder'
     | 'podium'
+    | 'lantern'
     | 'wreck';
 }
 /** A crew mission in progress, as each member sees it. */

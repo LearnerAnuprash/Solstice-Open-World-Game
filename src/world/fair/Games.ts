@@ -6,7 +6,7 @@ import {
   GAMES,
   SIGNS,
   STAKES,
-  burjaPays,
+  hooPays,
   derbyWinner,
   type GameId,
 } from '../../../shared/fair.js';
@@ -1414,7 +1414,7 @@ const FACES = [
   [0, -1, 0],
 ].map(([x, y, z]) => new THREE.Vector3(x, y, z));
 const UP = new THREE.Vector3(0, 1, 0);
-class Burja extends Table {
+class HooHey extends Table {
   protected readonly choices = SIGNS.length;
   private readonly dice: THREE.Group[] = [];
   private readonly cup: THREE.Group;
@@ -1422,7 +1422,7 @@ class Burja extends Table {
   private shown: number[] = [0, 1, 2, 3, 4, 5];
   private readonly spins: { x: number; z: number; axis: THREE.Vector3; ry: number }[] = [];
   constructor() {
-    super('burja');
+    super('hoohey');
     this.eye.set(0, 1.85, 2.35);
     this.look.set(0, 0.5, 0.8);
     this.part((kit) => {
@@ -1538,7 +1538,7 @@ class Burja extends Table {
   }
   protected settle(hand: Hand) {
     const n = this.shown.filter((s) => s === this.pick).length;
-    this.paid(hand, burjaPays(n), `${n} ${SIGNS[this.pick]}`);
+    this.paid(hand, hooPays(n), `${n} ${SIGNS[this.pick]}`);
   }
   protected override get chosen() {
     return SIGNS[this.pick]!;
@@ -1669,7 +1669,7 @@ export const makeGames = (): ReadonlyMap<GameId, Game> =>
       new Moles(),
       new Ducks(),
       new Fortune(),
-      new Burja(),
+      new HooHey(),
       new Derby(),
     ].map((game) => [game.id, game]),
   );

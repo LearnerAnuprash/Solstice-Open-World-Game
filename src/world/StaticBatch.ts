@@ -162,7 +162,19 @@ interface Cell {
   placements: Placement[];
   meshes: THREE.Mesh[] | null;
   shown: boolean;
+  /** What is still to be made of a cell being got ready ahead of the player. */
+  slices: Slice[] | null;
+  ready: THREE.Mesh[];
 }
+/** As much of one material as goes to the graphics card at once. */
+interface Slice {
+  material: THREE.Material;
+  placements: Placement[];
+}
+/** Corners in a slice, about: a millisecond or two of work. */
+const SLICE = 24000,
+  /** How far beyond its range a cell is got ready, m. */
+  AHEAD = 60;
 
 /**
  * Merge static scenery by material: one draw per material for the camera. Shadows are
@@ -179,6 +191,8 @@ export class StaticBatch {
   readonly casters: ShadowCaster[] = [];
   private readonly cells = new Map<string, Cell>();
   private scene: THREE.Scene | null = null;
+  /** Cells just out of range, to be got ready. */
+  private readonly coming: { cell: Cell; distance: number }[] = [];
   matrix: THREE.Matrix4;
   quaternion: THREE.Quaternion;
   private readonly euler = new THREE.Euler();
@@ -221,6 +235,8 @@ export class StaticBatch {
           placements: [],
           meshes: null,
           shown: false,
+          slices: null,
+          ready: [],
         };
         this.cells.set(key, cell);
       }
@@ -298,6 +314,7 @@ export class StaticBatch {
   show(focus: Position2D) {
     const range = this.options.range ?? Infinity,
       keep = range + (this.options.chunk ?? 0);
+    this.coming.length = 0;
     for (const cell of this.cells.values()) {
       const dx = Math.max(0, Math.abs(focus.x - cell.x) - cell.half),
         dz = Math.max(0, Math.abs(focus.z - cell.z) - cell.half);
@@ -306,12 +323,48 @@ export class StaticBatch {
         if (!cell.meshes) this.buildCell(cell);
         if (!cell.shown) for (const mesh of cell.meshes!) mesh.visible = true;
         cell.shown = true;
-      } else if (cell.meshes && distance > keep) this.dropCell(cell);
-      else if (cell.meshes && cell.shown) {
+      } else if (distance > Math.max(keep, range + AHEAD)) {
+        if (cell.meshes || cell.slices) this.dropCell(cell);
+      } else if (!cell.meshes) {
+        if (distance < range + AHEAD) this.coming.push({ cell, distance });
+      } else if (cell.shown) {
         for (const mesh of cell.meshes) mesh.visible = false;
         cell.shown = false;
       }
     }
+  }
+  /**
+   * Make one slice of the nearest cell that is coming into range, and draw it once so that
+   * it is on the graphics card by the time it is seen. Once a frame; whether there was one.
+   */
+  advance() {
+    let next: Cell | null = null,
+      nearest = Infinity;
+    for (const { cell, distance } of this.coming)
+      if (!cell.meshes && distance < nearest) {
+        next = cell;
+        nearest = distance;
+      }
+    if (!next) return false;
+    const cell = next;
+    cell.slices ??= this.slice(cell);
+    const slice = cell.slices.pop();
+    if (slice) {
+      const mesh = this.makeSlice(cell, slice);
+      mesh.visible = true;
+      mesh.frustumCulled = false;
+      mesh.onAfterRender = () => {
+        mesh.onAfterRender = () => {};
+        mesh.frustumCulled = true;
+        mesh.visible = cell.shown;
+      };
+    }
+    if (!cell.slices.length) {
+      cell.meshes = cell.ready;
+      cell.slices = null;
+      cell.ready = [];
+    }
+    return true;
   }
   /** How many cells are built just now, and how many there are. */
   get cellCount() {
@@ -319,25 +372,40 @@ export class StaticBatch {
     for (const cell of this.cells.values()) if (cell.meshes) built++;
     return { built, total: this.cells.size };
   }
-  private buildCell(cell: Cell) {
-    const byMaterial = new Map<THREE.Material, Placement[]>();
+  /** What a cell is made of, by material, the big ones in several pieces. */
+  private slice(cell: Cell) {
+    const slices: Slice[] = [],
+      open = new Map<THREE.Material, { slice: Slice; corners: number }>();
     for (const p of cell.placements) {
-      let list = byMaterial.get(p.material);
-      if (!list) byMaterial.set(p.material, (list = []));
-      list.push(p);
+      let entry = open.get(p.material);
+      if (!entry || entry.corners > SLICE) {
+        entry = { slice: { material: p.material, placements: [] }, corners: 0 };
+        open.set(p.material, entry);
+        slices.push(entry.slice);
+      }
+      entry.slice.placements.push(p);
+      entry.corners += p.shape.attributes.position.count;
     }
-    cell.meshes = [];
-    for (const [material, placements] of byMaterial) {
-      const mesh = new THREE.Mesh(release(this.merge(material, placements)), material);
-      mesh.name = `Detail ${cell.key}`;
-      mesh.castShadow =
-        !!this.options.shadows && !material.userData.noShadow && !material.transparent;
-      mesh.receiveShadow = true;
-      mesh.matrixAutoUpdate = false;
-      mesh.visible = false;
-      this.scene?.add(mesh);
-      cell.meshes.push(mesh);
-    }
+    return slices;
+  }
+  private makeSlice(cell: Cell, { material, placements }: Slice) {
+    const mesh = new THREE.Mesh(release(this.merge(material, placements)), material);
+    mesh.name = `Detail ${cell.key}`;
+    mesh.castShadow =
+      !!this.options.shadows && !material.userData.noShadow && !material.transparent;
+    mesh.receiveShadow = true;
+    mesh.matrixAutoUpdate = false;
+    mesh.visible = false;
+    this.scene?.add(mesh);
+    cell.ready.push(mesh);
+    return mesh;
+  }
+  /** All that is left of a cell, now. */
+  private buildCell(cell: Cell) {
+    for (const slice of cell.slices ?? this.slice(cell)) this.makeSlice(cell, slice);
+    cell.meshes = cell.ready;
+    cell.slices = null;
+    cell.ready = [];
     cell.shown = false;
   }
   /**
@@ -429,11 +497,13 @@ export class StaticBatch {
     return geometry;
   }
   private dropCell(cell: Cell) {
-    for (const mesh of cell.meshes ?? []) {
+    for (const mesh of [...(cell.meshes ?? []), ...cell.ready]) {
       mesh.removeFromParent();
       mesh.geometry.dispose();
     }
     cell.meshes = null;
+    cell.slices = null;
+    cell.ready = [];
     cell.shown = false;
   }
 }

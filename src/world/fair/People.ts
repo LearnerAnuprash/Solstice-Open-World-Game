@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { FOODS, RIDES, SHOWS, STALL, stallFront, type RideId } from '../../../shared/fair.js';
-import { CASTLE, HELTER, WELL, helterAt } from './MoreRides.js';
+import { CASTLE, CHUTE, WELL, chuteAt } from './MoreRides.js';
 import {
   FOUNTAIN,
   PHOTO_BOOTH,
@@ -10,6 +10,10 @@ import {
   STAGE,
   type Seat,
 } from './Grounds.js';
+import { DANCERS, dancer } from './Dance.js';
+import { DANCE } from './Grounds.js';
+import { PAGODA, SHOP_SPOTS, TEMPLE, bridgeAt } from './OldTown.js';
+import { BITE } from './Grip.js';
 import { chance, type Hold, type Ride } from './Ride.js';
 
 /** What someone is doing with their body. */
@@ -29,7 +33,9 @@ export type Act =
   | 'point'
   | 'photo'
   | 'play'
-  | 'mat';
+  | 'mat'
+  /** Running with a pole held up in both hands. */
+  | 'pole';
 
 /** Someone at the fair just now, in the fair's own frame (from the fountain). */
 export interface Doing {
@@ -43,6 +49,8 @@ export interface Doing {
   /** What is in their hand, and how many bites are gone. */
   carry: string | null;
   bite: number;
+  /** Seconds into the bite being taken; −1 between them. */
+  chew: number;
   /** On a ride: which seat to sit in. */
   seat: THREE.Object3D | null;
   hold: Hold;
@@ -70,6 +78,7 @@ export const doing = (): Doing => ({
   speed: 0,
   carry: null,
   bite: 0,
+  chew: -1,
   seat: null,
   hold: 'bar',
   thrill: 0,
@@ -113,6 +122,58 @@ export const STROLLS: readonly (readonly Corner[])[] = [
     [-7.4, 45],
     [-7.4, 18],
   ],
+  // Over the great bridge, down the main street to the pagoda, and back on the other side.
+  [
+    [40, 2.6],
+    [92, 2.6],
+    [97, 5.7],
+    [122, 5.7],
+    [186, 6.2],
+    [189, 4],
+    [186, 1.8],
+    [122, 2.5],
+    [97, 2.5],
+    [90, -1.6],
+    [40, -1.6],
+  ],
+  // The silk street and the lamp street, each a loop.
+  [
+    [128, -27.6],
+    [172, -27.6],
+    [172, -32.2],
+    [128, -32.2],
+  ],
+  [
+    [128, 38],
+    [184, 38],
+    [184, 42.4],
+    [128, 42.4],
+  ],
+  // From the pagoda up the temple way, through the middle of its gate, round the burner.
+  [
+    [181, 0.4],
+    [181, -52],
+    [179.3, -57],
+    [179.3, -67],
+    [184, -78],
+    [186, -84],
+    [184, -91],
+    [178, -93],
+    [172, -91],
+    [170, -84],
+    [172, -78],
+    [176.7, -67],
+    [176.7, -57],
+    [175.4, -52],
+    [175.4, 0.4],
+  ],
+  // In at the north gate, past the dragon, to the big wheel's street.
+  [
+    [15.4, -132],
+    [15.4, -54],
+    [18.8, -54],
+    [18.8, -132],
+  ],
 ];
 interface Loop {
   points: { x: number; z: number; from: number; dx: number; dz: number; length: number }[];
@@ -147,17 +208,23 @@ const FOOD_IDS = FOODS.map((food) => food.id);
 /** Seconds between one bite and the next. */
 export const CHEW = 5.2;
 const eating = (out: Doing, clock: number, id: string, phase: number) => {
+  const { bites } = FOODS.find((food) => food.id === id)!;
+  // Bite after bite, then empty hands for a while and another from the stall.
+  const u = clock / CHEW + phase * 40;
+  const chew = (u % 1) * CHEW;
+  const gone = Math.floor(u - BITE.at / CHEW) % (bites + 2);
+  if (gone >= bites) return;
   out.carry = id;
-  const bites = FOODS.find((food) => food.id === id)!.bites;
-  out.bite = Math.floor((clock / CHEW + phase * 40) % bites);
+  out.bite = gone;
+  out.chew = chew < BITE.length ? chew : -1;
 };
 
 /** Everyone at the fair. Where each one is depends on the clock and nothing else. */
 export function gather(rides: ReadonlyMap<RideId, Ride>, seats: readonly Seat[]): Person[] {
   const people: Person[] = [];
-  let looks = 3;
+  let looks = 0;
   const add = (at: Person['at'], extra: Partial<Pick<Person, 'size' | 'staff' | 'post'>> = {}) =>
-    people.push({ look: (looks += 5), size: 1, staff: false, ...extra, at });
+    people.push({ look: looks++, size: 1, staff: false, ...extra, at });
   const still = (
     x: number,
     z: number,
@@ -200,7 +267,7 @@ export function gather(rides: ReadonlyMap<RideId, Ride>, seats: readonly Seat[])
       add(
         (clock, out) => {
           Object.assign(out, { x: food.x + 1.6, z: food.z - 1.2, angle: -1.7, act: 'eat' });
-          eating(out, clock, i % 4 === 1 ? 'candyfloss' : 'kulfi', i * 0.31);
+          eating(out, clock, i % 4 === 1 ? 'candyfloss' : 'tanghulu', i * 0.31);
         },
         { size: 0.66 },
       );
@@ -210,7 +277,7 @@ export function gather(rides: ReadonlyMap<RideId, Ride>, seats: readonly Seat[])
   }
 
   // Strolling: alone, in pairs, and with a child by the hand.
-  for (let i = 0; i < 64; i++) {
+  for (let i = 0; i < 118; i++) {
     const loop = loops[i % loops.length]!;
     const pace = 0.95 + chance(i, 4) * 0.45;
     const start = chance(i, 9) * loop.length;
@@ -231,16 +298,69 @@ export function gather(rides: ReadonlyMap<RideId, Ride>, seats: readonly Seat[])
             n = Math.hypot(dx, dz) || 1;
           out.x = here.x + (-dz / n) * offset;
           out.z = here.z + (dx / n) * offset;
+          out.y = bridgeAt(out.x, out.z);
           out.angle = Math.atan2(-dx, -dz);
           out.act = 'walk';
           out.speed = pace;
-          if (snack && k === 0 && snack !== 'momo') eating(out, clock, snack, i * 0.17);
+          if (snack && k === 0 && !['xiaolongbao', 'noodles'].includes(snack))
+            eating(out, clock, snack, i * 0.17);
           else if (prize && k === party - 1) out.carry = prize;
           else if (child) out.carry = i % 2 ? 'pinwheel' : 'balloon';
         },
         { size: child ? 0.6 + chance(i, k) * 0.12 : 1 },
       );
     }
+  }
+
+  // The shops inside the walls: a keeper behind every counter, customers before most.
+  SHOP_SPOTS.forEach((shop, i) => {
+    // Shops look along their own +z; people look along −z.
+    const out = shop.angle + Math.PI;
+    still(shop.x - 0.6 + (i % 3) * 0.5, shop.back, out, 'serve', { y: 0.05 }, { staff: true });
+    if (i % 4 !== 1) still(shop.x - 1.1, shop.front, shop.angle, i % 2 ? 'point' : 'stand');
+    if (i % 3 === 0) still(shop.x + 0.2, shop.front, shop.angle + 0.35, 'talk');
+    if (i % 5 === 2)
+      still(shop.x - 0.3, shop.front, shop.angle, 'point', { carry: 'pinwheel' }, { size: 0.62 });
+  });
+  // The dragon and those who carry it, and the crowd round them.
+  for (let i = 0; i < DANCERS; i++)
+    add(
+      (clock, out) => {
+        out.speed = dancer(clock, i, out);
+        out.act = 'pole';
+      },
+      { staff: true },
+    );
+  for (let i = 0; i < 34; i++) {
+    const a = 0.5 + (i / 34) * (Math.PI * 2 - 0.6),
+      r = DANCE.r + 0.5 + (i % 2) * 0.95;
+    const x = DANCE.x + Math.cos(a) * r,
+      z = DANCE.z + Math.sin(a) * r;
+    still(
+      x,
+      z,
+      facing(x, z, DANCE.x, DANCE.z),
+      (['cheer', 'point', 'stand', 'photo', 'cheer'] as const)[i % 5]!,
+      i % 9 === 4 ? { carry: 'balloon' } : {},
+      { size: i % 6 === 2 ? 0.66 : 1 },
+    );
+  }
+  // At the temple: standing before the burner, and gazing up at the pagoda.
+  for (let i = 0; i < 8; i++) {
+    const { x, z } = TEMPLE.burner;
+    const a = 0.4 + (i / 8) * Math.PI * 2;
+    still(
+      x + Math.cos(a) * 3.6,
+      z + Math.sin(a) * 3.6,
+      facing(x + Math.cos(a), z + Math.sin(a), x, z),
+      i % 3 ? 'stand' : 'point',
+    );
+  }
+  for (let i = 0; i < 6; i++) {
+    const a = 2.2 + i * 0.42;
+    const x = PAGODA.x + Math.cos(a) * 13,
+      z = PAGODA.z + Math.sin(a) * 13;
+    still(x, z, facing(x, z, PAGODA.x, PAGODA.z), i % 2 ? 'photo' : 'point');
   }
 
   // At the tables and on the benches.
@@ -324,7 +444,7 @@ export function gather(rides: ReadonlyMap<RideId, Ride>, seats: readonly Seat[])
     }
   }
 
-  // The helter skelter: up the stairs inside, out at the top, down on a mat.
+  // The pagoda slide: up the stairs inside, out at the top, down on a mat.
   const slide = RIDES.find((ride) => ride.id === 'slide')!;
   for (let i = 0; i < 4; i++)
     add(
@@ -338,16 +458,16 @@ export function gather(rides: ReadonlyMap<RideId, Ride>, seats: readonly Seat[])
           out.away = t < 10;
           Object.assign(out, {
             x: slide.x,
-            y: HELTER.height + 0.6,
+            y: CHUTE.height + 0.6,
             z: slide.z - 1.5,
             angle: 0,
             act: 'cheer',
           });
           return;
         }
-        if (down < HELTER.seconds) {
-          const u = down / HELTER.seconds;
-          const heading = helterAt(u * u * 0.35 + u * 0.65, spot);
+        if (down < CHUTE.seconds) {
+          const u = down / CHUTE.seconds;
+          const heading = chuteAt(u * u * 0.35 + u * 0.65, spot);
           Object.assign(out, {
             x: slide.x + spot.x,
             y: spot.y - 0.25,

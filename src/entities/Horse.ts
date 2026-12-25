@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { clamp, damp } from '../core/math.js';
 import type { Controls } from '../core/types.js';
 import { terrainHeight } from '../world/Terrain.js';
-import { Animal } from './animals/Animal.js';
+import { Animal, Fidget } from './animals/Animal.js';
 import { AnimalModels, type AnimalModel } from './animals/AnimalModels.js';
 import { HORSE_COATS } from './animals/Coats.js';
 import type { Vehicle } from './Vehicle.js';
@@ -266,6 +266,7 @@ export class HorseRig {
   /** Galloped out: it has to get its wind back first. */
   private winded = false;
   private time = Math.random() * 60;
+  private readonly fidget = new Fidget('horse');
   /** Someone to look round at (radians from ahead, left positive), if near. */
   look: number | null = null;
   /** Hooves that came down this frame. */
@@ -389,8 +390,9 @@ export class HorseRig {
       this.rest = 0.95;
     }
   }
-  /** Move the animal, once a frame. `far` draws the plainer model. */
-  update(dt: number, far: boolean) {
+  /** Move the animal, once a frame, `distance` meters from the camera. */
+  update(dt: number, distance: number) {
+    const far = distance > 34;
     this.dress();
     const { animal, vehicle } = this;
     this.footfalls = 0;
@@ -419,11 +421,13 @@ export class HorseRig {
     // Turning on the spot, its feet still have to walk round.
     const speed = standing ? Math.min(1, Math.abs(this.turning) * 0.6) : vehicle.speed;
     const calm = !ridden && standing && this.look === null;
-    animal.setPlain(far);
+    const graze = calm && Math.sin(this.time * 0.13 + vehicle.id) > -0.35;
+    animal.setDistance(distance);
     animal.update(dt, {
       speed,
       turn: this.turning,
-      graze: calm && Math.sin(this.time * 0.13 + vehicle.id) > -0.35,
+      graze,
+      gesture: this.fidget.update(dt, calm && !graze && speed < 0.1),
       alert: !calm && standing,
       look: this.look ?? 0,
       air: flying ? (vehicle.controlled ? vehicle.verticalSpeed : this.climbing) : null,

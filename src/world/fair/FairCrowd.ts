@@ -3,11 +3,12 @@ import { FAIR } from '../../../shared/fair.js';
 import type { OutfitStyle } from '../../../shared/outfits.js';
 import { UNIFORMS } from '../../../shared/outfits.js';
 import type { ReferenceAssets } from '../../assets/ReferenceAssets.js';
-import { crowdAppearance } from '../../core/Appearance.js';
 import { Avatar } from '../../entities/Avatar.js';
 import { plainer } from '../../rendering/Simpler.js';
-import { CHEW, doing, type Doing, type Person } from './People.js';
+import { doing, type Doing, type Person } from './People.js';
 import { handheld, type Held } from './Treats.js';
+import { holdFood } from './Grip.js';
+import { FarPeople, STEPS, festive, visitor, type Stance } from './FarPeople.js';
 import type { Hold } from './Ride.js';
 
 /** How many are drawn as real people, by graphics quality; the rest are simple figures. */
@@ -15,7 +16,14 @@ const DETAILED = { high: 30, medium: 22, low: 12 } as const;
 export type Quality = keyof typeof DETAILED;
 /** Simple figures are drawn this near, m. */
 const FAR = 260;
-const STAFF: OutfitStyle = UNIFORMS.clerk;
+/** Red and gold, for whoever works here. */
+const STAFF: OutfitStyle = {
+  ...UNIFORMS.clerk,
+  peasant: 1,
+  tint: 0xd8402e,
+  hat: 'cap',
+  hatColor: 0xb3211c,
+};
 
 const hand = new THREE.Vector3(),
   pole = new THREE.Vector3(),
@@ -23,8 +31,7 @@ const hand = new THREE.Vector3(),
   turn = new THREE.Quaternion(),
   matrix = new THREE.Matrix4(),
   scale = new THREE.Vector3(),
-  up = new THREE.Vector3(0, 1, 0),
-  tint = new THREE.Color();
+  up = new THREE.Vector3(0, 1, 0);
 
 /** A hand to a point given in the avatar's own frame: x to its right, −z ahead. */
 export function handTo(
@@ -40,21 +47,21 @@ export function handTo(
   pole.set(sign * 0.7, -1, 0.35).transformDirection(avatar.root.matrixWorld);
   avatar.reach(side, hand, pole, weight);
 }
-/** How far up to the mouth the hand is, `t` seconds into a bite. */
-export const lifted = (t: number) =>
-  THREE.MathUtils.smoothstep(t, 0.3, 1.2) * (1 - THREE.MathUtils.smoothstep(t, 1.9, 2.8));
-/** One hand to the mouth and back, with a nod and some chewing. Call after posing. */
-export function eat(avatar: Avatar, t: number, seated = false) {
-  const lift = lifted(t);
+/** Carry something, or eat it: the way it is held if it has one, or just out in front. */
+export function carryIt(
+  avatar: Avatar,
+  grip: THREE.Object3D,
+  id: string,
+  eaten: number,
+  t: number,
+  angle: number,
+  seated = false,
+) {
+  if (holdFood(avatar, grip, id, eaten, t, seated)) return;
   avatar.root.updateWorldMatrix(true, false);
-  if (avatar.headPosition(mouth)) {
-    avatar.root.worldToLocal(mouth);
-    const y = THREE.MathUtils.lerp(seated ? 1 : 1.12, mouth.y - 0.13, lift),
-      z = THREE.MathUtils.lerp(-0.34, mouth.z - 0.2, lift),
-      x = THREE.MathUtils.lerp(0.17, 0.04, lift);
-    handTo(avatar, 'r', x, y, z);
-  }
-  avatar.turn('Head', -0.12 * lift + (t > 2.2 ? Math.max(0, Math.sin(t * 13)) * 0.035 : 0));
+  handTo(avatar, 'r', 0.22, 1.12, -0.32);
+  grip.position.set(0, 0.09, 0);
+  level(grip, angle);
 }
 /** Hands for a seat on a ride, thrown up when it frightens them. */
 export function holdOn(avatar: Avatar, hold: Hold, thrill: number, time: number, bold: boolean) {
@@ -99,7 +106,7 @@ interface Slot {
 }
 /**
  * The people at the fair. Those nearest the camera are real, dressed and animated; behind
- * them stand simple figures, five instanced shapes for all the rest.
+ * them stand the same people baked into plain shapes, one draw call for all the rest.
  */
 export class FairCrowd {
   private readonly slots: Slot[] = [];
@@ -107,7 +114,6 @@ export class FairCrowd {
   readonly now: Doing[];
   private readonly near: { index: number; d: number }[] = [];
   private readonly wanted = new Set<number>();
-  private readonly shapes: Record<'torso' | 'head' | 'hair' | 'legs' | 'lap', THREE.InstancedMesh>;
   private frame = 0;
   /** Someone the player is talking to or standing in for: not drawn. */
   hidden: ReadonlySet<number> = new Set();
@@ -117,80 +123,23 @@ export class FairCrowd {
     private readonly quality: () => Quality,
   ) {
     this.now = people.map(doing);
-    const make = (geometry: THREE.BufferGeometry, color = 0xffffff) => {
-      const mesh = new THREE.InstancedMesh(
-        geometry,
-        new THREE.MeshStandardMaterial({ color, roughness: 0.9 }),
-        people.length,
-      );
-      mesh.name = 'Fair people';
-      mesh.frustumCulled = false;
-      mesh.count = 0;
-      mesh.position.set(FAIR.x, FAIR.elevation, FAIR.z);
-      scene.add(mesh);
-      return mesh;
-    };
-    const capsule = (r: number, l: number) => new THREE.CapsuleGeometry(r, l, 2, 7);
-    const merge = (parts: THREE.BufferGeometry[]) => {
-      const all = parts.map((p) => p.toNonIndexed());
-      const out = new THREE.BufferGeometry();
-      for (const name of ['position', 'normal', 'uv']) {
-        const size = name === 'uv' ? 2 : 3;
-        const array = all.flatMap((g) => Array.from(g.getAttribute(name).array));
-        out.setAttribute(name, new THREE.Float32BufferAttribute(array, size));
-      }
-      return out;
-    };
-    this.shapes = {
-      torso: make(
-        merge([
-          capsule(0.17, 0.3).scale(1.15, 1, 0.75).translate(0, 1.18, 0),
-          capsule(0.05, 0.42).rotateZ(0.12).translate(-0.25, 1.13, 0),
-          capsule(0.05, 0.42).rotateZ(-0.12).translate(0.25, 1.13, 0),
-        ]),
-      ),
-      head: make(
-        new THREE.SphereGeometry(0.115, 8, 7).scale(0.9, 1.15, 1).translate(0, 1.64, -0.01),
-      ),
-      hair: make(
-        new THREE.SphereGeometry(0.125, 8, 5, 0, Math.PI * 2, 0, Math.PI * 0.55)
-          .scale(0.95, 1.1, 1.05)
-          .rotateX(0.35)
-          .translate(0, 1.67, 0.015),
-      ),
-      legs: make(
-        merge([
-          capsule(0.075, 0.72).translate(-0.095, 0.45, 0),
-          capsule(0.075, 0.72).translate(0.095, 0.45, 0),
-        ]),
-        0xffffff,
-      ),
-      lap: make(
-        merge(
-          [-0.1, 0.1].flatMap((x) => [
-            capsule(0.075, 0.34)
-              .rotateX(Math.PI / 2)
-              .translate(x, 0.93, -0.22),
-            capsule(0.065, 0.36).translate(x, 0.66, -0.44),
-          ]),
-        ),
-      ),
-    };
-    const skins = [0xe8b692, 0xc98f68, 0x9a6544, 0xdba57e],
-      shirts = [
-        0xd4553d, 0x3c78c2, 0xe9c24a, 0x5a9e5e, 0xf0ebe0, 0xb65aa2, 0x37a3a0, 0x6b5a94, 0xe58a3c,
-      ],
-      trousers = [0x2d3b52, 0x4a4038, 0x23262e, 0x6d6250],
-      hairs = [0x231c1a, 0x3f2a1e, 0x14131a, 0x6b4a2e];
-    this.tints = people.map(({ look, staff }) => ({
-      torso: staff ? 0xb2382f : shirts[(look * 7) % 9]!,
-      head: skins[look % 4]!,
-      hair: hairs[(look * 3) % 4]!,
-      legs: trousers[(look * 5) % 4]!,
-      lap: trousers[(look * 5) % 4]!,
-    }));
+    this.far = new FarPeople(
+      scene,
+      people.length,
+      new THREE.Vector3(FAIR.x, FAIR.elevation, FAIR.z),
+    );
   }
-  private readonly tints: Record<'torso' | 'head' | 'hair' | 'legs' | 'lap', number>[];
+  /** Those further off, worked out while loading. */
+  private readonly far: FarPeople;
+  prepare(assets: ReferenceAssets) {
+    this.far.prepare(assets, STAFF, (avatar, stance) => {
+      if (stance === 'cheer')
+        for (const side of ['l', 'r'] as const) handTo(avatar, side, 0.36, 1.72, -0.16);
+      else if (stance === 'carry') handTo(avatar, 'r', 0.19, 1.2, -0.3);
+      else if (stance === 'talk') handTo(avatar, 'l', 0.3, 1.18, -0.3, 0.85);
+      else if (stance === 'sit') holdOn(avatar, 'lap', 0, 0, false);
+    });
+  }
   useReference(assets: ReferenceAssets) {
     this.assets = assets;
   }
@@ -198,11 +147,11 @@ export class FairCrowd {
     return this.slots.filter((slot) => slot.avatar.root.visible).length;
   }
   private slot(person: Person): Slot | null {
-    const body = crowdAppearance(person.look).body;
+    const body = visitor(person.look).body;
     const free = this.slots.find((s) => s.person < 0 && s.avatar.appearance.body === body);
     if (free) return free;
     if (this.slots.length < DETAILED[this.quality()] && this.assets) {
-      const avatar = new Avatar(this.assets, crowdAppearance(person.look), null);
+      const avatar = new Avatar(this.assets, visitor(person.look), null);
       const grip = new THREE.Group();
       avatar.hold('r', grip);
       this.scene.add(avatar.root);
@@ -217,7 +166,7 @@ export class FairCrowd {
       slot.person = -1;
       slot.avatar.root.visible = false;
     }
-    for (const shape of Object.values(this.shapes)) shape.visible = false;
+    this.far.hide();
   }
   update(dt: number, clock: number, eye: THREE.Vector3, ahead: THREE.Vector3) {
     this.frame++;
@@ -228,6 +177,7 @@ export class FairCrowd {
     this.people.forEach((person, i) => {
       const now = this.now[i]!;
       now.y = now.speed = now.thrill = now.bite = 0;
+      now.chew = -1;
       now.carry = now.seat = null;
       now.away = false;
       person.at(clock, now);
@@ -271,8 +221,8 @@ export class FairCrowd {
       if (!slot) break;
       slot.person = index;
       slot.owed = 0;
-      slot.avatar.setAppearance(crowdAppearance(person.look));
-      slot.avatar.setOutfit(person.staff ? STAFF : null);
+      slot.avatar.setAppearance(visitor(person.look));
+      slot.avatar.setOutfit(person.staff ? STAFF : festive(person.look));
       slot.avatar.root.visible = true;
       shown.add(index);
     }
@@ -286,6 +236,7 @@ export class FairCrowd {
     this.people.forEach((person, i) => {
       const now = this.now[i]!;
       now.y = now.speed = now.thrill = now.bite = 0;
+      now.chew = -1;
       now.carry = now.seat = null;
       now.away = false;
       person.at(clock, now);
@@ -324,6 +275,9 @@ export class FairCrowd {
     // Further off, a pose every other frame looks the same.
     if (d > 22 && (this.frame + slot.person) % 2) return;
     pose(avatar, now, clock, slot.person, slot.owed);
+    if (now.carry && slot.held && HANDS_FREE.has(now.act))
+      carryIt(avatar, slot.grip, now.carry, now.bite, now.chew, now.angle, now.act === 'sitEat');
+    else if (slot.held) level(slot.grip, now.angle);
     slot.owed = 0;
   }
   private carry(slot: Slot, now: Doing, clock: number) {
@@ -335,60 +289,54 @@ export class FairCrowd {
       if (slot.held) slot.grip.add(slot.held.group);
     }
     slot.held?.update?.(clock + slot.person);
-    if (slot.held) level(slot.grip, now.angle);
   }
   /** Everyone without a body of their own. */
   private simple(count: number, shown: ReadonlySet<number>, clock: number) {
-    const { shapes } = this;
-    let standing = 0,
-      sitting = 0,
-      all = 0;
-    const put = (shape: THREE.InstancedMesh, at: number, color: number) => {
-      shape.setMatrixAt(at, matrix);
-      shape.setColorAt(at, tint.setHex(color));
-    };
+    const { far } = this;
+    far.begin();
     for (let k = 0; k < count; k++) {
       const { index } = this.near[k]!;
       if (shown.has(index)) continue;
       const now = this.now[index]!,
-        { size } = this.people[index]!,
-        colors = this.tints[index]!;
-      const sits = !!now.seat || now.act === 'sit' || now.act === 'sitEat' || now.act === 'mat';
+        { size, look, staff } = this.people[index]!;
+      const sits = !!now.seat || SITTING.has(now.act);
+      let stance: Stance = 'stand';
+      let bob = 0;
+      if (sits) stance = 'sit';
+      else if (now.act === 'walk' || now.act === 'run' || now.act === 'pole') {
+        // A stride takes as long as the legs need for the ground they cover.
+        const cycle = (clock * Math.max(1, now.speed)) / (1.35 * size) + index * 0.37;
+        stance = `walk${Math.floor((cycle % 1) * STEPS)}`;
+        if (now.act === 'run') bob = Math.abs(Math.sin(cycle * Math.PI * 2)) * 0.06;
+      } else if (now.act === 'dance' || now.act === 'cheer' || now.act === 'jump') {
+        const beat = clock * 1.8 + index * 0.31;
+        stance = Math.floor(beat) % 3 ? 'cheer' : 'talk';
+        bob = Math.abs(Math.sin(beat * Math.PI)) * (now.act === 'jump' ? 0.2 : 0.05);
+      } else if (now.carry) stance = 'carry';
+      else if (now.act !== 'stand' && Math.floor(clock * 0.4 + index * 0.7) % 3) stance = 'talk';
       if (now.seat) {
         now.seat.getWorldQuaternion(turn);
-        hand.set(0, sits ? 0.45 - 0.9 * size : 0, 0).applyQuaternion(turn);
+        hand.set(0, 0.45 * (1 - size), 0).applyQuaternion(turn);
       } else {
         turn.setFromAxisAngle(up, now.angle);
-        const bob =
-          now.act === 'walk' || now.act === 'run'
-            ? Math.abs(Math.sin(clock * (now.act === 'run' ? 9 : 5.5) + index)) * 0.045
-            : now.act === 'dance' || now.act === 'cheer'
-              ? Math.abs(Math.sin(clock * 5 + index)) * 0.08
-              : 0;
-        hand.set(0, bob + (sits ? (now.act === 'mat' ? 0.1 : 0.45) - 0.9 * size : 0), 0);
+        hand.set(0, 0.05 + bob - (now.act === 'mat' ? 0.36 * size : 0), 0);
       }
       matrix.compose(mouth.set(now.x, now.y, now.z).add(hand), turn, scale.setScalar(size));
-      put(shapes.torso, all, colors.torso);
-      put(shapes.head, all, colors.head);
-      put(shapes.hair, all, colors.hair);
-      all++;
-      if (sits) put(shapes.lap, sitting++, colors.lap);
-      else put(shapes.legs, standing++, colors.legs);
+      far.add(look, !!staff, stance, matrix, this.near[k]!.d);
     }
-    for (const [shape, n] of [
-      [shapes.torso, all],
-      [shapes.head, all],
-      [shapes.hair, all],
-      [shapes.legs, standing],
-      [shapes.lap, sitting],
-    ] as const) {
-      shape.visible = n > 0;
-      shape.count = n;
-      shape.instanceMatrix.needsUpdate = true;
-      if (shape.instanceColor) shape.instanceColor.needsUpdate = true;
-    }
+    far.end();
   }
 }
+const SITTING: ReadonlySet<Doing['act']> = new Set(['sit', 'sitEat', 'mat', 'ride']);
+/** What one can do and still have a hand for something to eat. */
+const HANDS_FREE: ReadonlySet<Doing['act']> = new Set([
+  'walk',
+  'eat',
+  'sitEat',
+  'stand',
+  'talk',
+  'sit',
+]);
 const straight = new THREE.Quaternion();
 /** Whatever is in a hand stands upright in the world, however the wrist is turned. */
 export function level(grip: THREE.Object3D, angle: number) {
@@ -402,15 +350,18 @@ export function pose(avatar: Avatar, now: Doing, clock: number, seed: number, dt
   switch (now.act) {
     case 'walk':
       avatar.pose(0, now.speed, false, 0, false, dt);
-      if (now.carry) {
-        avatar.root.updateWorldMatrix(true, false);
-        if (now.bite || seed % 2) eat(avatar, beat % CHEW);
-        else handTo(avatar, 'r', 0.22, 1.12, -0.32);
-      }
       return;
     case 'run':
       avatar.pose(0, Math.max(4.5, now.speed * 1.6), false, 0, false, dt);
       return;
+    case 'pole': {
+      avatar.pose(0, Math.max(4.2, now.speed), false, 0, false, dt);
+      avatar.root.updateWorldMatrix(true, false);
+      const lift = Math.sin(beat * 3.1) * 0.05;
+      handTo(avatar, 'l', -0.03, 1.02 + lift, -0.31);
+      handTo(avatar, 'r', 0.03, 1.42 + lift, -0.26);
+      return;
+    }
     case 'ride':
       avatar.seat('passenger', dt);
       holdOn(avatar, now.hold, now.thrill, beat, bold);
@@ -418,7 +369,6 @@ export function pose(avatar: Avatar, now: Doing, clock: number, seed: number, dt
     case 'sit':
     case 'sitEat':
       avatar.pose(0, 0, false, 0, false, dt, { clip: 'Sitting_Idle_Loop' });
-      if (now.act === 'sitEat') eat(avatar, beat % CHEW, true);
       return;
     case 'mat':
       // Legs out ahead on the ground.
@@ -503,13 +453,8 @@ export function pose(avatar: Avatar, now: Doing, clock: number, seed: number, dt
     }
     case 'eat':
       avatar.pose(0, 0, false, 0, false, dt, { clip: 'Idle_Loop' });
-      eat(avatar, beat % CHEW);
       return;
     default:
       avatar.pose(0, 0, false, 0, false, dt, { clip: 'Idle_Loop' });
-      if (now.carry) {
-        avatar.root.updateWorldMatrix(true, false);
-        handTo(avatar, 'r', 0.22, 1.12, -0.32);
-      }
   }
 }

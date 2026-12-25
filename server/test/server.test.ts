@@ -1133,7 +1133,7 @@ describe('shared world', () => {
     maya.send({ type: 'crew-start', mission: 'turf' });
     await skip(crew);
     await leo.next('coop', (m) => m.mission?.phase === 1);
-    const rows = [];
+    const rows: number[][] = [];
     for (const c of crew) rows.push((await c.next('npcs', (m) => m.gunmen.length > 0)).gunmen);
     const kings = (list: number[]) => {
       const out = new Map<number, number>();
@@ -1157,6 +1157,13 @@ describe('shared world', () => {
       leo.send({ type: 'gunman-hit', i: id, damage: 250 });
       await maya.next('gunman-down', (m) => m.i === id);
     }
+    // By then the rest have come running, two and one for each of the crew.
+    const late = await maya.next('npcs', (m) =>
+      [...kings(m.gunmen).keys()].some((id) => !kings(rows[0]).has(id)),
+    );
+    const more = [...kings(late.gunmen).keys()].filter((id) => !kings(rows[0]).has(id));
+    assert.equal(more.length, 4);
+    for (const id of more) leo.send({ type: 'gunman-hit', i: id, damage: 250 });
     await maya.next('coop', (m) => m.mission?.phase === 2);
     maya.send({ type: 'coop-quit' });
     await maya.next('coop-result');

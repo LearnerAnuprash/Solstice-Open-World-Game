@@ -9,7 +9,10 @@ import {
   ROCKET_PRICE,
   SPARKLER_PRICE,
   STALL,
+  CALLS,
   FOODS,
+  callSeed,
+  foodSeed,
   fairAt,
   foodById,
   gameById,
@@ -30,7 +33,8 @@ import type { Avatar } from '../entities/Avatar.js';
 import type { Character } from '../entities/Character.js';
 import { element, percent, setStyle, setText } from '../ui/dom.js';
 import type { City } from '../world/City.js';
-import { eat, handTo, holdOn, level } from '../world/fair/FairCrowd.js';
+import { BITE } from '../world/fair/Grip.js';
+import { carryIt, handTo, holdOn, level } from '../world/fair/FairCrowd.js';
 import type { FairSound } from '../world/fair/FairSound.js';
 import type { Fairground } from '../world/fair/Fairground.js';
 import type { Game, Hand } from '../world/fair/Games.js';
@@ -40,11 +44,11 @@ import {
   CASTLE,
   DODGEM_COLORS,
   FLOOR,
-  HELTER,
+  CHUTE,
   SWINGS,
   WELL,
   dodgemCar,
-  helterAt,
+  chuteAt,
   onWall,
   wallBike,
 } from '../world/fair/MoreRides.js';
@@ -118,8 +122,6 @@ type Mode =
 
 /** How near a stall's front, or a booth, one has to stand, m. */
 const NEAR = 1.7;
-/** Seconds one bite takes. */
-const BITE = 1.9;
 const up = new THREE.Vector3(0, 1, 0),
   a = new THREE.Vector3(),
   b = new THREE.Vector3(),
@@ -196,6 +198,7 @@ export class FairDay {
     if (carry) {
       pose.carry = carry;
       if (this.carried) pose.bite = this.bites;
+      if (this.chewing >= 0) pose.chewing = true;
     }
     return pose.ride || pose.carry ? pose : null;
   }
@@ -303,7 +306,7 @@ export class FairDay {
     if (mode || !world.onFoot) return;
     if (!inFair(world.character.position, 8)) {
       world.toast(
-        'The camera is for the Solstice Mela, south of the city. They hang your pictures there.',
+        'The camera is for Lantern City, south of the city. They hang your pictures there.',
       );
       return;
     }
@@ -485,7 +488,7 @@ export class FairDay {
     const index = FOODS.indexOf(food);
     const at = this.place(STALL.first + index * STALL.step, 1.5, STALL.row);
     world.sound.play('ticket', at, 0.6);
-    world.say(food.stall, index * 0.37, food.line, at);
+    world.say(food.stall, foodSeed(index), food.line, at);
     world.toast(`${food.name} · click to ${food.drink ? 'sip' : 'take a bite'}`);
   }
   private choose() {
@@ -544,14 +547,14 @@ export class FairDay {
     }
     const was = this.chewing;
     this.chewing += dt;
-    if (was < BITE * 0.5 && this.chewing >= BITE * 0.5) {
+    if (was < BITE.at && this.chewing >= BITE.at) {
       this.bites++;
       sound.play(food.drink ? 'sip' : 'bite', character.position, 0.8);
       const { vitals } = character;
       vitals.stamina = Math.min(100, vitals.stamina + food.energy);
       if (vitals.stamina >= 25) vitals.exhausted = false;
     }
-    if (this.chewing >= BITE) {
+    if (this.chewing >= BITE.length) {
       this.chewing = -1;
       if (this.bites >= food.bites) {
         this.carried = null;
@@ -659,7 +662,7 @@ export class FairDay {
       if (!this.visited) {
         this.visited = true;
         world.banner(
-          'SOLSTICE MELA',
+          'LANTERN CITY',
           'Rides, games, food and fireworks · K takes a photograph',
           true,
         );
@@ -697,7 +700,7 @@ export class FairDay {
         if (mode.went && loading && round > mode.round && at > 0.6) {
           this.leave();
           this.world.toast(
-            ['Again!', 'The ground is still moving', 'Legs like jelly', 'Worth every rupee'][
+            ['Again!', 'The ground is still moving', 'Legs like jelly', 'Worth every coin'][
               round % 4
             ]!,
           );
@@ -710,7 +713,7 @@ export class FairDay {
         mode.clock += dt;
         // Lean in to go faster, sit up to brake.
         mode.v += (1 + input.throttle * 0.55 - mode.v) * dt * 1.4;
-        mode.u += (mode.v * dt * 1.25) / HELTER.seconds;
+        mode.u += (mode.v * dt * 1.25) / CHUTE.seconds;
         if (mode.u >= 1) {
           const { clock } = mode;
           this.leave();
@@ -805,7 +808,7 @@ export class FairDay {
     }
     if (mode.left <= 0) {
       this.leave();
-      this.world.banner('MAUT KA KUAN', 'A minute on the wall. They want your autograph', true);
+      this.world.banner('WALL OF DEATH', 'A minute on the wall. They want your autograph', true);
     }
   }
   private cheer = 0;
@@ -954,7 +957,7 @@ export class FairDay {
     const at = this.place(STALL.first + i * STALL.step, 1.5, side * STALL.row);
     world.say(
       side > 0 ? FOODS[i]!.stall : GAMES[i]!.name,
-      i * 0.29 + side * 0.11,
+      callSeed(i, side),
       CALLS[side > 0 ? 'food' : 'game'][i]!,
       at,
     );
@@ -1049,7 +1052,7 @@ export class FairDay {
     const h = from.height,
       w = Math.min(from.width, (h * 4) / 3);
     g.drawImage(from, (from.width - w) / 2, 0, w, h, 0, 0, canvas.width, canvas.height);
-    setText(element('fair-print-by'), `${world.name}, Solstice Mela`);
+    setText(element('fair-print-by'), `${world.name}, Lantern City`);
     element('fair-print').classList.remove('hidden');
     this.printTimer = 5;
     world.share({ photo });
@@ -1073,9 +1076,16 @@ export class FairDay {
     if (!mode || mode.kind === 'queue') {
       if (avatar && this.held && world.onFoot && !character.vitals.dead) {
         avatar.root.updateWorldMatrix(true, false);
-        if (this.chewing >= 0) eat(avatar, (this.chewing / BITE) * 2.8);
-        else handTo(avatar, 'r', 0.24, 1.1, -0.34);
-        level(this.grip, character.angle);
+        const what = this.carried ?? this.pocket.prize;
+        if (what)
+          carryIt(
+            avatar,
+            this.grip,
+            what,
+            this.carried ? this.bites : 0,
+            this.chewing,
+            character.angle,
+          );
       }
       this.panel(null);
       return;
@@ -1135,7 +1145,7 @@ export class FairDay {
           // Up the stairs inside, and out at the top.
           this.place(
             x,
-            (HELTER.height + 0.5) * Math.min(1, mode.t / 2.2),
+            (CHUTE.height + 0.5) * Math.min(1, mode.t / 2.2),
             z - (mode.t > 2.2 ? 1.5 : 0),
             position,
           );
@@ -1145,7 +1155,7 @@ export class FairDay {
           avatar.pose(clock * 9, 2.2, false, 0, false, dt);
           break;
         }
-        character.angle = helterAt(mode.u, a);
+        character.angle = chuteAt(mode.u, a);
         this.place(x + a.x, a.y - 0.1, z + a.z, position);
         mesh.rotation.set(-0.12, character.angle, 0);
         mesh.updateMatrixWorld(true);
@@ -1240,9 +1250,10 @@ export class FairDay {
           dt,
         );
         if (this.held) {
-          if (PHOTO_POSES[mode.pose] !== 'cheer' && PHOTO_POSES[mode.pose] !== 'wave')
-            handTo(avatar, 'r', 0.24, 1.15, -0.34);
-          level(this.grip, character.angle);
+          const what = this.carried ?? this.pocket.prize;
+          if (what && PHOTO_POSES[mode.pose] !== 'cheer' && PHOTO_POSES[mode.pose] !== 'wave')
+            carryIt(avatar, this.grip, what, this.carried ? this.bites : 0, -1, character.angle);
+          else level(this.grip, character.angle);
         }
         break;
       }
@@ -1381,7 +1392,7 @@ export class FairDay {
         city.groundAt(camera.position.x, camera.position.z, FAIR.elevation + 0.5) + 0.35;
       camera.position.y = Math.max(camera.position.y, floor);
       camera.lookAt(b);
-      aim(ride?.id === 'coaster' ? 60 + Math.min(14, this.world.fair.naga.speed * 0.8) : 60);
+      aim(ride?.id === 'coaster' ? 60 + Math.min(14, this.world.fair.dragon.speed * 0.8) : 60);
       if (ride && ride.thrill > 0.55) this.world.shake(ride.thrill * dt * 0.9);
     }
     if (!inside) character.setFirstPerson(false);
@@ -1451,18 +1462,18 @@ export class FairDay {
         score = loading
           ? 'Hold tight'
           : mode.ride.id === 'coaster'
-            ? `${Math.round(this.world.fair.naga.speed * 3.6)} km/h`
+            ? `${Math.round(this.world.fair.dragon.speed * 3.6)} km/h`
             : `${Math.max(0, this.world.character.position.y - FAIR.elevation - 0.7).toFixed(0)} m up`;
         left = loading ? `Starts in ${countdown(time.left)}` : countdown(time.left);
         break;
       }
       case 'slide':
-        title = 'HELTER SKELTER';
+        title = 'CHUTE SKELTER';
         score = mode.t < 2.6 ? 'Up the stairs' : `${mode.clock.toFixed(1)} s`;
         hint = 'W lean back and go faster · S brake';
         break;
       case 'wall':
-        title = 'MAUT KA KUAN';
+        title = 'WALL OF DEATH';
         score = `${Math.round(mode.v * 3.6)} km/h · ${mode.height.toFixed(1)} m up${mode.tips ? ` · ${dollars(mode.tips)} in notes` : ''}`;
         left = countdown(mode.left);
         power = Math.min(1, mode.v / 13);
@@ -1527,30 +1538,3 @@ const input0 = (input: Input) => {
   input.orbit = 0;
   input.pitch = 0;
 };
-/** What the sellers shout at whoever walks by, from the gate to the fountain. */
-export const CALLS = {
-  food: [
-    'Barfi! Pistachio, cashew, coconut! Your dentist need never know!',
-    'Jalebi, jalebi, hot from the pan!',
-    'Momo! Steamed, fried or drowned in soup!',
-    'Chatpate! It bites and you say thank you!',
-    'Pani puri! Seven for you, because you look hungry!',
-    'Sel roti, round like the moon and twice as sweet!',
-    'Candy floss! Bigger than your head!',
-    'Popcorn! You hear that? That is freshness!',
-    'Kulfi! Cold as the mountain!',
-    'Chiya, garam chiya! Sit, sit, the rides can wait!',
-  ],
-  game: [
-    'Every balloon a winner! Step up, sharpshooter!',
-    'Ring the bottle, win the bear! My mother can do it!',
-    'Five balls, ten cans, no excuses!',
-    'Thirty seconds of glory! Who has the arm?',
-    'Ring the bell and I will call you sir! Or madam! Or boss!',
-    'The mice are laughing at you, friend!',
-    'Hook a duck, hook a duck! Every duck a prize!',
-    'Round and round she goes! Five times your money!',
-    'Langur burja! Jhanda, burja, place your bets!',
-    'They are at the gate! Last Again pays thirteen to one!',
-  ],
-} as const;

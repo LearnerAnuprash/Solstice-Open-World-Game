@@ -3595,7 +3595,8 @@ body.in-cutscene .subtitle {
 .voice-indicator {
   position: absolute;
   left: calc(22px + clamp(210px, 19vw, 270px) + 14px);
-  bottom: 24px;
+  /* Above the lines of the objective and what people say, which grow from the middle. */
+  bottom: 128px;
   padding: 5px 10px;
   border-radius: 999px;
   background: var(--glass);

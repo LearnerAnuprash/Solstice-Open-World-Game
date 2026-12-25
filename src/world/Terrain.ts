@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { clamp } from '../core/math.js';
 import type { Position2D } from '../core/types.js';
 import { SUBURB } from '../../shared/homes.js';
-import { FAIR } from '../../shared/fair.js';
+import { FAIR, fairAway } from '../../shared/fair.js';
 import { AIRPORT, SEABED, onAirport } from '../../shared/airport.js';
 import { GORGE, TRACKS, distances, trackLine } from '../../shared/race.js';
 
@@ -161,12 +161,11 @@ export function ground(x: number, z: number) {
   // Solstice Heights, the player neighborhood, sits on level ground.
   const level = 1 - smooth(SUBURB.radius, SUBURB.blend, Math.hypot(x - SUBURB.x, z - SUBURB.z));
   y += (SUBURB.elevation - y) * level;
-  // So does the fair; its field runs back into the hills over the next 60 m.
-  const outside = Math.hypot(
-    Math.max(0, Math.abs(x - FAIR.x) - FAIR.halfX - 18),
-    Math.max(0, Math.abs(z - FAIR.z) - FAIR.halfZ - 18),
-  );
-  if (outside < 60) y += (FAIR.elevation - y) * (1 - smooth(0, 60, outside));
+  // So does the fair; its field runs back into the hills over the next 60 m, and to the
+  // city's streets on the north side over 24.
+  const outside = Math.max(0, fairAway({ x, z }) - 8),
+    run = z < FAIR.z + FAIR.north ? 24 : 60;
+  if (outside < run) y += (FAIR.elevation - y) * (1 - smooth(0, run, outside));
   return x < CORE.minX ? bay(x, z, y) : y;
 }
 /** A road's center line, every 5 m along a smooth curve through its points. */

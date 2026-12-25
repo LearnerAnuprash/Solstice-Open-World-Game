@@ -70,3 +70,37 @@ test('scenery with many triangles is cut into areas, and the light sort stays in
   expect(drawn(heavy).reduce((sum, mesh) => sum + triangles(mesh.geometry), 0)).toBe(400 * 12);
   for (const mesh of drawn(heavy)) expect(mesh.geometry.boundingSphere!.radius).toBeLessThan(520);
 });
+
+test('a cell is got ready slice by slice before the player reaches it, whole and unseen', () => {
+  const scene = new THREE.Scene();
+  const batch = new StaticBatch({ chunk: 50, range: 40 });
+  const material = new THREE.MeshStandardMaterial(),
+    ball = new THREE.SphereGeometry(0.5, 32, 24);
+  let corners = 0;
+  for (let i = 0; i < 30; i++) {
+    batch.add(ball, material, 210 + i, 0, 25);
+    corners += ball.index!.count;
+  }
+  batch.build(scene);
+  const meshes = () => scene.children as THREE.Mesh[];
+  batch.show({ x: 50, z: 25 });
+  expect(batch.advance()).toBe(false);
+  // Within reach, but still out of range.
+  batch.show({ x: 110, z: 25 });
+  let frames = 0;
+  while (batch.advance()) {
+    frames++;
+    // Each is drawn the once, wherever the camera looks, and then waits out of sight.
+    const mesh = meshes().at(-1)!;
+    expect(mesh.visible).toBe(true);
+    mesh.onAfterRender(null!, null!, null!, null!, null!, null!);
+    expect(mesh.visible).toBe(false);
+  }
+  expect(frames).toBeGreaterThan(2);
+  expect(batch.cellCount.built).toBe(1);
+  expect(meshes().reduce((n, m) => n + m.geometry.attributes.position!.count, 0)).toBe(corners);
+  batch.show({ x: 180, z: 25 });
+  expect(meshes().every((m) => m.visible)).toBe(true);
+  batch.show({ x: 20, z: 25 });
+  expect(meshes()).toHaveLength(0);
+});

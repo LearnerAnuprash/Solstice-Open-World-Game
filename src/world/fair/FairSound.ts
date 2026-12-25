@@ -1,7 +1,7 @@
 import type * as THREE from 'three';
 import type { Noise } from './Games.js';
 
-/** A madal beat and a tune over it, in a pentatonic scale, sixteen steps to the bar. */
+/** A drum and gong beat with a tune over it, in a pentatonic scale, sixteen steps to the bar. */
 const SCALE = [0, 2, 4, 7, 9, 12, 14, 16];
 const TUNE = [
   4, -1, 3, 4, 5, -1, 4, 3, 2, -1, 3, 2, 1, -1, 0, -1, 2, -1, 3, 2, 4, -1, 3, 4, 5, 4, 3, 2, 3, -1,
@@ -137,6 +137,34 @@ export class FairSound {
     osc.connect(gain).connect(to);
     osc.start(at);
     osc.stop(at + length + 0.02);
+  }
+  /** A two-stringed fiddle: a slide up into the note, and a shake once it is there. */
+  private bowed(to: AudioNode, f: number, at: number, length: number, volume: number) {
+    const c = this.context!;
+    const osc = c.createOscillator(),
+      shake = c.createOscillator(),
+      depth = c.createGain(),
+      body = c.createBiquadFilter(),
+      gain = c.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(f * 0.94, at);
+    osc.frequency.exponentialRampToValueAtTime(f, at + 0.07);
+    shake.frequency.value = 5.8;
+    depth.gain.setValueAtTime(0, at);
+    depth.gain.linearRampToValueAtTime(f * 0.012, at + length);
+    shake.connect(depth).connect(osc.frequency);
+    body.type = 'bandpass';
+    body.frequency.value = 1150;
+    body.Q.value = 0.9;
+    gain.gain.setValueAtTime(0, at);
+    gain.gain.linearRampToValueAtTime(volume, at + 0.05);
+    gain.gain.setValueAtTime(volume, at + length * 0.6);
+    gain.gain.exponentialRampToValueAtTime(0.0008, at + length + 0.12);
+    osc.connect(body).connect(gain).connect(to);
+    for (const o of [osc, shake]) {
+      o.start(at);
+      o.stop(at + length + 0.14);
+    }
   }
   private hiss(
     to: AudioNode,
@@ -294,29 +322,46 @@ export class FairSound {
     }
   }
   private music(now: number, night: number) {
-    const sixteenth = 60 / 104 / 4;
+    const sixteenth = 60 / 96 / 4;
     if (this.next.tune < now) this.next.tune = now + 0.05;
     while (this.next.tune < now + 0.25) {
       const t = this.next.tune,
         i = this.step % 64,
         bar = Math.floor(this.step / 64) % 4;
       const { gain } = this.stage;
-      // Madal: the low head on the beat, the high one between, and little cymbals.
-      if (i % 8 === 0 || i % 16 === 10) this.note(gain, 105, t, 0.3, 0.5, 'sine', 0.55);
-      if (i % 8 === 4 || i % 16 === 7 || i % 16 === 14)
-        this.note(gain, 300, t, 0.12, 0.22, 'triangle', 0.8);
-      if (i % 4 === 2) this.hiss(gain, t, 0.05, 0.1 + night * 0.05, 7200, 2);
+      // The great drum, wood blocks between, cymbals off the beat, a gong at the turn.
+      if (i % 16 === 0 || i % 16 === 6 || i % 16 === 8)
+        this.note(gain, 78, t, 0.42, i % 16 ? 0.4 : 0.6, 'sine', 0.6);
+      if (i % 8 === 4 || i % 16 === 14) this.note(gain, 980, t, 0.05, 0.16, 'triangle', 0.85);
+      if (i % 4 === 2) this.hiss(gain, t, 0.09, 0.05 + night * 0.04, 6200, 3);
+      if (i === 0)
+        for (const [k, v] of [
+          [1, 0.2],
+          [1.48, 0.12],
+          [2.13, 0.08],
+          [2.91, 0.05],
+        ] as const)
+          this.note(gain, 148 * k, t, 2.8, v, 'sine', 0.94);
       const root = 220 * (bar === 2 ? 4 / 3 : 1);
       const n = TUNE[i]!;
       if (n >= 0) {
         const f = root * 2 ** (SCALE[n]! / 12) * (bar === 3 ? 2 : 1);
-        // A flute, with a harmonium an octave under it.
-        this.note(gain, f * 2, t, 0.26, 0.15, 'sine');
-        this.note(gain, f, t, 0.3, 0.05, 'sawtooth');
+        // A bowed string that slides into its note, and a zither plucked under it.
+        this.bowed(gain, f * 2, t, i % 4 ? 0.22 : 0.4, 0.075);
+        this.note(gain, f, t, 0.7, 0.1, 'triangle');
+        this.note(gain, f * 3, t, 0.18, 0.025, 'triangle');
       }
-      if (i % 16 === 0)
-        for (const k of [0, 7])
-          this.note(gain, (root / 2) * 2 ** (k / 12), t, sixteenth * 15, 0.06, 'sawtooth');
+      // A run down the zither as the phrase ends.
+      if (i === 60)
+        for (let k = 0; k < 8; k++)
+          this.note(
+            gain,
+            root * 2 ** ((SCALE[7 - k]! + 12) / 12),
+            t + k * 0.045,
+            0.8,
+            0.05,
+            'triangle',
+          );
       this.step++;
       this.next.tune += sixteenth;
     }

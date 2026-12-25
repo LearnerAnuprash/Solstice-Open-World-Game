@@ -10,7 +10,7 @@ import { SNIPER, WEAPONS } from './Weapons.js';
 
 type Prop = NonNullable<MissionMark['prop']>;
 /** Too big, or too well bolted down, to go when the crew is done with it. */
-const STAYS = new Set<Prop>(['panel', 'machine', 'podium']);
+const STAYS = new Set<Prop>(['panel', 'machine', 'podium', 'lantern']);
 const FLASKS = [0xff4f4f, 0x3fa9ff, 0x47e08a, 0xffc23d, 0xc070ff];
 
 const steel = new THREE.MeshStandardMaterial({ color: 0x59626b, metalness: 0.7, roughness: 0.4 }),
@@ -26,6 +26,14 @@ const steel = new THREE.MeshStandardMaterial({ color: 0x59626b, metalness: 0.7, 
     metalness: 0.35,
     roughness: 0.55,
     side: THREE.DoubleSide,
+  }),
+  stone = new THREE.MeshStandardMaterial({ color: 0x9a968c, roughness: 0.95 }),
+  slate = new THREE.MeshStandardMaterial({ color: 0x3b4346, roughness: 0.7 }),
+  unlit = new THREE.MeshStandardMaterial({ color: 0xd8c9a4, roughness: 0.9 }),
+  lit = new THREE.MeshStandardMaterial({
+    color: 0xffb457,
+    emissive: 0xff8a2a,
+    emissiveIntensity: 1.6,
   }),
   glow = new THREE.MeshStandardMaterial({
     color: 0x47e08a,
@@ -90,6 +98,24 @@ function build(prop: Prop, index: number, assets: ReferenceAssets | null) {
       for (let i = 0; i < 6; i++)
         group.add(box(0.08, 0.08, 0.03, i % 3 ? glow : orange, -0.3 + i * 0.12, 0.8, 0.27));
       break;
+    case 'lantern': {
+      // A stone garden lantern: foot, post, lamp house with paper windows, and a tiled cap.
+      group.add(box(0.72, 0.16, 0.72, stone), drum(0.15, 0.85, stone, 0, 0.58, 0));
+      group.add(box(0.62, 0.12, 0.62, stone, 0, 1.06));
+      for (const x of [-0.21, 0.21])
+        for (const z of [-0.21, 0.21]) group.add(box(0.07, 0.42, 0.07, stone, x, 1.33, z));
+      const flame = box(0.36, 0.4, 0.36, unlit, 0, 1.33);
+      flame.name = 'flame';
+      group.add(flame);
+      const cap = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.1, 0.62, 0.3, 4, 1).rotateY(Math.PI / 4),
+        slate,
+      );
+      cap.position.y = 1.69;
+      cap.castShadow = true;
+      group.add(cap, drum(0.07, 0.16, stone, 0, 1.9, 0));
+      break;
+    }
     case 'podium': {
       // A carpet, a lectern with its seal, and a row of the republic's banners behind.
       group.add(box(15, 0.05, 6, red));
@@ -256,6 +282,8 @@ export class MissionScene {
       }
       material.color.setHex(mark.done ? 0x47e08a : 0xff9f43);
       material.opacity = mark.done ? 0.5 : 0.6 + Math.sin(this.time * 4) * 0.25;
+      const flame = item.prop?.getObjectByName('flame') as THREE.Mesh | undefined;
+      if (flame) flame.material = mark.done ? lit : unlit;
       // Picked up, or used up; what cannot be carried off stays.
       if (item.prop) item.prop.visible = !mark.done || STAYS.has(mark.prop!);
     });

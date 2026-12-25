@@ -38,6 +38,8 @@ import { KerbCars } from '../world/KerbCars.js';
 import { City } from '../world/City.js';
 import { Vehicle } from '../entities/Vehicle.js';
 import type { Aircraft } from '../entities/Aircraft.js';
+import { dressWrecks } from '../world/Salvage.js';
+import { Meadow } from '../world/Meadow.js';
 import { Avatar, preparePlainLooks } from '../entities/Avatar.js';
 import { seatOccupant, type SeatAim } from '../entities/Seats.js';
 import { releaseWeapon, weaponModel } from '../entities/WeaponModel.js';
@@ -84,15 +86,26 @@ import { Heists, type HeistContext, type Prompt, type SharedBank } from './Heist
 import { HomeSales } from './HomeSales.js';
 import { Stable } from './Stable.js';
 import { HuntDay } from './HuntDay.js';
+import { PearlDay } from './PearlDay.js';
 import { FairDay, type Pocket } from './FairDay.js';
 import { Guests } from '../world/fair/Guests.js';
 import { FISTS } from './Weapons.js';
 import { FairSound } from '../world/fair/FairSound.js';
 import { PhotoWall } from '../world/fair/Photos.js';
 import { STAGE } from '../world/fair/Grounds.js';
-import { FAIR, inFair, parsePhoto, prizeById, type Photo } from '../../shared/fair.js';
+import {
+  FAIR,
+  bodyOf,
+  fairAway,
+  inFair,
+  parsePhoto,
+  prizeById,
+  type Photo,
+} from '../../shared/fair.js';
 import { CONTRACT, HUNT_START } from '../../shared/hunt.js';
+import { ERRAND, PEARL_START } from '../../shared/pearl.js';
 import { ANIMALS } from '../entities/Horse.js';
+import { Animal } from '../entities/animals/Animal.js';
 import { Wildlife } from '../entities/Wildlife.js';
 import type { WildKind } from '../../shared/wildlife.js';
 import { HORSE_PRICE } from '../../shared/horses.js';
@@ -235,6 +248,11 @@ function readPhotos(): Photo[] {
   });
 }
 
+/** How much of its reach the grass in the country has, by graphics quality. */
+const MEADOW = { high: 1, medium: 0.6, low: 0 } as const;
+
+/** How much of the animals' coats stands off their skin, by graphics setting. */
+const FUR = { low: 0, medium: 0.6, high: 1 } as const;
 export class Game {
   readonly referenceAssets = new ReferenceAssets();
   readonly worldAssets = new WorldAssets();
@@ -356,6 +374,7 @@ export class Game {
   /** Up a tree, on foot. */
   readonly climb = new Climb();
   readonly crewPlay: CrewPlay;
+  private readonly meadow: Meadow;
   /** The crew's street race, from the grid to the results. */
   readonly race: RaceDay;
   readonly missionCard = new MissionCard();
@@ -415,6 +434,7 @@ export class Game {
   readonly homes: HomeSales;
   readonly stable: Stable;
   private readonly hunt: HuntDay;
+  private readonly pearl: PearlDay;
   readonly wildlife: Wildlife;
   private lastDryFire = -Infinity;
   private prompt: Prompt | null = null;
@@ -480,7 +500,9 @@ export class Game {
     this.settings.hooks = {
       quality: (quality) => {
         this.graphics.setQuality(quality);
+        this.meadow.range = MEADOW[quality];
         this.combat.effects.density = quality === 'low' ? 0.5 : 1;
+        Animal.fur = FUR[quality];
         this.crowd.reference?.setLimit(CROWD_LIMIT[quality]);
         this.roadDrivers.limit = DRIVER_LIMIT[quality];
         this.save.write({ quality });
@@ -553,7 +575,11 @@ export class Game {
     this.wildlife = new Wildlife(this.graphics.scene, this.city);
     this.wireWildlife();
     this.graphics.setQuality(this.save.data.quality);
+    this.meadow = new Meadow(this.city);
+    this.meadow.range = MEADOW[this.save.data.quality];
+    this.graphics.scene.add(this.meadow.mesh);
     this.combat.effects.density = this.save.data.quality === 'low' ? 0.5 : 1;
+    Animal.fur = FUR[this.save.data.quality];
     this.showTime(this.hour);
     this.audio.enabled = this.save.data.sound;
     this.distance = this.save.data.distance;
@@ -714,6 +740,7 @@ export class Game {
           !game.vehicle &&
           !game.riding &&
           !game.boarding.active &&
+          !game.pearl.active &&
           !game.climb.active &&
           !game.wanted.level &&
           !game.character.vitals.dead
@@ -746,6 +773,63 @@ export class Game {
         });
       },
     });
+    this.pearl = new PearlDay({
+      scene: this.graphics.scene,
+      camera: this.graphics.camera,
+      character: this.character,
+      stage: new MissionScene(this.graphics.scene, this.city, this.agents, () =>
+        this.assetsReady ? this.referenceAssets : null,
+      ),
+      get solo() {
+        return !game.session;
+      },
+      get onFoot() {
+        return (
+          !game.vehicle &&
+          !game.riding &&
+          !game.boarding.active &&
+          !game.climb.active &&
+          !game.fairDay.busy &&
+          !game.wanted.level &&
+          !game.character.vitals.dead
+        );
+      },
+      get taken() {
+        return game.hunt.active || game.duel.active || game.race.active;
+      },
+      get holding() {
+        return game.input.has('KeyE');
+      },
+      radio: (text) =>
+        this.dialogue.interrupt(
+          {
+            name: 'MEI · RADIO',
+            voice: { ...voiceOf('MEI'), radio: true, seed: 0.4, urgent: false },
+          },
+          text,
+        ),
+      begun: () => {
+        this.audio.checkpoint();
+        this.hud.banner("THE DRAGON'S PEARL", 'Four lanterns, one poem', 'good');
+      },
+      step: () => this.audio.checkpoint(),
+      ended: (passed, detail) => {
+        if (passed) {
+          this.cash += ERRAND.cash;
+          this.awardXP(ERRAND.xp);
+          this.audio.cash();
+          this.saveSolo();
+        }
+        this.missionCard.outcome({
+          title: "The Dragon's Pearl",
+          icon: 'fair',
+          passed,
+          detail: passed ? `${detail} ${dollars(ERRAND.cash)}` : detail,
+          team: '',
+          next: '',
+        });
+      },
+    });
     this.duel = new DuelDay({
       net: this.net,
       scene: this.graphics.scene,
@@ -761,6 +845,7 @@ export class Game {
           !game.vehicle &&
           !game.riding &&
           !game.boarding.active &&
+          !game.pearl.active &&
           !game.climb.active &&
           !game.wanted.level &&
           !game.character.vitals.dead
@@ -1814,6 +1899,7 @@ export class Game {
     // first time each thing comes into view (which shows as a hitch).
     this.referenceAssets.clothes.warm(this.graphics.renderer);
     preparePlainLooks(this.referenceAssets);
+    this.city.fair?.prepare(this.referenceAssets);
     const hide = this.crowd.reference?.revealForWarmup();
     const dry = this.blood.revealForWarmup();
     this.farCars.prepare(
@@ -1822,14 +1908,16 @@ export class Game {
         ['motorcycle', sportBikeModel()],
       ]),
     );
+    dressWrecks(this.city, this.farCars.bodies);
+    this.farCars.bodies.clear();
     this.cullVehicles();
     const dismiss = this.rehearse();
-    await this.graphics.renderer.compileAsync(this.graphics.scene, this.graphics.camera);
+    await this.graphics.prepare(this.effects.headlights);
     report('light', 0.7);
     await painted();
     hide?.();
     dry();
-    this.graphics.render(0, this.position);
+    this.graphics.drawAll(this.position);
     dismiss();
     report('light', 1);
     requestAnimationFrame((time) => this.frame(time));
@@ -1994,7 +2082,7 @@ export class Game {
     if (action === 'dodge' && this.fairDay.dismiss()) return;
     if (action !== 'interact' && this.fairDay.action(action)) return;
     if (this.fairDay.peaceful && !this.vehicle && !this.riding && NO_FIGHTING.has(action)) {
-      this.hud.toast('No fighting at the mela. The rides are over there.');
+      this.hud.toast('No fighting inside the walls of Lantern City.');
       return;
     }
     if (action === 'accept' && this.social.acceptInvite()) return;
@@ -2547,7 +2635,8 @@ export class Game {
       this.missionCard.begin(
         coop.title,
         missionIcon(coop.id),
-        coop.objective,
+        // They have gathered to hear it: the card says what comes next.
+        (!coop.phase && coop.phases[1]) || coop.objective,
         this.net.crew?.team?.name.toUpperCase() ?? 'CREW MISSION',
       );
   }
@@ -2765,7 +2854,7 @@ export class Game {
       return;
     }
     if (!this.vehicle && this.crewPlay.interact()) return;
-    if (this.duel.interact() || this.hunt.interact()) return;
+    if (this.duel.interact() || this.hunt.interact() || this.pearl.interact()) return;
     if (!this.vehicle && this.fairDay.interact()) {
       if (this.fairDay.busy) this.input.clear();
       return;
@@ -3561,7 +3650,7 @@ export class Game {
             )
           : null;
       const distance = car.position.distanceTo(eye);
-      horse.update(dt, distance > 34);
+      horse.update(dt, distance);
       if (horse.footfalls && distance < 70)
         this.audio.hoof(distance, Math.abs(car.speed), biomeAt(car.position) === 'city');
       if (horse.footfalls && distance < 60 && car.speed > 9 && Math.random() < 0.5)
@@ -3781,6 +3870,7 @@ export class Game {
       stash: (amount, reason) => this.stash(amount, reason),
       spend: (amount) => this.spend(amount),
       notify: (text) => this.hud.toast(text),
+      sparks: (at) => this.combat.effects.sparks(at, 0, 0.5, 4, 3.4),
       shared: this.sharedBank(),
     };
   }
@@ -3924,6 +4014,8 @@ export class Game {
     this.combat.update(dt);
     this.city.props.update(dt, this.focus);
     this.city.update(dt);
+    const eye = this.graphics.camera.position;
+    this.meadow.update(this.focus, eye.y - terrainHeight(eye.x, eye.z), this.elapsed);
     const recovering = this.started && this.handleDeath(dt);
     this.prompt = null;
     if (this.started && !recovering) {
@@ -4068,7 +4160,10 @@ export class Game {
         ? null
         : this.session
           ? this.crewPlay.prompt()
-          : (this.race.practice.prompt() ?? this.duel.prompt() ?? this.hunt.prompt());
+          : (this.race.practice.prompt() ??
+            this.duel.prompt() ??
+            this.hunt.prompt() ??
+            this.pearl.prompt());
       const labPrompt =
         this.vehicle || this.riding ? null : (this.lab?.prompt(this.character.position) ?? null);
       this.prompt =
@@ -4160,6 +4255,7 @@ export class Game {
       this.race.update(dt);
       this.duel.update(dt);
       this.hunt.update(dt);
+      this.pearl.update(dt);
       this.fairDay.update(dt);
       this.updateWaypoint(dt);
       if (this.net.coop) this.taxi.stop('Off duty for the job');
@@ -4451,6 +4547,15 @@ export class Game {
         detail: at ? 'What you are hunting is round here.' : 'Press E here for a hunting contract.',
         ...(at ? { edge: true } : {}),
       });
+      const errand = this.pearl.target;
+      blips.push({
+        ...(errand ?? PEARL_START),
+        color: CREW_COLOR,
+        label: '★',
+        title: "The Dragon's Pearl",
+        detail: errand ? 'Where Mei needs you.' : 'Press E here to help Mei.',
+        ...(errand ? { edge: true } : {}),
+      });
     }
     const horse = this.myHorse();
     if (horse && horse !== this.vehicle)
@@ -4706,7 +4811,7 @@ export class Game {
         banner: (title, detail, good) => this.hud.banner(title, detail, good ? 'good' : 'neutral'),
         say: (name, seed, text, at) => {
           if (this.dialogue.busy) return;
-          const body = Math.floor(seed * 100) % 2 ? 'female' : 'male';
+          const body = bodyOf(seed);
           this.dialogue.say(
             {
               name,
@@ -4808,11 +4913,7 @@ export class Game {
     const p = this.position;
     fair.wall?.update(dt, inFair(p, 10) && !this.fairDay.busy, this.graphics.night);
     const eye = this.graphics.camera.position;
-    const out = Math.hypot(
-      Math.max(0, Math.abs(eye.x - FAIR.x) - FAIR.halfX),
-      Math.max(0, Math.abs(eye.z - FAIR.z) - FAIR.halfZ),
-    );
-    const near = Math.max(0, 1 - out / 140);
+    const near = Math.max(0, 1 - fairAway(eye) / 140);
     const rides = [];
     if (near > 0)
       for (const ride of fair.rides.values()) {
@@ -4826,7 +4927,7 @@ export class Game {
           at,
           effort: ride.effort,
           thrill: ride.thrill,
-          fast: ride.id === 'coaster' ? fair.naga.speed : 0,
+          fast: ride.id === 'coaster' ? fair.dragon.speed : 0,
           distance: at.distanceTo(eye),
         });
       }
@@ -4838,6 +4939,15 @@ export class Game {
       rides,
       this.graphics.night,
     );
+    const coop = this.net.coop;
+    fair.robbed =
+      this.pearl.robbed || (coop?.id === 'pearl' && coop.phase < coop.phases.length - 1);
+    // The dragon has its pearl back: the whole square goes up.
+    if (
+      this.pearl.dancing ||
+      (coop?.id === 'pearl' && coop.phase === coop.phases.length - 1 && !coop.brief)
+    )
+      fair.celebrate(dt);
     fair.fireworks.onSound ??= (what, at, size) => {
       if (this.save.data.sound)
         this.fairSound.firework(what, at, size, at.distanceTo(this.graphics.camera.position));
@@ -4964,7 +5074,13 @@ export class Game {
     const lined = coop?.id === 'race' && !!target && distance2D(target, this.position) < 45;
     // A gate shows itself, and nobody can pick out a coat through a marker.
     const plain = coop?.marks?.some((m) => m.gate || m.prop === 'podium');
-    if (!target || lined || plain || coop?.brief) this.coopMark.hide();
+    // Nor does a place to be held or cleared need pointing out to whoever stands in it.
+    const held =
+      !!target && target.radius > 20 && distance2D(target, this.position) < target.radius;
+    // In the car they were to find, it has done its work.
+    const found =
+      !!coop?.car && !!target && !!this.vehicle && distance2D(target, this.position) < 3;
+    if (!target || lined || plain || held || found || coop?.brief) this.coopMark.hide();
     else
       this.coopMark.show(
         { x: target.x, y: this.city.groundAt(target.x, target.z, 50), z: target.z },

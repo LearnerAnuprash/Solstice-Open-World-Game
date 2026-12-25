@@ -1,26 +1,37 @@
 /**
- * The Solstice Mela, the fair south of the city: where everything stands, when each ride
+ * Lantern City, the walled fair south of the city: where everything stands, when each ride
  * runs, what the games pay and what a photograph is. Rides run on the world's own clock, so
  * everyone sees the same wheel at the same angle and sits in the same swinging ship.
  */
 export const FAIR = Object.freeze({
-  name: 'SOLSTICE MELA',
-  /** The middle of the grounds, by the fountain. */
+  name: 'LANTERN CITY',
+  /** The middle of the west side, by the lotus fountain: what everything is measured from. */
   x: -410,
   z: 740,
-  /** Half its width (x) and depth (z), to the fence. */
-  halfX: 95,
-  halfZ: 85,
+  /** Its walls: how far they stand from the fountain, east (+x) and south (+z). */
+  west: -95,
+  east: 235,
+  north: -145,
+  south: 90,
   /** The level ground it stands on. */
   elevation: 1.6,
-  /** The way in, on the west side, facing the coast road. */
+  /** The great gate, on the west side, facing the coast road. */
   gate: { x: -505, z: 740, half: 7 },
 });
 
 type Spot = { readonly x: number; readonly z: number };
-/** Inside the fence, or within `margin` of it. */
-export const inFair = (p: Spot, margin = 0) =>
-  Math.abs(p.x - FAIR.x) < FAIR.halfX + margin && Math.abs(p.z - FAIR.z) < FAIR.halfZ + margin;
+/** How far a place is outside the walls, m; 0 within them. */
+export const fairAway = (p: Spot) =>
+  Math.hypot(
+    Math.max(0, FAIR.west - (p.x - FAIR.x), p.x - FAIR.x - FAIR.east),
+    Math.max(0, FAIR.north - (p.z - FAIR.z), p.z - FAIR.z - FAIR.south),
+  );
+/** Inside the walls, or within `margin` of them. */
+export const inFair = ({ x, z }: Spot, margin = 0) =>
+  x - FAIR.x > FAIR.west - margin &&
+  x - FAIR.x < FAIR.east + margin &&
+  z - FAIR.z > FAIR.north - margin &&
+  z - FAIR.z < FAIR.south + margin;
 
 /** A place given from the fountain, east and south. */
 export const fairAt = (x: number, z: number) => ({ x: FAIR.x + x, z: FAIR.z + z });
@@ -66,7 +77,7 @@ export interface RideInfo {
 export const RIDES: readonly RideInfo[] = [
   {
     id: 'wheel',
-    name: 'Sky Wheel',
+    name: 'Moon Wheel',
     tag: 'One slow turn, 38 metres up',
     price: 10,
     x: 72,
@@ -80,7 +91,7 @@ export const RIDES: readonly RideInfo[] = [
   {
     id: 'ship',
     name: 'Columbus',
-    tag: 'The swinging ship. Sit at the ends if you dare',
+    tag: 'The swinging treasure ship. Sit at the ends if you dare',
     price: 10,
     x: -38,
     z: -60,
@@ -92,8 +103,8 @@ export const RIDES: readonly RideInfo[] = [
   },
   {
     id: 'carousel',
-    name: 'Royal Carousel',
-    tag: 'Horses, elephants and a band organ',
+    name: 'Jade Carousel',
+    tag: 'Painted horses under a palace roof',
     price: 6,
     x: -40,
     z: -31,
@@ -105,7 +116,7 @@ export const RIDES: readonly RideInfo[] = [
   },
   {
     id: 'swing',
-    name: 'Flying Chairs',
+    name: 'Lantern Chairs',
     tag: 'Round and out over the crowd',
     price: 8,
     x: -2,
@@ -131,7 +142,7 @@ export const RIDES: readonly RideInfo[] = [
   },
   {
     id: 'cups',
-    name: 'Chiya Cups',
+    name: 'Porcelain Cups',
     tag: 'Turn the wheel to spin yours',
     price: 6,
     x: 27,
@@ -144,7 +155,7 @@ export const RIDES: readonly RideInfo[] = [
   },
   {
     id: 'coaster',
-    name: 'The Naga',
+    name: 'The Jade Dragon',
     tag: 'A dragon with two drops and a corkscrew of a turn',
     price: 15,
     x: 60,
@@ -157,7 +168,7 @@ export const RIDES: readonly RideInfo[] = [
   },
   {
     id: 'slide',
-    name: 'Helter Skelter',
+    name: 'Pagoda Slide',
     tag: 'Up the stairs, down on a mat',
     price: 5,
     x: -22,
@@ -167,8 +178,8 @@ export const RIDES: readonly RideInfo[] = [
   },
   {
     id: 'wall',
-    name: 'Maut ka Kuan',
-    tag: 'The well of death. Only speed holds you up',
+    name: 'Wall of Death',
+    tag: 'A motorcycle, a wooden drum. Only speed holds you up',
     price: 15,
     x: 8,
     z: 60,
@@ -247,95 +258,95 @@ export interface FoodInfo {
 /** Along the south side of the avenue, from the gate to the fountain. */
 export const FOODS: readonly FoodInfo[] = [
   {
-    id: 'barfi',
-    name: 'Kaju barfi',
-    stall: 'MITHAI GHAR',
-    price: 6,
+    id: 'tanghulu',
+    name: 'Tanghulu',
+    stall: 'SUGAR HAWS',
+    price: 5,
+    bites: 6,
+    energy: 8,
+    line: 'Hawthorn in a sugar shell. It should crack like thin ice.',
+  },
+  {
+    id: 'jianbing',
+    name: 'Jianbing',
+    stall: 'CREPE MASTER',
+    price: 7,
+    bites: 5,
+    energy: 13,
+    line: 'Egg, scallion, crisp in the middle. Eat it before you walk.',
+  },
+  {
+    id: 'xiaolongbao',
+    name: 'Soup dumplings',
+    stall: 'DRAGON BASKET',
+    price: 9,
+    bites: 4,
+    energy: 16,
+    line: 'Bite the corner, drink the soup, then the rest. Burnt tongues are your own fault.',
+  },
+  {
+    id: 'baozi',
+    name: 'Pork bun',
+    stall: 'CLOUD BUNS',
+    price: 5,
     bites: 4,
     energy: 14,
-    line: 'Barfi, fresh this morning. The silver leaf is real, eat it.',
+    line: 'Eighteen folds. My teacher counts them.',
   },
   {
-    id: 'jalebi',
-    name: 'Hot jalebi',
-    stall: 'JALEBI JUNCTION',
-    price: 5,
-    bites: 5,
-    energy: 10,
-    line: 'Straight out of the syrup. Mind your sleeves!',
-  },
-  {
-    id: 'momo',
-    name: 'Momo plate',
-    stall: 'MOMO MAGIC',
+    id: 'skewers',
+    name: 'Lamb skewers',
+    stall: 'FIRE ALLEY',
     price: 8,
-    bites: 6,
-    energy: 12,
-    line: 'Ten pleats in every one. The red sauce bites back.',
-  },
-  {
-    id: 'chatpate',
-    name: 'Chatpate',
-    stall: 'CHATPATE CORNER',
-    price: 4,
-    bites: 6,
-    energy: 8,
-    line: 'Extra lime, extra chilli. You did say extra chilli?',
-  },
-  {
-    id: 'panipuri',
-    name: 'Pani puri',
-    stall: 'PANI PURI KING',
-    price: 5,
-    bites: 6,
-    energy: 8,
-    line: 'All in one go! No nibbling at my stall.',
-  },
-  {
-    id: 'selroti',
-    name: 'Sel roti',
-    stall: 'SEL ROTI HOUSE',
-    price: 4,
     bites: 5,
-    energy: 11,
-    line: 'My grandmother made them bigger. She had bigger pans.',
+    energy: 14,
+    line: 'Cumin, chilli and good charcoal. The charcoal is the secret.',
+  },
+  {
+    id: 'noodles',
+    name: 'Pulled noodles',
+    stall: 'LONG LIFE NOODLES',
+    price: 9,
+    bites: 6,
+    energy: 13,
+    line: 'One dough, one noodle. Do not cut it, that is bad luck.',
+  },
+  {
+    id: 'mooncake',
+    name: 'Mooncake',
+    stall: 'MOON PALACE',
+    price: 6,
+    bites: 3,
+    energy: 17,
+    line: 'Lotus paste, and a whole moon in the middle.',
+  },
+  {
+    id: 'sugardragon',
+    name: 'Sugar dragon',
+    stall: 'SUGAR PAINTER',
+    price: 6,
+    bites: 4,
+    energy: 9,
+    line: 'Poured in one breath. Yours has a nice tail.',
   },
   {
     id: 'candyfloss',
-    name: 'Candy floss',
-    stall: 'PINK CLOUD',
+    name: 'Flower floss',
+    stall: 'PEONY CLOUD',
     price: 5,
     bites: 6,
     energy: 7,
-    line: 'One pink cloud. Hold on to it, there is a breeze.',
-  },
-  {
-    id: 'popcorn',
-    name: 'Popcorn',
-    stall: 'POP POP CORN',
-    price: 5,
-    bites: 7,
-    energy: 6,
-    line: 'Butter goes all the way down. I checked.',
-  },
-  {
-    id: 'kulfi',
-    name: 'Pistachio kulfi',
-    stall: 'KULFI CART',
-    price: 6,
-    bites: 5,
-    energy: 10,
-    line: 'Eat fast, my friend. The sun is faster.',
+    line: 'One peony, spun to order. Hold on to it, there is a breeze.',
   },
   {
     id: 'chiya',
-    name: 'Masala chiya',
-    stall: 'CHIYA PASAL',
+    name: 'Milk tea chiya',
+    stall: 'THE TEA HOUSE',
     price: 3,
-    bites: 5,
-    energy: 12,
+    bites: 2,
+    energy: 24,
     drink: true,
-    line: 'Ginger, cardamom and gossip. The gossip is free.',
+    line: 'Two good sips, that is all a cup should be.',
   },
 ];
 export const foodById = (id: string) => FOODS.find((food) => food.id === id) ?? null;
@@ -351,7 +362,7 @@ export type GameId =
   | 'moles'
   | 'ducks'
   | 'fortune'
-  | 'burja'
+  | 'hoohey'
   | 'derby';
 export interface GameInfo {
   readonly id: GameId;
@@ -368,10 +379,10 @@ export const GAMES: readonly GameInfo[] = [
   { id: 'cans', name: 'TIN CAN ALLEY', tag: '5 balls, 10 cans', price: 5 },
   { id: 'hoops', name: 'HOOP DREAMS', tag: '30 seconds of baskets', price: 5 },
   { id: 'striker', name: 'HIGH STRIKER', tag: 'Ring the bell', price: 5 },
-  { id: 'moles', name: 'WHACK-A-MUSO', tag: '30 seconds of cheeky mice', price: 5 },
+  { id: 'moles', name: 'WHACK-A-MOUSE', tag: '30 seconds of cheeky mice', price: 5 },
   { id: 'ducks', name: 'HOOK A DUCK', tag: 'Every duck wins', price: 5 },
   { id: 'fortune', name: 'WHEEL OF FORTUNE', tag: 'Up to 5 times your stake', price: 0, bet: true },
-  { id: 'burja', name: 'LANGUR BURJA', tag: 'Six dice, six signs', price: 0, bet: true },
+  { id: 'hoohey', name: 'HOO HEY HOW', tag: 'Fish, prawn, crab: six dice', price: 0, bet: true },
   { id: 'derby', name: 'TIN HORSE DERBY', tag: 'Six horses, one winner', price: 0, bet: true },
 ];
 export const gameById = (id: string) => GAMES.find((game) => game.id === id) ?? null;
@@ -390,22 +401,22 @@ export const STAKES = [10, 25, 50, 100, 200] as const;
 /** The twelve parts of the wheel of fortune: how many times the stake each pays back. */
 export const FORTUNE = [0, 2, 0, 1, 0, 5, 0, 1, 0, 2, 0, 0] as const;
 
-/** The six signs of langur burja, as on the cloth and on every die. */
-export const SIGNS = ['Jhanda', 'Burja', 'Itta', 'Paan', 'Hukum', 'Chidi'] as const;
+/** The six signs of hoo hey how, as on the cloth and on every die. */
+export const SIGNS = ['Fish', 'Prawn', 'Crab', 'Rooster', 'Gourd', 'Coin'] as const;
 export const DICE = 6;
 /**
  * What a stake on one sign pays back when `shown` of the six dice show it: nothing for none
  * or one, and from two on, the stake that many times over, besides the stake itself.
  */
-export const burjaPays = (shown: number) => (shown >= 2 ? shown + 1 : 0);
+export const hooPays = (shown: number) => (shown >= 2 ? shown + 1 : 0);
 
 /** The derby's horses: how likely each is to win, and what a stake on it pays back. */
 export const DERBY = [
   { name: 'Biscuit', color: 0xd8383f, chance: 0.28, pays: 3.2 },
   { name: 'Thunder Chop', color: 0x2f6fd0, chance: 0.22, pays: 4 },
-  { name: 'Lady Marigold', color: 0xf2b21b, chance: 0.18, pays: 5 },
+  { name: 'Lady Peony', color: 0xf2b21b, chance: 0.18, pays: 5 },
   { name: 'Old Kettle', color: 0x3a9a57, chance: 0.14, pays: 6.5 },
-  { name: 'Midnight Momo', color: 0x7b4bb3, chance: 0.11, pays: 8 },
+  { name: 'Midnight Bun', color: 0x7b4bb3, chance: 0.11, pays: 8 },
   { name: 'Last Again', color: 0xe07a2c, chance: 0.07, pays: 13 },
 ] as const;
 /** The horse that wins for a draw between 0 and 1. */
@@ -441,8 +452,8 @@ export const isCarried = (id: string) => !!foodById(id) || !!prizeById(id) || id
 /** Game hours at which the big show starts; each lasts SHOW_LENGTH seconds of real time. */
 export const SHOWS = [21, 22, 23, 0, 2] as const;
 export const SHOW_LENGTH = 75;
-/** Where they are set off, on the field east of the fence. */
-export const LAUNCH = fairAt(128, -46);
+/** Where they are set off, on the field east of the walls. */
+export const LAUNCH = fairAt(262, -40);
 export const ROCKET_PRICE = 15;
 export const SPARKLER_PRICE = 5;
 
@@ -550,8 +561,9 @@ export interface FairPose {
   roll?: number;
   /** What they have in their hand (see isCarried). */
   carry?: string;
-  /** Eating: how many bites have gone. */
+  /** Eating: how many bites have gone, and whether one is being taken. */
   bite?: number;
+  chewing?: true;
 }
 export function parseFairPose(v: unknown): FairPose | null {
   if (!isObj(v)) return null;
@@ -565,5 +577,46 @@ export function parseFairPose(v: unknown): FairPose | null {
   }
   if (typeof v.carry === 'string' && isCarried(v.carry)) pose.carry = v.carry;
   if (between(v.bite, 0, 12)) pose.bite = Math.floor(v.bite);
+  if (v.chewing === true) pose.chewing = true;
   return pose.ride || pose.carry ? pose : null;
 }
+
+/** What the sellers shout at whoever walks by, from the gate to the fountain. */
+export const CALLS = {
+  food: [
+    'Sugar haws! Crack them with your teeth, not your heart!',
+    'Jianbing! One egg, two eggs, who is counting?',
+    'Soup dumplings! Careful, there is an ocean in there!',
+    'Buns! Hot buns! Lift the lid and disappear in the steam!',
+    'Lamb skewers! Follow the smoke, friend, follow the smoke!',
+    'Noodles pulled while you watch! Do not blink!',
+    'Mooncakes! The moon is up there, but this one you can reach!',
+    'Your year in sugar! Dragon, rabbit, rooster!',
+    'A peony bigger than your head, and you may eat it!',
+    'Tea! Hot tea! Two sips and you are a new person!',
+  ],
+  game: [
+    'Every balloon a winner! Step up, sharpshooter!',
+    'Ring the bottle, win the bear! My mother can do it!',
+    'Five balls, ten cans, no excuses!',
+    'Thirty seconds of glory! Who has the arm?',
+    'Ring the bell and I will call you sir! Or madam! Or boss!',
+    'The mice are laughing at you, friend!',
+    'Hook a duck, hook a duck! Every duck a prize!',
+    'Round and round she goes! Five times your money!',
+    'Hoo hey how! Fish, prawn, crab, place your bets!',
+    'They are at the gate! Last Again pays thirteen to one!',
+  ],
+} as const;
+/** What tells one seller's voice from the next: behind the food, and calling out. */
+export const foodSeed = (index: number) => index * 0.37;
+export const callSeed = (index: number, side: number) => index * 0.29 + side * 0.11;
+/** Whether a voice at the fair is a man's or a woman's. */
+export const bodyOf = (seed: number) =>
+  Math.floor(seed * 100) % 2 ? ('female' as const) : ('male' as const);
+/** Everything said across a counter, with who says it: what there are to be recordings of. */
+export const SAID = [
+  ...FOODS.map((food, i) => ({ body: bodyOf(foodSeed(i)), text: food.line })),
+  ...CALLS.food.map((text, i) => ({ body: bodyOf(callSeed(i, 1)), text })),
+  ...CALLS.game.map((text, i) => ({ body: bodyOf(callSeed(i, -1)), text })),
+];
