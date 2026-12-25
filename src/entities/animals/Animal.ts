@@ -95,6 +95,12 @@ export interface AnimalPose {
   graze?: boolean;
   /** Haunches on the ground (dogs and cats). */
   sit?: boolean;
+  /** Down on its belly, legs folded under it. */
+  lie?: boolean;
+  /** Low to the ground, closing in. */
+  stalk?: boolean;
+  /** Something it does now and then while standing, and how far through it is (0 to 1). */
+  gesture?: { kind: Gesture; at: number } | null;
   /** Head and ears up, looking. */
   alert?: boolean;
   /** Pleased: the tail wags. */
@@ -110,6 +116,82 @@ export interface AnimalPose {
   dead?: boolean;
 }
 
+/**
+ * What animals do with themselves: a roar or a neigh with the head thrown up, licking a paw,
+ * bowing in play or in a stretch, up on the hind legs, pawing the ground, a shake.
+ */
+export type Gesture = 'call' | 'groom' | 'bow' | 'rear' | 'paw' | 'shake' | 'dust';
+export const GESTURES: Record<AnimalKind, readonly (readonly [Gesture, number])[]> = {
+  lion: [
+    ['call', 3.6],
+    ['groom', 5],
+    ['bow', 3.4],
+    ['shake', 1.4],
+  ],
+  cat: [
+    ['groom', 6],
+    ['bow', 3],
+    ['shake', 1.1],
+  ],
+  dog: [
+    ['bow', 2.4],
+    ['call', 1.1],
+    ['shake', 1.5],
+  ],
+  deer: [
+    ['paw', 2.2],
+    ['shake', 1.2],
+    ['groom', 3.2],
+  ],
+  goat: [
+    ['rear', 2.6],
+    ['paw', 1.8],
+    ['shake', 1.2],
+    ['call', 1.4],
+  ],
+  horse: [
+    ['paw', 2.4],
+    ['shake', 1.4],
+    ['call', 1.8],
+  ],
+  elephant: [
+    ['dust', 4.2],
+    ['call', 2.8],
+    ['paw', 2.6],
+  ],
+};
+/** Up over the first part of a stretch of time, held, and down again over the last. */
+const swell = (t: number, rise = 0.2, fall = 0.2) =>
+  ease(clamp(t / rise, 0, 1)) * ease(clamp((1 - t) / fall, 0, 1));
+
+/** Picks what an animal standing about does next, and times it. */
+export class Fidget {
+  now: { kind: Gesture; at: number } | null = null;
+  private long = 1;
+  private wait = 3 + Math.random() * 9;
+  constructor(private readonly kind: AnimalKind) {}
+  /** `free`: it is standing with nothing else on its mind. */
+  update(dt: number, free: boolean) {
+    if (!free) {
+      this.now = null;
+      this.wait = Math.max(this.wait, 2);
+      return null;
+    }
+    if (this.now) {
+      this.now.at += dt / this.long;
+      if (this.now.at >= 1) this.now = null;
+    } else if ((this.wait -= dt) <= 0) this.start();
+    return this.now;
+  }
+  start(wanted?: Gesture) {
+    const list = GESTURES[this.kind];
+    const pick = list.find(([g]) => g === wanted) ?? list[Math.floor(Math.random() * list.length)]!;
+    this.now = { kind: pick[0], at: 0 };
+    this.long = pick[1];
+    this.wait = 5 + Math.random() * 14;
+  }
+}
+
 interface Leg {
   bones: [THREE.Bone, THREE.Bone, THREE.Bone, THREE.Bone];
   fore: boolean;
@@ -123,6 +205,16 @@ interface Leg {
   /** Which way the first joint bends: ahead or behind. */
   bend: 1 | -1;
 }
+/** How far each comes down to lie, by the length of its legs. */
+const LOW: Record<AnimalKind, number> = {
+  lion: 0.6,
+  cat: 0.6,
+  dog: 0.6,
+  deer: 0.68,
+  goat: 0.62,
+  horse: 0.62,
+  elephant: 0.3,
+};
 /** A segment's lean from straight down, forward positive. */
 const lean = (f: number, u: number) => Math.atan2(f, -u);
 const ease = (t: number) => t * t * (3 - 2 * t);
@@ -154,6 +246,8 @@ export class Animal {
   private readonly held = {
     graze: 0,
     sit: 0,
+    lie: 0,
+    stalk: 0,
     alert: 0,
     air: 0,
     dead: 0,
@@ -219,7 +313,7 @@ export class Animal {
       });
     }
     this.leg = this.legs[0]!.root.u;
-    const { full, plain, hair } = model.dress(coat);
+    const { full, plain, hair, fur } = model.dress(coat);
     this.shapes = { full, plain };
     this.root.add(this.frame);
     this.frame.scale.setScalar(scale);
@@ -236,10 +330,46 @@ export class Animal {
     };
     this.body = mesh(full, model.material);
     if (hair) mesh(hair, model.hairMaterial);
+    if (fur && model.furMaterial) {
+      // Its own count of shells over the shape every animal in this coat shares.
+      const coat = new THREE.InstancedBufferGeometry();
+      for (const [name, attribute] of Object.entries(fur.attributes))
+        coat.setAttribute(name, attribute);
+      coat.setIndex(fur.index);
+      this.most = model.hide.shells;
+      this.layers = new THREE.InstancedBufferAttribute(new Float32Array(1), 1, false, 256);
+      coat.setAttribute('shells', this.layers);
+      this.pelt = mesh(coat, model.furMaterial);
+      this.pelt.castShadow = false;
+      this.pelt.renderOrder = 1;
+      this.setFur(1);
+    }
   }
   bone(name: string) {
     return this.bones.get(name)!;
   }
+  private pelt: THREE.SkinnedMesh | null = null;
+  private layers: THREE.InstancedBufferAttribute | null = null;
+  private most = 0;
+  /** How much of its coat stands off the skin: 1 close by, 0 far off, where it cannot be seen. */
+  setFur(share: number) {
+    const { pelt, layers } = this;
+    if (!pelt || !layers) return;
+    const count = Math.round(this.most * clamp(share, 0, 1) * Animal.fur);
+    pelt.visible = count > 1;
+    if (!pelt.visible || layers.getX(0) === count) return;
+    layers.setX(0, count);
+    layers.needsUpdate = true;
+    (pelt.geometry as THREE.InstancedBufferGeometry).instanceCount = count;
+  }
+  /** As much of the coat, and as fine a body, as can be seen from `distance` (m). */
+  setDistance(distance: number) {
+    const size = this.leg * this.scale;
+    this.setPlain(distance > 22 + size * 12);
+    this.setFur(1.15 - distance / (6 + size * 10));
+  }
+  /** Every animal's share of shells, for slower machines: 0 leaves them out. */
+  static fur = 1;
   /** Drawn with fewer triangles, for one far off. */
   setPlain(plain: boolean) {
     const shape = plain ? this.shapes.plain : this.shapes.full;
@@ -275,6 +405,8 @@ export class Animal {
     if (pose.dead && !held.dead) this.fallSide = Math.sin(time * 7) > 0 ? 1 : -1;
     held.graze = damp(held.graze, pose.graze ? 1 : 0, 2.4, dt);
     held.sit = damp(held.sit, pose.sit ? 1 : 0, 4, dt);
+    held.lie = damp(held.lie, pose.lie ? 1 : 0, 2.6, dt);
+    held.stalk = damp(held.stalk, pose.stalk ? 1 : 0, 4, dt);
     held.alert = damp(held.alert, pose.alert ? 1 : 0, 4, dt);
     held.happy = damp(held.happy, pose.happy ? 1 : 0, 4, dt);
     held.air = damp(held.air, pose.air != null ? 1 : 0, 9, dt);
@@ -297,30 +429,69 @@ export class Animal {
     const run = this.gait === 'canter' || this.gait === 'gallop';
     const breath = Math.sin(time * (1.4 + held.move * 2.4)) * 0.004;
     const attack = pose.attack ?? 0;
-    const lunge = Math.sin(Math.PI * clamp(attack, 0, 1));
+    if (attack > 0 && !this.striking) this.strike++;
+    this.striking = attack > 0;
+    // Drawn back first, then all of it at once; the blow lands four fifths of the way through.
+    const back1 = attack > 0 ? swell(clamp(attack / 0.5, 0, 1), 0.6, 0.4) : 0;
+    const lunge = attack > 0 ? swell(clamp((attack - 0.36) / 0.64, 0, 1), 0.42, 0.34) : 0;
+    const { kind } = this;
+    const hunter = kind === 'lion' || kind === 'cat' || kind === 'dog';
+    // A lion springs with both paws, or cuffs with one; a goat rears to butt.
+    const spring = kind === 'lion' && this.strike % 2 === 0 ? lunge : 0;
+    const cuff = hunter && !spring ? lunge : 0;
+    const doing = pose.gesture && speed < 0.3 ? pose.gesture : null;
+    const act = (name: Gesture, rise = 0.2, fall = 0.2) =>
+      doing?.kind === name ? swell(doing.at, rise, fall) : 0;
+    const call = act('call', 0.25, 0.3),
+      groom = act('groom'),
+      bow = act('bow', 0.25, 0.25),
+      rear = act('rear', 0.3, 0.25) + (kind === 'goat' ? lunge : 0),
+      shake = act('shake', 0.15, 0.3),
+      dust = act('dust');
+    const lie = held.lie * (1 - held.move) * (1 - held.dead);
+    const stalk = held.stalk * (1 - held.dead);
     const bob = now.bob * leg * wave(run ? 0.42 : 0.1, run ? 1 : 2) * going;
     const rock = now.rock * wave(0.78) * going;
     const bend = now.bend * build.supple * wave(0.7) * going;
-    const sit = held.sit * alive;
+    const sit = held.sit * alive * (1 - lie);
     const pitch =
       rock +
       held.slope +
       sit * 0.52 +
       held.air * clamp((pose.air ?? 0) * 0.045, -0.3, 0.32) +
-      lunge * 0.12;
+      cuff * 0.1 +
+      spring * 0.62 -
+      back1 * 0.1 +
+      rear * 0.68 -
+      bow * 0.34 +
+      (kind === 'elephant' ? lunge * -0.06 : 0);
     const body = bones.get('body')!,
       chest = bones.get('chest')!,
       hips = bones.get('hips')!;
-    const drop = sit * leg * 0.2 - bob - breath * leg;
-    body.position.set(0, this.rest.body.y - drop, this.rest.body.z);
+    const drop =
+      sit * leg * 0.3 -
+      bob -
+      breath * leg +
+      lie * leg * LOW[kind] +
+      stalk * leg * 0.2 +
+      back1 * leg * 0.16 +
+      bow * leg * 0.12 -
+      spring * leg * 0.3 -
+      rear * leg * 0.3;
+    // Thrown forward into the blow.
+    const thrown =
+      (spring * 0.55 + cuff * 0.2 - back1 * 0.16 + (kind === 'elephant' ? lunge * 0.22 : 0)) * leg;
+    body.position.set(0, this.rest.body.y - drop, this.rest.body.z - thrown);
     // Leaning into a turn, more the faster it goes.
     const roll = clamp(held.turn * speed * 0.018, -0.22, 0.22) * alive;
     const sway = going * (run ? 0 : 0.03) * wave(0.12);
-    body.rotation.set(pitch, sway, roll);
+    const shiver = shake * Math.sin(time * 42) * 0.1;
+    body.rotation.set(pitch, sway, roll + shiver);
     chest.rotation.set(bend * 0.8, held.turn * 0.06 - sway * 1.4, 0);
     hips.rotation.set(-bend, -held.turn * 0.07 + sway * 0.4, -sway * 0.8);
     this.footfalls = 0;
-    for (const leg of this.legs) this.step(leg, pitch, drop, travel, going, sit, lunge, pose);
+    this.pose = { lie, spring, cuff, rear, bow, groom, paw: act('paw'), thrown };
+    for (const leg of this.legs) this.step(leg, pitch, drop, travel, going, sit, pose);
     // Neck, head, ears.
     const graze = held.graze * alive * (1 - going * 0.7);
     const chew = Math.sin(time * 5.5) * graze;
@@ -332,39 +503,81 @@ export class Animal {
     const stretch = run ? -0.17 * going : 0;
     const level = -pitch * 0.55;
     const [n1, n2, h] = build.graze;
-    const up = held.alert * 0.13;
+    const up = held.alert * 0.13 * (1 - stalk);
+    // Head carried low and level on the prowl; turned to the paw it licks.
+    const low =
+      stalk * 0.34 + groom * (hunter ? 0.5 : 0.1) - spring * 0.2 + bow * 0.1 + back1 * 0.2;
+    const lick = groom * (hunter ? 0.16 : 0.75);
     bones
       .get('neck1')!
-      .rotation.set(n1 * graze + nod + stretch + level * 0.5 + up, aside * 0.34, 0);
+      .rotation.set(
+        n1 * graze + nod + stretch + level * 0.5 + up + call * 0.2 - low + lunge * 0.05 - sit * 0.3,
+        aside * 0.34 + lick,
+        shiver * 1.5,
+      );
     bones
       .get('neck2')!
-      .rotation.set(n2 * graze + nod * 0.5 + stretch * 0.7 + level * 0.5 + up, aside * 0.33, 0);
+      .rotation.set(
+        n2 * graze +
+          nod * 0.5 +
+          stretch * 0.7 +
+          level * 0.5 +
+          up +
+          call * 0.2 -
+          low * 0.6 -
+          sit * 0.12,
+        aside * 0.33 + lick * 0.6,
+        shiver * 2,
+      );
     bones
       .get('head')!
       .rotation.set(
-        h * graze - nod * 1.2 - stretch * 1.1 - up * 1.4 + chew * 0.02 - sit * 0.28,
-        aside * 0.42,
-        0,
+        h * graze -
+          nod * 1.2 -
+          stretch * 1.1 -
+          up * 1.4 +
+          chew * 0.02 +
+          sit * 0.1 +
+          call * (kind === 'elephant' ? 0.15 : 0.3) +
+          low * 1.1 -
+          (kind === 'goat' ? lunge * 0.9 : 0) +
+          Math.max(0, Math.sin(time * 7)) * groom * 0.18,
+        aside * 0.42 + lick * 0.4,
+        shiver * 2.5,
       );
     bones.get('jaw')!.rotation.x =
-      -0.06 * Math.max(0, chew) - lunge * 0.5 - (run && this.kind === 'dog' ? 0.22 : 0);
+      -0.06 * Math.max(0, chew) -
+      (hunter ? lunge * 0.62 : 0) -
+      call * (kind === 'lion' ? 0.6 + Math.sin(time * 11) * 0.04 : 0.34) -
+      groom * 0.14 * Math.max(0, Math.sin(time * 7)) -
+      // A dog pants when it has run, or is pleased.
+      (kind === 'dog'
+        ? Math.max(run ? 0.24 : 0, held.happy * 0.2) + Math.sin(time * 19) * 0.03 * held.happy
+        : 0);
     const flick = (at: number) =>
       Math.max(0, Math.sin(time * 0.9 + at) - 0.93) * 6 * Math.sin(time * 26);
     const back = run ? 0.3 * going : 0;
     if (this.kind === 'elephant') {
       // Fanning, and spread wide when it charges.
-      const fan = Math.sin(time * 1.5) * 0.16 + 0.12 + (held.alert + lunge) * 0.75;
+      const fan = Math.sin(time * 1.5) * 0.16 + 0.12 + (held.alert + lunge + call) * 0.75;
       bones.get('earR')!.rotation.y = -fan;
       bones.get('earL')!.rotation.y = fan;
     } else {
       bones.get('earR')!.rotation.set(back + flick(0), -held.alert * 0.15, 0);
       bones.get('earL')!.rotation.set(back + flick(2.4), held.alert * 0.15, 0);
     }
-    this.trail(going, run, sit, lunge, graze);
+    this.trail(going, run, sit, lunge + call * 0.9, graze, dust);
     this.fall();
   }
   /** The tail, and an elephant's trunk: each joint a little behind the one before. */
-  private trail(going: number, run: boolean, sit: number, lunge: number, graze: number) {
+  private trail(
+    going: number,
+    run: boolean,
+    sit: number,
+    lunge: number,
+    graze: number,
+    dust: number,
+  ) {
     const { time, held } = this;
     const wag = held.happy * Math.sin(time * 15) * 0.4;
     this.tail.forEach((bone, i) => {
@@ -390,8 +603,18 @@ export class Animal {
       // Raised to trumpet at a charge, curled to the mouth to eat.
       const raise = (lunge + held.alert * 0.55) * [0.55, 0.5, 0.42, 0.3, 0.2][i]!;
       const feed = graze * [0.1, -0.1, -0.35, -0.75, -0.9][i]! * (0.5 + 0.5 * Math.sin(time * 0.8));
-      bone.rotation.set(raise + feed + swing * 0.5, 0, swing);
+      // Down for a trunkful of dust, then up and over the back with it.
+      const throwing = this.dusting(dust);
+      const scoop = dust * (1 - throwing) * [0.05, 0.05, -0.1, -0.35, -0.6][i]!;
+      const over = throwing * [0.75, 0.8, 0.8, 0.6, 0.4][i]!;
+      bone.rotation.set(raise + feed + scoop + over + swing * 0.5, 0, swing * (1 - throwing));
     });
+  }
+  private strike = 0;
+  private striking = false;
+  private pose = { lie: 0, spring: 0, cuff: 0, rear: 0, bow: 0, groom: 0, paw: 0, thrown: 0 };
+  private dusting(dust: number) {
+    return dust * Math.max(0, Math.sin(this.time * 3)) ** 0.7;
   }
   /** Dead, it goes over onto its side and lies there. */
   private fall() {
@@ -408,7 +631,6 @@ export class Animal {
     travel: number,
     going: number,
     sit: number,
-    lunge: number,
     pose: AnimalPose,
   ) {
     const { now, held } = this;
@@ -445,13 +667,34 @@ export class Animal {
       fold += air * (leg.fore ? 1.5 : 0.3);
       curl -= air * 0.6;
     }
-    if (lunge && leg.fore && leg.beat === 3) {
-      const swipe = this.kind === 'elephant' ? 0.3 : 1;
-      lift += lunge * tall * 0.42 * swipe;
-      ahead += lunge * tall * 0.4 * swipe;
-      fold += lunge * 0.5;
+    const { lie, spring, cuff, rear, bow, groom, paw, thrown } = this.pose;
+    const lead = leg.beat === (this.strike % 4 < 2 ? 3 : 1);
+    if (leg.fore) {
+      // Both paws up and out in a spring, one of them round in a cuff.
+      lift += tall * (spring * 0.85 + rear * 1.05 + (lead ? cuff * 0.62 : 0));
+      ahead += tall * (spring * 0.75 + rear * 0.1 + bow * 0.42 + (lead ? cuff * 0.6 : 0));
+      fold += spring * 0.35 + rear * 1.5 + (lead ? cuff * 0.35 : 0);
+      if (leg.beat === 3) {
+        const scrape = Math.sin(this.time * 6);
+        lift += tall * (groom * (this.kind === 'deer' ? 0 : 0.62) + paw * (0.16 + 0.12 * scrape));
+        ahead +=
+          tall *
+          (groom * (this.kind === 'deer' ? 0 : 0.3) + paw * (0.16 + 0.2 * Math.cos(this.time * 6)));
+        fold += groom * (this.kind === 'deer' ? 0 : 1.1) + paw * 0.7;
+      }
     }
-    if (sit && !leg.fore) ahead += sit * tall * 0.3;
+    if (lie) {
+      // Cats and dogs lie like a sphinx; what has hooves folds its knees beneath it.
+      const soft = this.kind === 'lion' || this.kind === 'cat' || this.kind === 'dog';
+      ahead += lie * tall * (leg.fore ? (soft ? 0.42 : 0.1) : soft ? 0.34 : 0.42);
+      fold += lie * (leg.fore ? (soft ? 0 : 2.3) : soft ? 0.9 : 1.7);
+      curl += lie * (leg.fore && !soft ? -1.2 : 0);
+    }
+    if (sit && !leg.fore) {
+      // Down on its haunches: hocks on the ground, thighs along its sides.
+      ahead += sit * tall * 0.5;
+      fold += sit * 2.2;
+    }
     if (held.dead) {
       lift *= 1 - held.dead;
       fold += held.dead * 0.35;
@@ -472,7 +715,7 @@ export class Animal {
     const rf = leg.root.f + joint.z,
       ru = leg.root.u - joint.y;
     const root = {
-      f: -body.z + jf * c - ju * s + rf * c2 - ru * s2,
+      f: -body.z + thrown + jf * c - ju * s + rf * c2 - ru * s2,
       u: body.y - drop + ju * c + jf * s + ru * c2 + rf * s2,
     };
     // Uphill feet are higher: the ground tilts with the slope.

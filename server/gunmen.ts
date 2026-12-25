@@ -97,6 +97,8 @@ const GUNS: Record<number, { hit: number; damage: number; range: number; gap: nu
 /** How far they notice a foe before the shooting starts, and once it has. */
 const NOTICE = 46,
   PURSUE = 85;
+/** How much room they give each other in a fight, m. */
+const APART = 1.1;
 const round = (v: number, places = 1) => {
   const k = 10 ** places;
   return Math.round(v * k) / k;
@@ -127,6 +129,31 @@ function sight(a: Point, b: Point, walls: readonly Wall[]) {
     if (t0 <= t1) return false;
   }
   return true;
+}
+/** Does the line from `a` to `b` pass within `room` of a wall? */
+const crosses = (a: Point, b: Point, [x0, x1, z0, z1]: Wall, room: number) =>
+  !sight(a, b, [[x0 - room, x1 + room, z0 - room, z1 + room]]);
+/** Where to walk to reach `to`: straight there, or round the end of the wall in the way. */
+export function around(from: Point, to: Point, walls: readonly Wall[]): Point {
+  const far = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.z - b.z);
+  const near = walls
+    .filter((wall) => crosses(from, to, wall, 0.3))
+    .map((wall) => {
+      const [x0, x1, z0, z1] = wall;
+      const x = Math.max(x0, Math.min(x1, from.x)),
+        z = Math.max(z0, Math.min(z1, from.z));
+      return { wall, away: far(from, { x, z }) };
+    })
+    .sort((a, b) => a.away - b.away)[0]?.wall;
+  if (!near) return to;
+  const [x0, x1, z0, z1] = near,
+    room = 0.6;
+  const corners = [x0 - room, x1 + room]
+    .flatMap((x) => [z0 - room, z1 + room].map((z) => ({ x, z })))
+    // One that can be walked to from here, and not the one they stand on.
+    .filter((c) => far(from, c) > 0.2 && !crosses(from, c, near, 0.3));
+  const length = (c: Point) => far(from, c) + far(c, to) + (crosses(c, to, near, 0.3) ? 4 : 0);
+  return corners.sort((a, b) => length(a) - length(b))[0] ?? to;
 }
 /** Push a standing body out of any wall it overlaps, so it slides along instead. */
 function keepOut(p: Point, walls: readonly Wall[], radius = 0.38) {
@@ -299,7 +326,29 @@ export class GunmenSim {
       const shot = this.act(man, dt, marks);
       if (shot) shots.push(shot);
     }
+    this.spread();
     return shots;
+  }
+  /** Nobody fights standing inside a friend: those too close step apart, half each. */
+  private spread() {
+    const men = [...this.men.values()].filter((m) => m.health > 0 && m.fighting && !m.home.still);
+    men.forEach((a, i) => {
+      for (const b of men.slice(i + 1)) {
+        const dx = b.x - a.x,
+          dz = b.z - a.z,
+          d = Math.hypot(dx, dz);
+        if (d >= APART) continue;
+        // Exactly on top of one another, any way will do, as long as it is not the same one.
+        const [ux, uz] = d > 0.01 ? [dx / d, dz / d] : [Math.cos(a.i), Math.sin(a.i)];
+        const push = Math.min(0.06, (APART - d) / 2);
+        a.x -= ux * push;
+        a.z -= uz * push;
+        b.x += ux * push;
+        b.z += uz * push;
+        keepOut(a, this.walls(a));
+        keepOut(b, this.walls(b));
+      }
+    });
   }
   private walls(man: Gunman) {
     const { walls } = this.group(man.group);
@@ -409,9 +458,10 @@ export class GunmenSim {
       ],
     };
   }
-  /** The bank's doorways lead its own guards about; everyone else goes straight there. */
+  /** The bank's doorways lead its own guards about; everyone else goes round what is in the way. */
   private way(man: Gunman, to: Point) {
-    return this.group(man.group).walls ? to : towards(man, to);
+    const walls = this.walls(man);
+    return walls === BANK_WALLS ? towards(man, to) : around(man, to, walls);
   }
   private walk(man: Gunman, to: Point, speed: number, dt: number, walls: readonly Wall[]) {
     const dx = to.x - man.x,

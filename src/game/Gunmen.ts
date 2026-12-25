@@ -27,6 +27,8 @@ const STATESMAN: Appearance = {
   beard: false,
   outfit: 'labcoat',
 };
+/** How the Kings wear their purple. */
+const COLORS: readonly OutfitStyle[] = [UNIFORMS.gang, UNIFORMS.gangShirt, UNIFORMS.gangHood];
 const KINDS: Record<
   number,
   { role: 'gang' | 'guard' | 'banker'; name: string; tag: string; outfit?: OutfitStyle }
@@ -72,9 +74,11 @@ export class Gunmen {
                 tint: COATS[look % COATS.length],
               },
             }
-          : outfit
-            ? { outfit }
-            : {};
+          : kind === GUNMAN_KING
+            ? { outfit: COLORS[look % COLORS.length]! }
+            : outfit
+              ? { outfit }
+              : {};
         agent = this.agents.spawn({
           ...who,
           ...dress,

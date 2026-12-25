@@ -1080,8 +1080,12 @@ export class Avatar {
     this.rotateWorld(bone, this.delta);
   }
   /** Straighten the fingers the animation holds curled: the whole hand, or one to point with. */
-  straighten(side: 'l' | 'r', weight: number, which: 'hand' | 'index' = 'hand') {
-    const fingers = which === 'hand' ? ['thumb', 'index', 'middle', 'ring', 'pinky'] : ['index'];
+  straighten(side: 'l' | 'r', weight: number, which: 'hand' | 'index' | 'peace' = 'hand') {
+    const fingers = {
+      hand: ['thumb', 'index', 'middle', 'ring', 'pinky'],
+      index: ['index'],
+      peace: ['index', 'middle'],
+    }[which];
     for (const finger of fingers)
       for (const part of ['01', '02', '03']) {
         const joint = this.joints.get(`${finger}_${part}_${side}`);
@@ -1089,6 +1093,45 @@ export class Avatar {
         this.keep(joint.bone);
         joint.bone.quaternion.slerp(joint.rest, weight);
       }
+  }
+  /**
+   * Close a hand round something: how far each joint of the fingers bends (radians, from the
+   * knuckle out), and how far the thumb comes across to meet them. Call after `aimHand`, with
+   * the same directions.
+   */
+  clasp(
+    side: 'l' | 'r',
+    fingers: THREE.Vector3,
+    palm: THREE.Vector3,
+    bend: readonly [number, number, number],
+    thumb: readonly [number, number, number],
+  ) {
+    this.straighten(side, 1);
+    const across = this.ik[3].crossVectors(fingers, palm).normalize();
+    const curl = this.ik[4].copy(across);
+    ['index', 'middle', 'ring', 'pinky'].forEach((finger, i) =>
+      bend.forEach((angle, part) => {
+        const bone = this.joints.get(`${finger}_0${part + 1}_${side}`)?.bone;
+        // The little finger closes a touch further than the first.
+        if (bone) this.rotateWorld(bone, this.delta.setFromAxisAngle(curl, angle * (1 + i * 0.05)));
+      }),
+    );
+    // The thumb: swung in front of the palm, then bent the way the fingers point.
+    const [swing, first, last] = thumb;
+    const base = this.joints.get(`thumb_01_${side}`)?.bone;
+    const sign = side === 'r' ? 1 : -1;
+    if (base)
+      this.rotateWorld(
+        base,
+        this.delta.setFromAxisAngle(this.ik[5].copy(fingers).normalize(), swing * sign),
+      );
+    for (const [part, angle] of [
+      [2, first],
+      [3, last],
+    ] as const) {
+      const bone = this.joints.get(`thumb_0${part}_${side}`)?.bone;
+      if (bone) this.rotateWorld(bone, this.delta.setFromAxisAngle(curl, -angle));
+    }
   }
   /** Remember what the animation had set, to be put back before the next pose. */
   private keep(bone: THREE.Bone) {

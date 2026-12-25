@@ -72,6 +72,8 @@ function ring() {
  * under it. Used for crew missions, taxi fares and the player's own marker.
  */
 export class Waymark {
+  /** Set while the player is taking a picture or playing at the fair: none are drawn. */
+  static quiet = false;
   private readonly group = new THREE.Group();
   private ground!: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>;
   private light!: THREE.Mesh<THREE.CylinderGeometry, THREE.MeshBasicMaterial>;
@@ -114,6 +116,8 @@ export class Waymark {
         map: this.texture,
         sizeAttenuation: false,
         depthTest: false,
+        // From across the country it is a sign still, not a grey disc.
+        fog: false,
         ...shine,
       }),
     );
@@ -132,7 +136,7 @@ export class Waymark {
     if (typeof document === 'undefined') return;
     if (!this.built) this.build();
     this.look = look;
-    this.group.visible = true;
+    this.group.visible = !Waymark.quiet;
     this.group.position.set(at.x, at.y, at.z);
     const radius = Math.max(1.6, Math.min(7, look.radius ?? 3));
     this.ground.scale.set(radius, 1, radius);
@@ -148,8 +152,11 @@ export class Waymark {
     const pulse = 0.5 + 0.5 * Math.sin(this.time * 2.6);
     this.ground.rotation.y = this.time * 0.35;
     this.ground.material.opacity = 0.65 + pulse * 0.35;
-    // Standing in it, the light is only a haze round your feet.
-    this.light.material.opacity = (0.3 + pulse * 0.12) * Math.min(1, distance / 14);
+    // Seen from inside, the wall of light would color everything: it all but goes there.
+    const radius = this.light.scale.x;
+    const outside = THREE.MathUtils.smoothstep(distance, radius * 0.9, radius * 1.5);
+    this.light.material.opacity =
+      (0.3 + pulse * 0.12) * Math.min(1, distance / 14) * (0.12 + 0.88 * outside);
     // From far off the light stands taller, so it shows over the rooftops.
     this.light.scale.y = 1 + Math.min(4, Math.max(0, distance - 60) / 90);
     this.sign.position.y = 2.7 + Math.sin(this.time * 1.7) * 0.08 + Math.min(9, distance / 45);

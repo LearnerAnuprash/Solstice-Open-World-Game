@@ -197,8 +197,8 @@ const HERDS: readonly Herd[] = [
   ],
   [
     'goat',
-    -378,
-    838,
+    -352,
+    934,
     [
       ['black', 1],
       ['pied', 0.95],
@@ -512,11 +512,13 @@ export class WildlifeSim {
       } else
         beast.act =
           beast.kind === 'cat' || beast.kind === 'dog' || beast.kind === 'lion'
-            ? pick < 0.75 && beast.kind !== 'lion'
+            ? pick < 0.75
               ? WildAct.sit
               : WildAct.stand
             : pick < 0.85
-              ? WildAct.graze
+              ? pick < 0.58 && beast.kind !== 'elephant'
+                ? WildAct.sit
+                : WildAct.graze
               : WildAct.stand;
     }
     const { goal } = beast;

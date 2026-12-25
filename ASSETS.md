@@ -18,7 +18,7 @@ Runtime models are prepared from the user-supplied archives in `Assets_Reference
 
 ## Animals
 
-The horses, deer, goats, lions, cats, dogs and elephants (`public/assets/animals/*.bin`) are this project's own: `npm run assets:animals` sculpts and rigs them from the measurements in `scripts/animals/species.mjs`. No outside model or texture is used. Their coats are painted and their movement worked out in the game.
+The horses, deer, goats, lions, cats, dogs and elephants (`public/assets/animals/*.bin`) are this project's own: `npm run assets:animals` sculpts and rigs them from the anatomy in `scripts/animals/` (one file for each animal). No outside model or texture is used. Their coats are painted and their movement worked out in the game.
 
 ## Supplied scenery and sounds
 

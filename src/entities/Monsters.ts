@@ -9,8 +9,11 @@ import { RigAnimator } from './RigAnimator.js';
 import { impactDamage } from '../game/Vitals.js';
 import { angleDelta, damp, forward } from '../core/math.js';
 import type { Position2D } from '../core/types.js';
+import { wayThrough } from '../../shared/paths.js';
 import {
+  CHIEF,
   CREATURE_ATTACKING,
+  CREATURE_CHIEF,
   CREATURE_DENS,
   CREATURE_FIELDS,
   CREATURE_STATS,
@@ -33,6 +36,8 @@ export interface Creature {
   alerted: boolean;
   /** Fell during a siege: back in seconds, from the edge of the village. */
   rush: boolean;
+  /** Leads the last wave of a siege. */
+  chief: boolean;
 }
 /** Where the server last said a creature was (online), and when (performance.now()). */
 interface Sighting {
@@ -42,6 +47,7 @@ interface Sighting {
   speed: number;
   health: number;
   attacking: boolean;
+  chief: boolean;
   at: number;
 }
 
@@ -109,6 +115,7 @@ export class Monsters {
         phase: this.random() * 6,
         alerted: false,
         rush: false,
+        chief: false,
       });
     }
   }
@@ -186,6 +193,7 @@ export class Monsters {
         speed,
         health,
         attacking: (flags & CREATURE_ATTACKING) !== 0,
+        chief: (flags & CREATURE_CHIEF) !== 0,
         at: now,
       });
     }
@@ -199,7 +207,7 @@ export class Monsters {
     creature.health = 0;
     if (!mine) return;
     this.defeated++;
-    this.award(creature.xp);
+    this.award(creature.xp * (creature.chief ? 4 : 1));
   }
   private followedAt = 0;
   /** Draw the server's creatures, gliding toward where each should be by now. */
@@ -221,6 +229,12 @@ export class Monsters {
       if (health <= 0 && creature.health > 0) this.fellAt.set(creature, now);
       if (health > 0) this.fellAt.delete(creature);
       creature.health = health;
+      // It keeps its size while it lies there; the flag goes as soon as it falls.
+      if (health > 0 && seen.chief !== creature.chief) {
+        creature.chief = seen.chief;
+        creature.maxHealth = seen.chief ? CHIEF.health : CREATURE_STATS[creature.kind].health;
+        creature.root.scale.setScalar(seen.chief ? CHIEF.scale : 1);
+      }
       const fell = this.fellAt.get(creature);
       creature.root.visible =
         distance < 460 && (health > 0 || (fell !== undefined && now - fell < 7000));
@@ -322,10 +336,12 @@ export class Monsters {
             creature.position.y,
             creature.home.z + Math.cos(this.time * 0.13 + creature.phase) * 7,
           );
-        const dx = target.x - creature.position.x,
-          dz = target.z - creature.position.z,
-          d = Math.hypot(dx, dz);
-        if (d > (chase ? 1.8 : 1)) {
+        const gap = Math.hypot(target.x - creature.position.x, target.z - creature.position.z);
+        const way = gap > 1.8 ? wayThrough(creature.position, target) : target;
+        const dx = way.x - creature.position.x,
+          dz = way.z - creature.position.z,
+          d = Math.hypot(dx, dz) || 1;
+        if (gap > (chase ? 1.8 : 1)) {
           speed = chase ? (creature.kind === 'Imp' ? 4.2 : 3.1) : 0.8;
           creature.position.x += (dx / d) * speed * dt;
           creature.position.z += (dz / d) * speed * dt;

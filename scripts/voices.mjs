@@ -13,6 +13,8 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { MISSIONS } from '../server/coop.ts';
+import { SAID } from '../shared/fair.ts';
+import { MEI_SAYS } from '../shared/pearl.ts';
 import { BRIEFINGS, recordingFile } from '../shared/briefings.ts';
 import { LINES } from '../src/game/lines.ts';
 
@@ -38,6 +40,7 @@ const CAST = {
   JUNO: ['af_bella', 1.08],
   VEGA: ['bf_emma', 0.98],
   SABLE: ['af_heart', 0.95],
+  MEI: ['bf_isabella', 0.95],
   VOSS: ['bm_george', 0.9],
   // People on the street, by body: complaining, and passing the time of day.
   MALE: ['am_fenrir', 1.15, 'am_liam', 1.03],
@@ -57,6 +60,8 @@ function script() {
   for (const body of ['MALE', 'FEMALE'])
     for (const group of COMPLAINTS) for (const text of LINES[group]) add(body, text);
   LINES.greeting.forEach((text, i) => add(i % 2 ? 'FEMALE' : 'MALE', text, true));
+  for (const { body, text } of SAID) add(body.toUpperCase(), text);
+  for (const text of Object.values(MEI_SAYS)) add('MEI', text);
   for (const { script: mission } of MISSIONS)
     for (const stage of mission?.stages ?? []) {
       const said = [...(stage.radio ?? [])];

@@ -6,13 +6,22 @@
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { performance } from 'node:perf_hooks';
-import { eye, finish, hair, loft, sculpt } from './animals/sculptor.mjs';
+import { ear, eye, finish, flap, hair, loft, sculpt } from './animals/sculptor.mjs';
 import { SPECIES } from './animals/species.mjs';
 
 const folder = new URL('../public/assets/animals/', import.meta.url);
 mkdirSync(folder, { recursive: true });
 const wanted = process.argv.slice(2);
 
+/** Only the triangles with hair on them. */
+function hairy(mesh) {
+  const index = [];
+  for (let t = 0; t < mesh.index.length; t += 3) {
+    const tri = mesh.index.slice(t, t + 3);
+    if (tri.some((i) => mesh.fur[i] > 0.0004)) index.push(...tri);
+  }
+  return { ...mesh, index };
+}
 function pack(spec, bones, meshes) {
   const chunks = [];
   let offset = 0;
@@ -24,8 +33,13 @@ function pack(spec, bones, meshes) {
     offset += bytes.length + padding;
     return at;
   };
-  const extent = Math.max(...meshes.flatMap((m) => m.position.map(Math.abs)));
-  const header = { name: spec.name, extent, bones, legs: spec.legs, meshes: [] };
+  let extent = 0,
+    longest = 1e-6;
+  for (const m of meshes) {
+    for (const v of m.position) extent = Math.max(extent, Math.abs(v));
+    for (const v of m.fur ?? []) longest = Math.max(longest, v);
+  }
+  const header = { name: spec.name, extent, fur: longest, bones, legs: spec.legs, meshes: [] };
   for (const m of meshes) {
     const count = m.position.length / 3;
     const weights = new Uint8Array(count * 4);
@@ -46,6 +60,12 @@ function pack(spec, bones, meshes) {
       weight: add(weights),
       index: add(Uint16Array.from(m.index)),
       ...(m.part ? { part: add(Uint8Array.from(m.part)) } : {}),
+      ...(m.fur
+        ? {
+            fur: add(Uint8Array.from(m.fur, (v) => Math.round((v / longest) * 255))),
+            comb: add(Int8Array.from(m.comb, (v) => Math.round(v * 127))),
+          }
+        : {}),
       ...(m.uv ? { uv: add(Uint8Array.from(m.uv, (v) => Math.round(v * 255))) } : {}),
     });
     if (count > 65535) throw new Error(`${spec.name}: too many vertices`);
@@ -68,23 +88,25 @@ for (const [name, make] of Object.entries(SPECIES)) {
     at: [x, u, -f],
   }));
   const raw = sculpt(spec);
-  // Each eye sits in the skin wherever the skull ends up, just over half sunk.
-  for (const e of spec.eyes ?? []) {
-    const l = Math.hypot(...e.look);
-    const way = e.look.map((v) => v / l);
-    let at = e.at;
-    for (let i = 0; i < 12; i++) {
-      const gap = raw.field(at[0], at[2], -at[1]) + e.r * (e.sunk ?? 0.45);
-      at = at.map((v, k) => v - way[k] * gap * 0.9);
-    }
-    e.at = at;
-  }
   const meshes = [];
   for (const [kind, triangles] of [
     ['full', spec.triangles],
-    ['plain', Math.round(spec.triangles / 7)],
+    ['fur', spec.furTriangles ?? 0],
+    ['plain', Math.round(spec.triangles / 12)],
   ]) {
-    const mesh = await finish(raw, triangles, bones);
+    if (!triangles) continue;
+    const mesh = await finish(raw, triangles, bones, kind === 'fur' ? 0.45 : 1);
+    for (const one of spec.ears ?? [])
+      for (const mirror of [false, true])
+        ear(mesh, one, mirror, bones, kind === 'plain' ? 0.4 : kind === 'fur' ? 0.7 : 1);
+    for (const one of spec.flaps ?? [])
+      for (const mirror of [false, true])
+        flap(mesh, one, mirror, bones, kind === 'plain' ? 0.35 : 1);
+    // The coat's own mesh carries shells of hair: only where hair grows.
+    if (kind === 'fur') {
+      meshes.push({ kind, ...hairy(mesh) });
+      continue;
+    }
     for (const part of spec.hard ?? [])
       for (const mirror of part.mirror === false ? [false] : [false, true])
         loft(mesh, kind === 'plain' ? { ...part, sides: 5, steps: 1 } : part, mirror, bones);
@@ -92,7 +114,7 @@ for (const [name, make] of Object.entries(SPECIES)) {
       for (const mirror of [false, true]) eye(mesh, e, mirror, bones);
     meshes.push({ kind, ...mesh });
   }
-  const locks = spec.locks?.(raw) ?? [];
+  const locks = [...(spec.locks?.(raw) ?? []), ...(spec.whiskers ?? [])];
   if (locks.length) meshes.push({ kind: 'hair', ...hair(raw, bones, locks) });
   const file = pack(spec, bones, meshes);
   writeFileSync(new URL(`${name}.bin`, folder), file);

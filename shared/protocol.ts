@@ -3,10 +3,11 @@
  * free of imports, so Node and Vite load it unchanged. Everything that arrives from the
  * network is validated with the parsers at the bottom before use.
  */
+import { inFair, parseFairPose, parsePhoto, type FairPose, type Photo } from './fair.ts';
 import type { DuelState, FighterState } from './duel.ts';
 import { teamName } from './teams.ts';
 
-export const PROTOCOL_VERSION = 16;
+export const PROTOCOL_VERSION = 17;
 
 /** Money rules both sides keep. */
 export const ECONOMY = Object.freeze({
@@ -166,6 +167,8 @@ export interface PlayerState {
   air?: Attitude;
   /** Working the drill at the bank's vault. */
   drill?: boolean;
+  /** At the fair: on a ride, or with something in their hand (see shared/fair.ts). */
+  fair?: FairPose;
   /** The sender's clock (seconds) when this was taken, so others can replay it smoothly. */
   t?: number;
 }
@@ -391,6 +394,7 @@ export interface MissionMark {
     | 'papers'
     | 'recorder'
     | 'podium'
+    | 'lantern'
     | 'wreck';
 }
 /** A crew mission in progress, as each member sees it. */
@@ -563,6 +567,8 @@ export type ServerMessage =
       homes: { lot: string; owner: string }[];
       /** The horses that are owned, and by whom (see shared/horses.ts). */
       horses: { horse: string; owner: string }[];
+      /** What hangs on the fair's photo wall, the newest first. */
+      photos: Photo[];
       bank: BankView;
       drops: Drop[];
       /** Shop and bank staff who are dead right now (`venue:place behind the counter`). */
@@ -572,6 +578,10 @@ export type ServerMessage =
   | { type: 'homes'; homes: { lot: string; owner: string }[] }
   /** Someone bought a horse: every owner again. */
   | { type: 'horses'; horses: { horse: string; owner: string }[] }
+  /** Someone's picture went up on the fair's wall. */
+  | { type: 'photo'; photo: Photo }
+  /** Someone let off a rocket at the fair. */
+  | { type: 'rocket'; x: number; z: number; seed: number }
   | { type: 'join'; player: PlayerInfo }
   | { type: 'leave'; id: string }
   | { type: 'player'; player: PlayerInfo }
@@ -703,6 +713,9 @@ export type ClientMessage =
   | { type: 'buy-horse'; horse: string }
   /** Whistle for one's own horse: it sets out from here, near the player. */
   | { type: 'call-horse'; pose: CarPose }
+  /** A photograph taken at the fair, for its wall. */
+  | { type: 'photo'; photo: Omit<Photo, 'id' | 'by'> }
+  | { type: 'rocket'; x: number; z: number; seed: number }
   | { type: 'passive'; on: boolean }
   | { type: 'event'; text: string };
 
@@ -810,6 +823,10 @@ export function parseState(m: Obj): PlayerState | null {
   if (m.guard === true) state.guard = true;
   if (m.ready === true) state.ready = true;
   if (m.drill === true) state.drill = true;
+  if (m.fair !== undefined && inFair(state, 20)) {
+    const fair = parseFairPose(m.fair);
+    if (fair) state.fair = fair;
+  }
   if (finite(m.back) && m.back >= 0 && m.back <= 16) state.back = Math.floor(m.back);
   if (finite(m.draw) && m.draw > 0) state.draw = Math.min(1, m.draw);
   const scene = m.scene;
@@ -1182,6 +1199,14 @@ export function parseClientMessage(raw: unknown): ClientMessage | null {
     }
     case 'passive':
       return typeof m.on === 'boolean' ? { type: 'passive', on: m.on } : null;
+    case 'photo': {
+      const photo = parsePhoto(m.photo);
+      return photo ? { type: 'photo', photo } : null;
+    }
+    case 'rocket':
+      return finite(m.x) && finite(m.z) && finite(m.seed) && inFair({ x: m.x, z: m.z }, 15)
+        ? { type: 'rocket', x: m.x, z: m.z, seed: Math.abs(Math.floor(m.seed)) % 1e6 }
+        : null;
     case 'event': {
       const text = cleanText(m.text, 140);
       return text ? { type: 'event', text } : null;

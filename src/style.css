@@ -3595,7 +3595,8 @@ body.in-cutscene .subtitle {
 .voice-indicator {
   position: absolute;
   left: calc(22px + clamp(210px, 19vw, 270px) + 14px);
-  bottom: 24px;
+  /* Above the lines of the objective and what people say, which grow from the middle. */
+  bottom: 128px;
   padding: 5px 10px;
   border-radius: 999px;
   background: var(--glass);
@@ -4907,4 +4908,151 @@ body.in-cutscene .subtitle {
   grid-column: 1 / -1;
   font-size: 11px;
   opacity: 0.75;
+}
+
+/* The fair: what is being played or ridden, the camera's frame, and the instant print. */
+.fair {
+  position: absolute;
+  left: 50%;
+  bottom: 26px;
+  width: min(560px, 86vw);
+  padding: 12px 22px 13px;
+  transform: translateX(-50%);
+  background: linear-gradient(90deg, transparent, #141c05c7 14%, #141c05c7 86%, transparent);
+  color: #fff;
+  text-align: center;
+  text-shadow: var(--hud-shadow);
+}
+.fair.hidden,
+.fair-pocket.hidden,
+.fair-print.hidden,
+.fair-lens.hidden {
+  display: none;
+}
+.fair p {
+  margin: 0;
+}
+.fair-top {
+  display: flex;
+  justify-content: center;
+  gap: 14px;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 1.6px;
+}
+.fair-top b {
+  color: var(--lime);
+}
+.fair strong {
+  display: block;
+  margin: 2px 0;
+  font-size: 27px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+.fair .hud-bar {
+  width: 260px;
+  height: 9px;
+  margin: 6px auto 8px;
+}
+.fair .hud-bar.hidden {
+  display: none;
+}
+.fair .hud-bar span {
+  background: linear-gradient(90deg, #7fd15a, #f3cf3a 62%, #e8503a);
+}
+#fair-hint {
+  font-size: 14px;
+}
+.fair-pocket {
+  position: absolute;
+  top: 92px;
+  right: 24px;
+  margin: 0;
+  color: #ffe7b0;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.8px;
+  text-shadow: var(--hud-shadow);
+}
+.fair-lens {
+  position: absolute;
+  inset: 9vh max(4vw, calc(50vw - 55vh));
+  pointer-events: none;
+}
+.fair-lens i {
+  position: absolute;
+  width: 46px;
+  height: 46px;
+  border: 3px solid #ffffffe0;
+}
+.fair-lens i:nth-child(1) {
+  inset: 0 auto auto 0;
+  border-width: 3px 0 0 3px;
+}
+.fair-lens i:nth-child(2) {
+  inset: 0 0 auto auto;
+  border-width: 3px 3px 0 0;
+}
+.fair-lens i:nth-child(3) {
+  inset: auto auto 0 0;
+  border-width: 0 0 3px 3px;
+}
+.fair-lens i:nth-child(4) {
+  inset: auto 0 0 auto;
+  border-width: 0 3px 3px 0;
+}
+.fair-flash {
+  position: absolute;
+  inset: 0;
+  background: #fff;
+  opacity: 0;
+  pointer-events: none;
+}
+.fair-flash.go {
+  animation: fair-flash 0.5s ease-out;
+}
+@keyframes fair-flash {
+  0% {
+    opacity: 0;
+  }
+  12% {
+    opacity: 0.85;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+.fair-print {
+  position: absolute;
+  right: 28px;
+  bottom: 120px;
+  margin: 0;
+  padding: 10px 10px 8px;
+  background: #fffdf6;
+  color: #3a2f22;
+  box-shadow: 0 10px 28px #0007;
+  transform: rotate(3deg);
+  animation: fair-print 0.6s ease-out;
+}
+.fair-print canvas {
+  display: block;
+  width: 232px;
+  height: 174px;
+}
+.fair-print figcaption {
+  margin-top: 7px;
+  font-size: 14px;
+  text-align: center;
+}
+@keyframes fair-print {
+  from {
+    transform: translateY(260px) rotate(-6deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .fair-flash.go,
+  .fair-print {
+    animation: none;
+  }
 }

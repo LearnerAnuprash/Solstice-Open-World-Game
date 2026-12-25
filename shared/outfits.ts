@@ -207,7 +207,17 @@ export const UNIFORMS = {
   tailor: { parts: PEASANT, peasant: 1, tint: 0x9fb3c8 },
   /** The cheerleaders at the crew race: a matching kit in the race's red. */
   cheer: { parts: PEASANT, peasant: 1, tint: 0xff6a55 },
-  gang: { parts: [...SCOUT, 'ranger-hood', 'ranger-bracers'], ranger: 2 },
+  /** The Purple Kings: everyone in the crew's color, in one way or another. */
+  gang: {
+    parts: ['peasant-arms', 'ranger-body', 'ranger-legs', 'ranger-boots'],
+    peasant: 1,
+    ranger: 2,
+    tint: 0xa566f0,
+    hat: 'beanie',
+    hatColor: 0x5b2a96,
+  },
+  gangShirt: { parts: PEASANT, peasant: 1, tint: 0x9a5ae6, hat: 'cap', hatColor: 0x17141c },
+  gangHood: { parts: [...SCOUT, 'ranger-hood', 'ranger-bracers'], ranger: 3, tint: 0x9d6cff },
   /** Hired guns: the scout's kit, hooded, in dry colors. */
   merc: { parts: [...SCOUT, 'ranger-hood', 'ranger-bracers'], ranger: 2, tint: 0xb9a47c },
   /** Close protection: dark and plain. */

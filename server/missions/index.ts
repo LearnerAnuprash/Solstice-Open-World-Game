@@ -5,6 +5,7 @@ import { BLACK_BOX, RADAR, SKYFALL, WHEELS } from './air.ts';
 import { LIGHTS_OUT, THUNDER } from './ground.ts';
 import { LONG_HUNT } from './hunt.ts';
 import { ANTIDOTE, PROFESSOR, VOLATILE } from './krosto.ts';
+import { DRAGON_PEARL } from './lantern.ts';
 import { LAST_SPEECH } from './speech.ts';
 
 /** A mission's card, how it goes, and what is said at either end of it. */
@@ -28,4 +29,5 @@ export const SCRIPTED: readonly ScriptedMission[] = [
   SKYFALL,
   LAST_SPEECH,
   LONG_HUNT,
+  DRAGON_PEARL,
 ];
