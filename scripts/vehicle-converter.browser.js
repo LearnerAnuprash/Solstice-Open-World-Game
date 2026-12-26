@@ -83,6 +83,12 @@ function paintMask(texture, mask) {
   canvas.height = image.height;
   const g = canvas.getContext('2d', { willReadFrequently: true });
   g.drawImage(image, 0, 0);
+  // A real maker's badge in the photo: covered with the grille beside it (in 512ths).
+  for (const [x, y, w, h, dx, dy] of mask.unbadge ?? []) {
+    const k = canvas.width / 512;
+    const patch = g.getImageData((x + dx) * k, (y + dy) * k, w * k, h * k);
+    g.putImageData(patch, x * k, y * k);
+  }
   const data = g.getImageData(0, 0, canvas.width, canvas.height);
   const px = data.data;
   // Three.js keeps colors in linear light; the canvas's pixels are sRGB, like the hex code.
@@ -259,6 +265,48 @@ async function simplify(source, share) {
   return mergeVertices(creased, 1e-4);
 }
 
+/**
+ * A maker's badge modelled as pieces of its own on the bodywork: every connected piece lying
+ * wholly inside one of the boxes ([x, y, z, x, y, z] in meters on the finished car) is cut out.
+ */
+function unbadge(geometry, boxes) {
+  const position = geometry.attributes.position;
+  const index = geometry.index
+    ? [...geometry.index.array]
+    : Array.from({ length: position.count }, (_, i) => i);
+  const parent = Array.from({ length: position.count }, (_, i) => i);
+  const find = (i) => {
+    while (parent[i] !== i) i = parent[i] = parent[parent[i]];
+    return i;
+  };
+  const places = new Map();
+  for (let i = 0; i < position.count; i++) {
+    const key = [position.getX(i), position.getY(i), position.getZ(i)]
+      .map((v) => Math.round(v * 1e4))
+      .join();
+    if (places.has(key)) parent[find(i)] = find(places.get(key));
+    else places.set(key, i);
+  }
+  for (let t = 0; t < index.length; t += 3) {
+    parent[find(index[t + 1])] = find(index[t]);
+    parent[find(index[t + 2])] = find(index[t]);
+  }
+  const pieces = new Map();
+  for (const i of index) {
+    const root = find(i);
+    if (!pieces.has(root)) pieces.set(root, new THREE.Box3());
+    pieces.get(root).expandByPoint(new THREE.Vector3().fromBufferAttribute(position, i));
+  }
+  const areas = boxes.map(
+    ([a, b, c, d, e, f]) => new THREE.Box3(new THREE.Vector3(a, b, c), new THREE.Vector3(d, e, f)),
+  );
+  const cut = new Set(
+    [...pieces].filter(([, box]) => areas.some((area) => area.containsBox(box))).map(([r]) => r),
+  );
+  if (cut.size) geometry.setIndex(index.filter((i) => !cut.has(find(i))));
+  return cut.size;
+}
+
 async function merge(parts, entry) {
   const bySurface = new Map();
   for (const part of parts) {
@@ -384,6 +432,10 @@ window.convertVehicle = async (entry) => {
       if (!wheels.has(wheel)) wheels.set(wheel, []);
       wheels.get(wheel).push(...parts);
     } else body.push(...parts);
+  }
+  if (entry.badges) {
+    const cut = body.reduce((n, part) => n + unbadge(part.geometry, entry.badges), 0);
+    if (!cut) throw new Error(`${entry.kind}: no badge found where one should be`);
   }
   const car = new THREE.Group();
   car.name = `Vehicle_${entry.kind}`;

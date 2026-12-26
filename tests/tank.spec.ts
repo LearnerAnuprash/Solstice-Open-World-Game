@@ -2,7 +2,8 @@ import { expect, test } from '@playwright/test';
 import * as THREE from 'three';
 import { Agents } from '../src/entities/Agents.js';
 import { Character } from '../src/entities/Character.js';
-import { GUN_HIGH, RELOAD } from '../src/entities/Tank.js';
+import { ARMY_GREEN, GUN_HIGH, RELOAD, shove } from '../src/entities/Tank.js';
+import { blank, separation } from '../src/core/Footprint.js';
 import { Vehicle } from '../src/entities/Vehicle.js';
 import { Combat, type ShellContext } from '../src/game/Combat.js';
 import { Police, Wanted } from '../src/game/Police.js';
@@ -206,4 +207,35 @@ test('others see its gun turn', () => {
   const armor = remote.cars[1]!.car.armor!;
   expect(armor.yaw).toBeCloseTo(1, 1);
   expect(armor.pitch).toBeCloseTo(0.2, 1);
+});
+
+test('a tank keeps rolling through a parked car, which ends up out of its way', () => {
+  const car = tank();
+  const other = new Vehicle(new THREE.Scene(), 2, 0xffffff, { x: 0.6, z: -9 }, Math.PI / 2);
+  car.speed = 15;
+  let slowest = 15;
+  for (let i = 0; i < 240; i++) {
+    car.position.z -= car.speed / 60;
+    const push = separation(car.footprint(blank()), other.footprint(blank()));
+    if (push) shove(car, other, push);
+    slowest = Math.min(slowest, car.speed);
+  }
+  expect(slowest).toBeGreaterThan(7);
+  expect(other.position.x).toBeGreaterThan(2);
+  expect(separation(car.footprint(blank()), other.footprint(blank()))).toBeFalsy();
+});
+test("the army's tank is its own: no police lettering, no blue lights", () => {
+  const army = new Vehicle(new THREE.Scene(), 1, ARMY_GREEN, { x: 0, z: 0 }, 0, 'panzer');
+  const seen = (vehicle: Vehicle) => {
+    const names = new Set<string>();
+    vehicle.mesh.traverse((o) => {
+      if (o instanceof THREE.Mesh && o.visible) names.add((o.material as THREE.Material).name);
+    });
+    return names;
+  };
+  expect(seen(tank()).has('letters')).toBe(true);
+  expect(seen(army).has('letters')).toBe(false);
+  expect(seen(army).has('camouflage')).toBe(true);
+  expect(seen(army).has('plate')).toBe(false);
+  expect(army.emergencyLights).toHaveLength(0);
 });

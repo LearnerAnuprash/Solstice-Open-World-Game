@@ -52,7 +52,28 @@ export interface WildTargets {
 }
 /** How fast an arrow leaves a bow drawn a little, and all the way (m/s). */
 const ARROW_SPEED = [24, 72] as const;
-const ARROW_DROP = 9.8;
+const ARROW_DROP = 9.8,
+  /** Out to here the archer allows for the drop: a deer looks up at 44 m and bolts at 26. */
+  ARROW_SURE = 70;
+export const arrowSpeed = (draw: number) =>
+  ARROW_SPEED[0] + (ARROW_SPEED[1] - ARROW_SPEED[0]) * draw;
+/** Turn `way`, from the bow to a point, into the way to loose for the arrow to fall on it. */
+export function allowForDrop(way: THREE.Vector3, draw: number) {
+  const far = way.length(),
+    share = Math.min(1, ARROW_SURE / far),
+    speed = arrowSpeed(draw);
+  const rise = way.y * share;
+  const { x, y, z } = way.multiplyScalar(share);
+  // Aimed higher it flies a little longer, so again until the two agree.
+  let time = way.length() / speed;
+  for (let i = 0; i < 4; i++) {
+    way.set(x, y + 0.5 * ARROW_DROP * time * time, z);
+    // A weak draw cannot reach: half way up the sky is the furthest it goes.
+    way.y = Math.min(way.y, rise + Math.hypot(x, z));
+    time = way.length() / speed;
+  }
+  return way.normalize();
+}
 /** Things in the air that can be shot down. */
 export interface AirTargets {
   raycast(
@@ -277,8 +298,7 @@ export class Combat {
       this.arrows.push(arrow);
     }
     arrow ??= this.arrows.reduce((a, b) => (a.left < b.left ? a : b));
-    const speed = ARROW_SPEED[0] + (ARROW_SPEED[1] - ARROW_SPEED[0]) * draw;
-    arrow.velocity.copy(way).normalize().multiplyScalar(speed);
+    arrow.velocity.copy(way).normalize().multiplyScalar(arrowSpeed(draw));
     arrow.mesh.position.copy(from);
     arrow.mesh.visible = true;
     Object.assign(arrow, { left: 5, flying: true, mine, damage, context });
@@ -286,7 +306,7 @@ export class Combat {
   }
   /**
    * Which way to loose from `from` so the arrow comes down where the camera is looking.
-   * The archer allows for the drop out to about forty meters; past that, aim high.
+   * The archer allows for the drop out to `ARROW_SURE`; past that, aim high.
    */
   bowLine(
     from: THREE.Vector3,
@@ -297,12 +317,11 @@ export class Combat {
     camera.updateMatrixWorld();
     const view = camera.getWorldDirection(new THREE.Vector3());
     const wall = this.wallDistance(camera.position, view, 180, context.city);
-    const aim = this.target(camera.position, view, wall, context.crowd, false, context.monsters);
+    // Whatever is a hand or two beside the crosshair says how far off to reckon with, too: an
+    // arrow meant for its back would otherwise be sent to the hill behind, high over it.
+    const aim = this.target(camera.position, view, wall, context.crowd, true, context.monsters);
     const way = camera.position.clone().addScaledVector(view, aim.distance).sub(from);
-    const speed = ARROW_SPEED[0] + (ARROW_SPEED[1] - ARROW_SPEED[0]) * draw;
-    const time = Math.min(40, way.length()) / speed;
-    way.y += 0.5 * ARROW_DROP * time * time;
-    return way.normalize();
+    return allowForDrop(way, draw);
   }
   private readonly ahead = new THREE.Vector3(0, 0, -1);
   private readonly heading = new THREE.Vector3();

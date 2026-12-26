@@ -323,28 +323,174 @@ function shrub(seed: number): Template {
   return { wood: stub, leaves: mergeGeometries(leaves)!, limbs: [] };
 }
 
-/** A saguaro: ribbed column with arms. */
+/** What a cactus is colored with: its folds, its ribs, new growth, cork at the foot, spines. */
+const FLESH = {
+  fold: new THREE.Color(0x34472e),
+  rib: new THREE.Color(0x7f9068),
+  tip: new THREE.Color(0x93a866),
+  cork: new THREE.Color(0x7d6a4f),
+  spine: new THREE.Color(0xe4d9b8),
+  petal: new THREE.Color(0xf6f0df),
+  fruit: new THREE.Color(0xa33a3f),
+};
+
+/**
+ * Pleated flesh along a path that stays in one upright plane (`side` is square to it),
+ * closed with a dome. The ribs carry their spines in rows.
+ */
+function pleats(
+  path: { at: THREE.Vector3; r: number }[],
+  side: THREE.Vector3,
+  ribs: number,
+  plain: boolean,
+  foot: number,
+) {
+  const position: number[] = [],
+    color: number[] = [],
+    index: number[] = [];
+  const round = plain ? 8 : ribs * 2;
+  const along = new THREE.Vector3(),
+    out = new THREE.Vector3(),
+    point = new THREE.Vector3(),
+    paint = new THREE.Color();
+  const spines: number[] = [];
+  let walked = 0,
+    grown = 0;
+  path.forEach(({ at, r }, k) => {
+    along.subVectors(path[Math.min(k + 1, path.length - 1)]!.at, path[Math.max(0, k - 1)]!.at);
+    along.normalize();
+    out.crossVectors(side, along).normalize();
+    if (k) walked += at.distanceTo(path[k - 1]!.at);
+    const young = k / (path.length - 1);
+    // Old skin at the foot turns to cork.
+    const cork = foot > 0 ? 1 - THREE.MathUtils.smoothstep(at.y, foot * 0.4, foot) : 0;
+    const tuft = !plain && cork < 0.5 && k < path.length - 1 && walked - grown > 0.2;
+    if (tuft) grown = walked;
+    for (let i = 0; i < round; i++) {
+      const angle = (i / round) * Math.PI * 2,
+        crest = plain || i % 2 === 0;
+      const reach = r * (plain ? 0.94 : crest ? 1 : 0.8 + cork * 0.12);
+      const x = Math.cos(angle),
+        z = Math.sin(angle);
+      point
+        .copy(at)
+        .addScaledVector(side, x * reach)
+        .addScaledVector(out, z * reach);
+      position.push(point.x, point.y, point.z);
+      if (plain) paint.lerpColors(FLESH.fold, FLESH.rib, 0.6);
+      else paint.copy(crest ? FLESH.rib : FLESH.fold);
+      paint.lerp(FLESH.tip, young ** 4 * 0.6).lerp(FLESH.cork, cork * 0.85);
+      color.push(paint.r, paint.g, paint.b);
+      if (!tuft || !crest) continue;
+      // An areole: three spines standing out of the rib.
+      for (const [up, across] of [
+        [0.05, 0.03],
+        [0.01, -0.045],
+        [-0.045, 0.012],
+      ] as const) {
+        const tip = point
+          .clone()
+          .addScaledVector(side, x * 0.055 - z * across)
+          .addScaledVector(out, z * 0.055 + x * across)
+          .addScaledVector(along, up);
+        const w = 0.006;
+        spines.push(
+          ...[point.x - along.x * w, point.y - along.y * w, point.z - along.z * w],
+          ...[point.x + along.x * w, point.y + along.y * w, point.z + along.z * w],
+          ...[tip.x, tip.y, tip.z],
+        );
+      }
+    }
+    if (!k) return;
+    for (let i = 0; i < round; i++) {
+      const j = (i + 1) % round,
+        low = (k - 1) * round,
+        high = k * round;
+      index.push(low + i, high + i, low + j, low + j, high + i, high + j);
+    }
+  });
+  const flesh = new THREE.BufferGeometry();
+  flesh.setAttribute('position', new THREE.Float32BufferAttribute(position, 3));
+  flesh.setAttribute('color', new THREE.Float32BufferAttribute(color, 3));
+  flesh.setIndex(index);
+  flesh.computeVertexNormals();
+  const parts = [flesh.toNonIndexed()];
+  if (spines.length) {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(spines, 3));
+    parts.push(tinted(g, FLESH.spine));
+    // Seen from either side, as the skin is not.
+    const back: number[] = [];
+    for (let i = 0; i < spines.length; i += 9)
+      back.push(
+        ...spines.slice(i + 3, i + 6),
+        ...spines.slice(i, i + 3),
+        ...spines.slice(i + 6, i + 9),
+      );
+    const other = new THREE.BufferGeometry();
+    other.setAttribute('position', new THREE.Float32BufferAttribute(back, 3));
+    parts.push(tinted(other, FLESH.spine));
+  }
+  return parts;
+}
+function tinted(geometry: THREE.BufferGeometry, tint: THREE.Color) {
+  geometry.deleteAttribute('uv');
+  if (!geometry.attributes.normal) geometry.computeVertexNormals();
+  const count = geometry.attributes.position!.count;
+  const color = new Float32Array(count * 3);
+  for (let i = 0; i < count; i++) tint.toArray(color, i * 3);
+  geometry.setAttribute('color', new THREE.BufferAttribute(color, 3));
+  return geometry;
+}
+
+/** A saguaro: a pleated column, waisted at the foot, with arms that sweep out and up. */
 function cactus(seed: number, detail: Detail): Template {
   const plain = detail === 'plain';
   const rng = seededRandom(seed);
   const parts: THREE.BufferGeometry[] = [];
   const height = 4 + rng() * 3;
-  const column = (from: THREE.Vector3, to: THREE.Vector3, r: number) => {
-    const g = limb(from, to, r, r * 0.92, plain ? 6 : 12);
-    parts.push(g);
-    const cap = new THREE.SphereGeometry(
-      r * 0.92,
-      plain ? 6 : 12,
-      plain ? 3 : 6,
-      0,
-      Math.PI * 2,
-      0,
-      Math.PI / 2,
-    ).toNonIndexed();
-    cap.translate(to.x, to.y, to.z);
-    parts.push(cap);
+  const dome = (path: { at: THREE.Vector3; r: number }[], r: number) => {
+    const top = path.at(-1)!.at;
+    for (const a of plain ? [0.8, 1.45] : [0.35, 0.7, 1.05, 1.35, 1.54])
+      path.push({
+        at: top.clone().add(new THREE.Vector3(0, Math.sin(a) * r * 1.1, 0)),
+        r: Math.cos(a) * r,
+      });
   };
-  column(new THREE.Vector3(0, -0.2, 0), new THREE.Vector3(0, height, 0), 0.34);
+  const crown = (at: THREE.Vector3, r: number, turn: number) => {
+    if (plain) return;
+    // Buds, open flowers and fruit in a ring on the growing tip.
+    for (let i = 0; i < 7; i++) {
+      const angle = turn + (i / 7) * Math.PI * 2;
+      const open = i % 3 !== 2;
+      const g = open
+        ? new THREE.ConeGeometry(0.055, 0.07, 7).rotateX(Math.PI)
+        : new THREE.SphereGeometry(0.032, 6, 5).scale(1, 1.5, 1);
+      g.rotateZ(-0.6).rotateY(-angle);
+      g.translate(
+        at.x + Math.cos(angle) * r * 0.62,
+        at.y + r * 0.86,
+        at.z + Math.sin(angle) * r * 0.62,
+      );
+      parts.push(tinted(g.toNonIndexed(), open ? FLESH.petal : FLESH.fruit));
+    }
+  };
+  const X = new THREE.Vector3(1, 0, 0);
+  const trunk: { at: THREE.Vector3; r: number }[] = [];
+  const rings = plain ? 4 : Math.round(height / 0.22);
+  for (let k = 0; k <= rings; k++) {
+    const t = k / rings;
+    // Waisted at the foot, fullest at half its height, and a little uneven year by year.
+    const r = 0.26 + 0.1 * Math.sin(Math.min(1, t * 1.35) * Math.PI * 0.62);
+    trunk.push({
+      at: new THREE.Vector3(0, -0.2 + t * (height + 0.2 - 0.3), 0),
+      r: r + (plain ? 0 : 0.008 * Math.sin(k * 1.7 + seed)),
+    });
+  }
+  const top = trunk.at(-1)!;
+  dome(trunk, top.r);
+  parts.push(...pleats(trunk, X, 13, plain, 1.1));
+  if (seed % 2) crown(top.at, top.r, seed);
   // Spines and all: found by a climber only to be refused.
   const limbs: Limb[] = [
     {
@@ -359,10 +505,37 @@ function cactus(seed: number, detail: Detail): Template {
   const arms = 1 + Math.floor(rng() * 3);
   for (let a = 0; a < arms; a++) {
     const angle = rng() * Math.PI * 2,
-      y = height * (0.35 + rng() * 0.3);
-    const out = new THREE.Vector3(Math.cos(angle) * 0.9, y + 0.25, Math.sin(angle) * 0.9);
-    parts.push(limb(new THREE.Vector3(0, y, 0), out, 0.22, 0.22, plain ? 5 : 10));
-    column(out, out.clone().add(new THREE.Vector3(0, 1.2 + rng() * 1.4, 0)), 0.22);
+      y = height * (0.35 + rng() * 0.3),
+      rise = 1.2 + rng() * 1.4;
+    const way = new THREE.Vector3(Math.cos(angle), 0, Math.sin(angle));
+    const side = new THREE.Vector3(-way.z, 0, way.x);
+    const path: { at: THREE.Vector3; r: number }[] = [];
+    const on = (out: number, up: number, r: number) =>
+      path.push({
+        at: way
+          .clone()
+          .multiplyScalar(out)
+          .setY(y + up),
+        r,
+      });
+    // Narrow where it leaves the trunk, a quarter turn, then straight up.
+    on(0.2, -0.02, 0.13);
+    on(0.4, 0, 0.17);
+    const bends = plain ? 2 : 7,
+      bend = 0.45;
+    for (let k = 0; k <= bends; k++) {
+      const turn = (k / bends) * (Math.PI / 2);
+      on(0.5 + Math.sin(turn) * bend, bend - Math.cos(turn) * bend, 0.185 + 0.025 * (k / bends));
+    }
+    const steps = plain ? 1 : Math.round(rise / 0.22);
+    for (let k = 1; k <= steps; k++) {
+      const t = k / steps;
+      on(0.95, bend + t * rise, 0.21 + 0.015 * Math.sin(t * Math.PI));
+    }
+    const tip = path.at(-1)!;
+    dome(path, tip.r);
+    parts.push(...pleats(path, side, 10, plain, 0));
+    if ((seed + a) % 2) crown(tip.at, tip.r, angle);
   }
   return { wood: mergeGeometries(parts)!, leaves: null, limbs };
 }
@@ -428,7 +601,7 @@ export class Vegetation {
   private readonly trees = new WeakMap<Placement, Tree>();
   readonly bark = new THREE.MeshStandardMaterial({ color: 0x6e5a48, roughness: 0.95 });
   readonly palmBark = new THREE.MeshStandardMaterial({ color: 0x8a7a62, roughness: 0.95 });
-  readonly cactusSkin = new THREE.MeshStandardMaterial({ color: 0x5d7a49, roughness: 0.75 });
+  readonly cactusSkin = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.72 });
   readonly foliage = new Map<Species, THREE.MeshStandardMaterial>();
   /** Every planted tree, by cell; filled by `build`. */
   private readonly cells: TreeCell[] = [];

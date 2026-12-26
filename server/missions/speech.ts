@@ -61,7 +61,7 @@ export const LAST_SPEECH: ScriptedMission = {
         ],
         places: [
           { x: -1112, z: -400, radius: 3, label: 'Take the rifle', prop: 'rifle' },
-          { x: -1058, z: 30, radius: 3, label: 'Take the schedule', prop: 'papers' },
+          { x: -1062, z: 42, radius: 3, label: 'Take the schedule', prop: 'papers' },
         ],
       },
       {

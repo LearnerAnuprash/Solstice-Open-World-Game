@@ -430,6 +430,47 @@ function fireEscape(
   return rect(L / 2 - 1.5, L / 2 + 1.5, -3, 0);
 }
 
+/**
+ * A tower's plant room: clad in ribbed sheet, with louvres, a coping and the cooling fans on
+ * top. Everything on its walls is flat to them, so the deck round it stays clear.
+ */
+function plantRoom(city: City, x: number, z: number, w: number, d: number, y0: number, y1: number) {
+  const m = city.materials;
+  city.box(x, (y0 + y1) / 2, z, w, y1 - y0, d, m.sheet);
+  city.box(x, y0 + 0.2, z, w + 0.1, 0.4, d + 0.1, m.metal);
+  city.box(x, y1, z, w + 0.24, 0.22, d + 0.24, m.metal);
+  city.box(x, y1 + 0.115, z, w - 0.1, 0.03, d - 0.1, m.roofing);
+  const middle = (y0 + y1) / 2 + 0.35;
+  for (const side of [-1, 1])
+    for (const along of [-0.3, 0.3]) {
+      // Louvres: a dark opening behind slats.
+      const lx = x + along * w,
+        lz = z + along * d,
+        fz = z + side * (d / 2 + 0.03),
+        fx = x + side * (w / 2 + 0.03);
+      city.box(lx, middle, fz, 2.6, 1.7, 0.06, m.dark);
+      city.box(fx, middle, lz, 0.06, 1.7, 2.6, m.dark);
+      for (let k = 0; k < 6; k++) {
+        const y = middle - 0.7 + k * 0.28;
+        city.box(lx, y, fz + side * 0.05, 2.6, 0.07, 0.08, m.chrome);
+        city.box(fx + side * 0.05, y, lz, 0.08, 0.07, 2.6, m.chrome);
+      }
+    }
+  for (const sx of [-1, 1])
+    for (const sz of [-1, 1])
+      city.box(x + (sx * w) / 2, (y0 + y1) / 2, z + (sz * d) / 2, 0.16, y1 - y0, 0.16, m.metal);
+  // Cooling fans in a row, a duct between them and a vent pipe at the end.
+  const fans = Math.max(2, Math.floor(w / 4));
+  for (let i = 0; i < fans; i++) {
+    const fx = x + ((i + 0.5) / fans - 0.5) * w;
+    const fz = z - d * 0.2;
+    city.box(fx, y1 + 0.75, fz, 2.4, 1.2, 2.4, m.sheet);
+    city.batch.add(FAN, m.dark, fx, y1 + 1.4, fz, 2, 2, 2);
+  }
+  city.box(x, y1 + 0.45, z + d * 0.18, w * 0.8, 0.6, 0.8, m.chrome);
+  city.box(x - w * 0.36, y1 + 0.9, z + d * 0.34, 0.24, 1.6, 0.24, m.metal);
+}
+
 export function buildArchetype(
   city: City,
   type: Archetype,
@@ -603,7 +644,11 @@ export function buildArchetype(
       maxZ: z + crownD / 2,
       y: deck,
     });
-    city.box(x, height + 1, z, topW * 0.7, 0.35, topD * 0.7, rng() > 0.5 ? m.pink : m.cyan);
+    // Felt inside the coping, and a plinth whose edge is lit but whose top is walked on.
+    city.box(x, deck + 0.01, z, crownW - 0.7, 0.03, crownD - 0.7, m.roofing);
+    city.box(x, height + 0.975, z, topW * 0.7, 0.3, topD * 0.7, rng() > 0.5 ? m.pink : m.cyan);
+    city.box(x, height + 1.15, z, topW * 0.7 + 0.16, 0.05, topD * 0.7 + 0.16, m.metal);
+    city.box(x, height + 1.165, z, topW * 0.7 - 0.2, 0.05, topD * 0.7 - 0.2, m.roofing);
     city.surfaces.add({
       minX: x - topW * 0.35,
       maxX: x + topW * 0.35,
@@ -611,7 +656,7 @@ export function buildArchetype(
       maxZ: z + topD * 0.35,
       y: height + 1.175,
     });
-    city.box(x, height + 3, z, topW * 0.5, 4, topD * 0.5, m.trim);
+    plantRoom(city, x, z, topW * 0.5, topD * 0.5, height + 1, height + 5);
     block(
       city,
       x - topW * 0.25,

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { view } from '../../rendering/Simpler.js';
 import { drawn } from '../../entities/ModelKit.js';
 import { roof } from './Palace.js';
 import { clothe, prepareSurfaces, type Layer } from './Surface.js';
@@ -14,6 +15,8 @@ import { clothe, prepareSurfaces, type Layer } from './Surface.js';
  *  - brick, stone, plaster, wood, tile: what walls, floors and roofs are built of
  *  - silk: paper and silk lanterns, light from inside after dark
  *  - crust, dough, wet, china: food, and what it is served in
+ *  - metal: bare or thinly painted steel; lamp: a small light that is always on
+ *  - label, screen: printed matter and lit screens off the airport's sheet (see airport/Parts)
  */
 export type Finish =
   | 'matt'
@@ -30,9 +33,16 @@ export type Finish =
   | 'crust'
   | 'dough'
   | 'wet'
-  | 'china';
+  | 'china'
+  | 'metal'
+  | 'lamp'
+  | 'label'
+  | 'screen';
 /** Finishes that take a picture or a pattern by the shape's own uv. */
-const MAPPED: ReadonlySet<string> = new Set<Finish>(['sign', 'tile']);
+const MAPPED: ReadonlySet<string> = new Set<Finish>(['sign', 'tile', 'label', 'screen']);
+
+/** Lights and prints: they throw no shadow. */
+const FLAT: ReadonlySet<string> = new Set<Finish>(['glow', 'silk', 'sign', 'label', 'screen']);
 
 /** How far the lamps are up: 0 by day, 1 at night. */
 export const lamps = { value: 0 };
@@ -75,6 +85,10 @@ export const FINISHES: Record<Finish, THREE.MeshStandardMaterial> = {
   dough: painted({ roughness: 0.5 }, 0.05, 0.12, 'dough'),
   wet: painted({ roughness: 0.11 }, 0.05, 0.1, 'dough'),
   china: painted({ roughness: 0.12, side: THREE.DoubleSide }, 0.02, 0.06),
+  metal: painted({ roughness: 0.42, metalness: 0.72 }, 0, 0, 'worn'),
+  lamp: painted({ roughness: 0.4 }, 1.4, 1.4),
+  label: painted({ roughness: 0.55, alphaTest: 0.4 }, 0, 0.04),
+  screen: painted({ roughness: 0.25 }, 0.75, 0.95),
 };
 
 // ----- the sheet of signs ----------------------------------------------------------------
@@ -298,6 +312,8 @@ export function banner(characters: string, ground = '#a11a1a', ink = '#f4cf72'):
 // ----- shapes ----------------------------------------------------------------------------
 
 interface Bucket {
+  /** What it is made of: how large each part is, and where its triangles are in the list. */
+  parts: { size: number; from: number; count: number }[];
   position: number[];
   normal: number[];
   color: number[];
@@ -335,6 +351,7 @@ const matrix = new THREE.Matrix4(),
   other = new THREE.Vector3(),
   up = new THREE.Vector3(0, 1, 0),
   normals = new THREE.Matrix3(),
+  extent = new THREE.Box3(),
   tint = new THREE.Color();
 const shapes = new Map<string, THREE.BufferGeometry>();
 const shape = (key: string, make: () => THREE.BufferGeometry) => {
@@ -343,6 +360,51 @@ const shape = (key: string, make: () => THREE.BufferGeometry) => {
   return found;
 };
 
+/** Parts up to these sizes, m, can be left out of a mesh seen from afar. */
+const SMALL = [0.12, 0.25, 0.5, 1, 1.6];
+/** A bucket's triangles with its largest parts first, noting where each size of part ends. */
+function largestFirst(bucket: Bucket, finish: Finish, geometry: THREE.BufferGeometry) {
+  // A roof is all small tiles: without them there is no roof.
+  if (finish === 'tile') return bucket.index;
+  bucket.parts.sort((a, b) => b.size - a.size);
+  const index: number[] = [];
+  const cuts = SMALL.map(() => 0);
+  for (const { size, from, count } of bucket.parts) {
+    for (let i = from; i < from + count; i++) index.push(bucket.index[i]!);
+    SMALL.forEach((small, k) => {
+      if (size > small) cuts[k] = index.length;
+    });
+  }
+  geometry.userData.cuts = cuts;
+  return index;
+}
+/**
+ * Draw a mesh from a kit without the parts too small to see, `away` meters from its middle:
+ * what covers less than about two pixels.
+ */
+export function thin(mesh: THREE.Mesh, away: number) {
+  const { geometry } = mesh;
+  const cuts = geometry.userData.cuts as number[] | undefined;
+  if (!cuts) return;
+  const unseen = ((away - geometry.boundingSphere!.radius) / view.reach) * 0.002;
+  let count = Infinity;
+  for (let k = 0; k < SMALL.length && SMALL[k]! <= unseen; k++) count = cuts[k]!;
+  geometry.drawRange.count = count;
+}
+/** Which of `SMALL` is too small to leave a mark on the sun's shadow map (11 cm a pixel). */
+const SHADELESS = 1;
+/** Leave a mesh's smallest parts out of its shadow, unless it is a small thing itself. */
+export function plainShadow(mesh: THREE.Mesh) {
+  const { geometry } = mesh;
+  const cuts = geometry.userData.cuts as number[] | undefined;
+  if (!cuts || !mesh.castShadow || geometry.boundingSphere!.radius < 1) return;
+  let seen = Infinity;
+  mesh.onBeforeShadow = () => {
+    seen = geometry.drawRange.count;
+    geometry.drawRange.count = Math.min(seen, cuts[SHADELESS]!);
+  };
+  mesh.onAfterShadow = () => (geometry.drawRange.count = seen);
+}
 /**
  * Shapes painted and put together. Everything static is cut up in cells of `cell` meters,
  * so what is behind the camera or far away is left out.
@@ -350,7 +412,7 @@ const shape = (key: string, make: () => THREE.BufferGeometry) => {
 export class Kit {
   private readonly buckets = new Map<string, Bucket>();
   readonly bulbs: Bulb[] = [];
-  private readonly stack: THREE.Matrix4[] = [new THREE.Matrix4()];
+  protected readonly stack: THREE.Matrix4[] = [new THREE.Matrix4()];
   /** Holds the small parts, drawn only from nearby, and always stands in the same frame. */
   private detail: Kit | null = null;
   constructor(private readonly cell = 0) {}
@@ -405,13 +467,17 @@ export class Kit {
       : finish;
     let bucket = this.buckets.get(key);
     if (!bucket)
-      this.buckets.set(key, (bucket = { position: [], normal: [], color: [], uv: [], index: [] }));
+      this.buckets.set(
+        key,
+        (bucket = { parts: [], position: [], normal: [], color: [], uv: [], index: [] }),
+      );
     const { position, normal, uv } = geometry.attributes,
       index = geometry.index;
     const first = bucket.position.length / 3,
       flipped = whole.determinant() < 0;
     normals.getNormalMatrix(whole);
     if (typeof color === 'number') tint.setHex(color);
+    extent.makeEmpty();
     for (let i = 0; i < position!.count; i++) {
       point.fromBufferAttribute(position!, i);
       if (typeof color !== 'number') {
@@ -424,6 +490,7 @@ export class Kit {
         }
       }
       point.applyMatrix4(whole);
+      extent.expandByPoint(point);
       bucket.position.push(point.x, point.y, point.z);
       point.fromBufferAttribute(normal!, i).applyMatrix3(normals).normalize();
       bucket.normal.push(point.x, point.y, point.z);
@@ -431,6 +498,8 @@ export class Kit {
       if (MAPPED.has(finish)) bucket.uv.push(uv?.getX(i) ?? 0, uv?.getY(i) ?? 0);
     }
     const count = index?.count ?? position!.count;
+    const size = extent.isEmpty() ? 0 : extent.getSize(point).length();
+    bucket.parts.push({ size, from: bucket.index.length, count });
     for (let i = 0; i < count; i += 3) {
       const a = first + (index ? index.getX(i) : i),
         b = first + (index ? index.getX(i + 1) : i + 1),
@@ -701,12 +770,13 @@ export class Kit {
       geometry.setAttribute('color', new THREE.Float32BufferAttribute(bucket.color, 3));
       if (MAPPED.has(finish))
         geometry.setAttribute('uv', new THREE.Float32BufferAttribute(bucket.uv, 2));
-      geometry.setIndex(bucket.index);
+      geometry.setIndex(largestFirst(bucket, finish, geometry));
       geometry.computeBoundingSphere();
       const mesh = new THREE.Mesh(geometry, FINISHES[finish]);
       mesh.name = `${name} ${key}`;
-      mesh.castShadow = shadows && finish !== 'glow' && finish !== 'silk' && finish !== 'sign';
+      mesh.castShadow = shadows && !FLAT.has(finish);
       mesh.receiveShadow = true;
+      plainShadow(mesh);
       parent.add(mesh);
       meshes.push(mesh);
     }

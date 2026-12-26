@@ -25,12 +25,15 @@ function setup(names: string[]) {
   }));
   const kinds = new Map(names.map((name) => [`${name}.car`, 'gtr']));
   const paid: [string, number][] = [];
+  const cleared: { x: number; z: number; keep: readonly string[] }[] = [];
   const world = {
     members: () => members,
     clock: (now: number) => now / 1000,
     car: (id: string) => (kinds.has(id) ? { id, kind: kinds.get(id) } : undefined),
     award: (id: string, cash: number) => paid.push([id, cash]),
     dismiss: () => undefined,
+    clearCars: (at: { x: number; z: number }, _radius: number, keep: readonly string[]) =>
+      cleared.push({ ...at, keep }),
   } as unknown as MissionWorld;
   let now = 1_000_000;
   const mission = new CoopMission('race', world, now);
@@ -44,6 +47,7 @@ function setup(names: string[]) {
     members,
     kinds,
     paid,
+    cleared,
     mission,
     move,
     wait: (seconds: number) => ((now += seconds * 1000), mission.tick(now)),
@@ -86,6 +90,10 @@ describe('the crew race', () => {
       [0, 1],
     );
     assert.ok(GRID.length >= 4, 'a place on the grid for a full crew');
+    // Cars left standing where the race starts are taken away, but never a racer's own.
+    for (const spot of GRID) assert.ok(r.cleared.some((c) => c.x === spot.x && c.z === spot.z));
+    assert.ok(r.cleared.length > GRID.length, 'and just past the line');
+    for (const c of r.cleared) assert.deepEqual(c.keep, ['Maya.car', 'Leo.car']);
   });
 
   test('only the winner is paid, and more drivers make a bigger purse', () => {

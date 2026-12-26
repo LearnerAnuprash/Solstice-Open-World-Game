@@ -208,7 +208,8 @@ const AREAS = [
 const FONT = "'Jost Variable', Jost, sans-serif";
 const MINI_ZOOM = 0.55;
 const MAX_ZOOM = 4;
-
+/** Twice as fine as the page, for sharp screens. */
+const BADGE_SCALE = 2;
 /**
  * The corner minimap turns with the player, so the road ahead is always up. The big map
  * (Tab) is north-up: scroll to zoom, drag to pan, rest on an icon to read what it is, and
@@ -714,9 +715,25 @@ export class Minimap {
       }
       return;
     }
+    const badge = this.badge(blip, r);
+    const across = badge.width / BADGE_SCALE;
+    ctx.drawImage(badge, x - across / 2, y - across / 2, across, across);
+  }
+  /** Icons that look alike are painted once and stamped from then on. */
+  private readonly badges = new Map<string, HTMLCanvasElement>();
+  private badge(blip: Blip, r: number) {
+    const key = `${blip.icon ?? ''}|${blip.icon ? '' : (blip.label ?? '')}|${blip.color}|${!!blip.ring}|${r}`;
+    const known = this.badges.get(key);
+    if (known) return known;
+    const canvas = document.createElement('canvas');
+    const half = Math.ceil(r + 3);
+    canvas.width = canvas.height = half * 2 * BADGE_SCALE;
+    const ctx = canvas.getContext('2d')!;
+    ctx.scale(BADGE_SCALE, BADGE_SCALE);
+    ctx.translate(half, half);
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
     if (blip.ring) {
       ctx.fillStyle = '#0e2029b0';
       ctx.fill();
@@ -730,14 +747,18 @@ export class Minimap {
       ctx.stroke();
     }
     if (blip.icon)
-      drawPictogram(ctx, blip.icon, x, y, r * 1.25, blip.ring ? blip.color : '#13262d');
+      drawPictogram(ctx, blip.icon, 0, 0, r * 1.25, blip.ring ? blip.color : '#13262d');
     else if (blip.label) {
       ctx.fillStyle = blip.ring ? blip.color : '#13262d';
       ctx.font = `bold ${Math.round(r * 1.05)}px ${FONT}`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(blip.label, x, y + 1);
+      ctx.fillText(blip.label, 0, 1);
     }
+    // Colors and sizes come from short lists, but nothing may pile up for ever.
+    if (this.badges.size > 200) this.badges.clear();
+    this.badges.set(key, canvas);
+    return canvas;
   }
   private arrow(
     ctx: CanvasRenderingContext2D,

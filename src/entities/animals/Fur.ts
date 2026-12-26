@@ -289,14 +289,15 @@ function strands() {
   let seed = 9;
   const rng = () => ((seed = (seed * 16807) % 2147483647) - 1) / 2147483646;
   for (let c = 0; c < 4; c++) {
-    const gather = 0.25 + c * 0.14;
-    for (let n = 0; n < 150; n++) {
+    const gather = 0.1 + c * 0.09;
+    for (let n = 0; n < 190; n++) {
       const x0 = 6 + rng() * (cut - 12),
         bend = (rng() - 0.5) * 34,
         wave = (rng() - 0.5) * 7,
         when = rng() * 6;
-      const width = 0.45 + rng() * 0.8,
-        end = 0.5 + Math.sqrt(rng()) * 0.5,
+      const width = 0.4 + rng() * 0.6,
+        // Ends spread along the last half of the lock, so it thins out instead of stopping.
+        end = 0.42 + rng() * 0.58,
         light = 0.62 + rng() * 0.38;
       for (let y = 0; y < end * h; y++) {
         const t = y / h;
@@ -346,7 +347,7 @@ export function hairMaterial() {
       .replace(
         '#include <alphatest_fragment>',
         `// Seen from afar strands thin out in the smaller pictures of them; keep their weight.
-        diffuseColor.a*=1.+max(0.,length(fwidth(vMapUv*vec2(640.,512.)))-1.)*.22;
+        diffuseColor.a*=1.+max(0.,length(fwidth(vMapUv*vec2(640.,512.)))-1.)*mix(.24,.05,vMapUv.y);
         #include <alphatest_fragment>`,
       )
       .replace(

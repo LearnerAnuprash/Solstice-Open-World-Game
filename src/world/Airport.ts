@@ -1,18 +1,40 @@
 import * as THREE from 'three';
 import type { City } from './City.js';
-import { AIRPORT } from '../../shared/airport.js';
+import { AIRPORT, DESERT_STRIP, FREIGHT, FREIGHT_SIZE } from '../../shared/airport.js';
 import { InteriorBuilder, type Opening } from './Interiors.js';
 import { addLadder } from './Ladders.js';
+import { Kit } from './fair/Kit.js';
+import { airliner, jetBridge } from './airport/Airliner.js';
+import * as hall from './airport/Hall.js';
+import { terminalCrowd } from './airport/Travellers.js';
+import * as hangar from './airport/Hangar.js';
+import { bushStrip, windsock } from './airport/Strip.js';
+import * as yard from './airport/Yard.js';
+import {
+  BLACK,
+  DARK,
+  NAVY,
+  STEEL,
+  WHITE,
+  YELLOW,
+  chainLink,
+  floors,
+  paintLabels,
+  plate,
+  print,
+  rail,
+  soft,
+} from './airport/Parts.js';
 
 /**
  * Bay City International, on its island in the bay: runway and taxiways with their
  * markings and lights, the terminal (walked through from the kerb to the gates), the
  * control tower, two open hangars, helipads, the fuel farm and the fenced cargo yard.
+ * This lays it out, with what stops people and cars; `airport/` models what stands there.
  * Everything stands on level ground at `Y` (see `bay` in Terrain).
  */
 const Y = AIRPORT.elevation;
 const BOX = new THREE.BoxGeometry(1, 1, 1);
-const CYLINDER = new THREE.CylinderGeometry(1, 1, 1, 24);
 const DISC = new THREE.CylinderGeometry(1, 1, 1, 40);
 
 type Mat = THREE.Material;
@@ -32,13 +54,15 @@ const SEGMENTS: Record<string, string> = { 1: 'bc', 3: 'abgcd', 6: 'afgedc', 8: 
 class AirportBuilder {
   private readonly m: City['materials'];
   private readonly in: InteriorBuilder;
-  private readonly red = plain(0xc2372e);
   private readonly white = plain(0xeef1f2, { roughness: 0.35 });
   private readonly grey = plain(0x9aa4ab, { metalness: 0.4 });
-  private readonly navy = plain(0x1f3f66, { roughness: 0.4 });
-  private readonly teal = plain(0x2aa39a, { roughness: 0.4 });
-  private readonly rubber = plain(0x1b1d1f, { roughness: 0.95 });
-  private readonly window = plain(0x1c2a35, { metalness: 0.6, roughness: 0.15 });
+  /** The terminal's walls inside. */
+  private readonly lime = plain(0xcfcbc0, { roughness: 0.9 });
+  private readonly floors = floors();
+  private readonly link = chainLink();
+  private readonly still = new Kit(120);
+  private readonly fine = this.still.finer(40);
+  private readonly kits = { still: this.still, fine: this.fine };
   private readonly lights = {
     white: glow(0xfff2cf),
     blue: glow(0x3a6bff),
@@ -60,9 +84,11 @@ class AirportBuilder {
     this.cargoYard();
     this.fences();
     const { terminal } = AIRPORT;
-    this.airliner(terminal.minX - 42, 0, this.navy);
-    this.airliner(terminal.minX - 42, 62, this.teal);
+    this.airliner(terminal.minX - 42, 0, 0x1f3f66);
+    this.airliner(terminal.minX - 42, 62, 0x23877f);
     this.groundEquipment();
+    this.desertStrip();
+    this.finish();
     const { causeway, frontage, gates } = AIRPORT;
     const junction: [number, number] = [frontage.x, causeway.z];
     return [
@@ -75,6 +101,51 @@ class AirportBuilder {
         [AIRPORT.apron.maxX - 6, z],
       ]),
     ];
+  }
+  /** Far from here, but built of the same things: the strip the airport's missions fly to. */
+  private desertStrip() {
+    const { x, z, stores } = DESERT_STRIP;
+    const y = this.city.groundAt(x, z);
+    const { long, half } = DESERT_STRIP;
+    for (let k = -2; k <= 2; k++) {
+      const cx = x + (k * long) / 5;
+      this.box(cx, y + 0.02, z, long / 5, 0.04, half * 1.72, this.m.graded!);
+    }
+    // White cloth pegged out at both ends, and in dashes down the middle.
+    for (const end of [-1, 1])
+      for (let k = -3; k <= 3; k++)
+        this.box(x + end * (long / 2 - 8), y + 0.05, z + k * 2.6, 9, 0.02, 1.2, this.m.paint!);
+    for (let dx = -60; dx <= 60; dx += 20)
+      this.box(x + dx, y + 0.05, z, 7, 0.02, 0.5, this.m.paint!);
+    // No cactus on it, nor on the way in.
+    for (let dx = -150; dx <= 150; dx += 20) this.city.clearPlants(x + dx, z, 24);
+    for (const b of DESERT_STRIP.shelter)
+      this.solid(b.x, b.z, b.w, b.d, y, y + (b.low ? 1.1 : 2.6));
+    this.still.in({ x, y, z }, () =>
+      bushStrip(
+        this.kits,
+        DESERT_STRIP,
+        (dx, dz, w, d, h) => this.solid(x + dx, z + dz, w, d, y, y + h),
+        stores.map((s) => ({ x: s.x - x, z: s.z - z })),
+      ),
+    );
+  }
+  /** Put the models in: the big things from afar, the small ones by the cell from nearby. */
+  private finish() {
+    const group = new THREE.Group();
+    group.name = 'Airport';
+    for (const [kit, range, shadows] of [
+      [this.still, 1100, true],
+      [this.fine, 60, false],
+    ] as const)
+      for (const mesh of kit.build(group, { shadows, name: 'Airport' })) {
+        const { center, radius } = mesh.geometry.boundingSphere!;
+        mesh.matrixAutoUpdate = false;
+        mesh.visible = false;
+        this.city.nearby.push({ object: mesh, x: center.x, z: center.z, range: range + radius });
+      }
+    this.city.scene.add(group);
+    paintLabels();
   }
   // ----- pieces ------------------------------------------------------------------------
 
@@ -125,13 +196,9 @@ class AirportBuilder {
     this.box(x, Y + 0.14, z, 0.16, 0.24, 0.16, this.m.dark!);
     this.box(x, Y + 0.3, z, 0.2, 0.1, 0.2, light);
   }
-  /** A floodlight mast over the apron. */
   private mast(x: number, z: number, facing: 1 | -1) {
-    this.box(x, Y + 9, z, 0.35, 18, 0.35, this.m.metal!);
+    yard.mast(this.kits, { x, y: Y, z }, facing);
     this.solid(x, z, 0.4, 0.4, Y, Y + 18);
-    this.box(x, Y + 18, z, 0.5, 0.3, 5, this.m.metal!);
-    for (const k of [-2, -0.7, 0.7, 2])
-      this.box(x + facing * 0.35, Y + 17.9, z + k, 0.3, 0.5, 0.9, this.lights.white);
   }
   // ----- the way in ----------------------------------------------------------------------
 
@@ -221,7 +288,8 @@ class AirportBuilder {
       this.box(from + 18, Y + 0.8, z - t.width / 2 - 4, 0.25, 1, 3, sign);
       this.solid(from + 18, z - t.width / 2 - 4, 0.3, 3, Y, Y + 1.3);
     }
-    this.windsock(r.x + 48, 40);
+    windsock(this.kits, { x: r.x + 48, y: Y, z: 40 });
+    this.solid(r.x + 48, 40, 0.4, 0.4, Y, Y + 6);
   }
   /** A number painted on the runway, upright to whoever is flying `inward` over it. */
   private number(text: string, x: number, z: number, inward: number) {
@@ -247,25 +315,6 @@ class AirportBuilder {
       }
     });
   }
-  private windsock(x: number, z: number) {
-    this.box(x, Y + 3, z, 0.12, 6, 0.12, this.white);
-    this.solid(x, z, 0.3, 0.3, Y, Y + 6);
-    for (let k = 0; k < 5; k++) {
-      const r = 0.45 - k * 0.055;
-      this.city.airfield.add(
-        CYLINDER,
-        k % 2 ? this.white : this.red,
-        x + 0.5 + k * 0.62,
-        Y + 5.75 - k * 0.07,
-        z,
-        r,
-        0.62,
-        r,
-        0,
-        Math.PI / 2 - 0.12,
-      );
-    }
-  }
   private apron() {
     const { apron: a, helipads, hangars } = AIRPORT;
     const slab = (minX: number, maxX: number, minZ: number, maxZ: number) =>
@@ -274,7 +323,7 @@ class AirportBuilder {
         (minZ + maxZ) / 2,
         maxX - minX,
         maxZ - minZ,
-        this.m.tarmac!,
+        this.floors.apron,
         0.03,
       );
     slab(a.minX - 8, a.maxX, a.minZ, a.maxZ);
@@ -314,7 +363,7 @@ class AirportBuilder {
       cz = (minZ + maxZ) / 2,
       floor = Y + 0.12,
       top = Y + 12;
-    this.in.slab({ minX, maxX, minZ, maxZ }, floor, m.terrazzo!, null);
+    this.in.slab({ minX, maxX, minZ, maxZ }, floor, this.floors.hall, null);
     // Doors opposite one another, so there is a straight way through; windows between.
     const doors = [-20, 30, 80];
     const wall = (x: number, outside: 1 | -1) => {
@@ -351,7 +400,7 @@ class AirportBuilder {
         maxZ,
         Y,
         Y + 4.4,
-        m.plaster!,
+        this.lime,
         this.white,
         outside,
         low.map((o) => ({ ...o, top: Math.min(o.top, Y + 4.4) })),
@@ -362,7 +411,7 @@ class AirportBuilder {
         maxZ,
         Y + 4.4,
         top,
-        m.plaster!,
+        this.lime,
         this.white,
         outside,
         high.filter((o) => o.top > Y + 4.4),
@@ -370,8 +419,8 @@ class AirportBuilder {
     };
     wall(maxX, 1);
     wall(minX, -1);
-    this.in.wallX(minZ, minX, maxX, Y, top, m.plaster!, this.white, -1);
-    this.in.wallX(maxZ, minX, maxX, Y, top, m.plaster!, this.white, 1);
+    this.in.wallX(minZ, minX, maxX, Y, top, this.lime, this.white, -1);
+    this.in.wallX(maxZ, minX, maxX, Y, top, this.lime, this.white, 1);
     // The roof: a deck to stand on, a parapet, and a swept canopy over the kerb.
     this.in.slab({ minX, maxX, minZ, maxZ }, top + 0.3, m.roofing!, m.ceiling!);
     for (const [x, z, w, d] of [
@@ -382,17 +431,19 @@ class AirportBuilder {
     ] as const)
       this.block(x, top + 0.8, z, w, 1, d, this.white);
     for (let z = minZ + 20; z < maxZ; z += 30) {
-      this.block(cx, top + 1, z, 5, 1.4, 3.4, this.grey);
-      this.box(cx, top + 1.75, z, 4, 0.1, 2.4, m.dark!);
+      yard.rooftop(this.kits, { x: cx, y: top + 0.3, z });
+      this.solid(cx, z, 5, 3.4, top + 0.3, top + 1.7);
     }
-    this.box(maxX + 5, Y + 5.2, cz, 11, 0.3, maxZ - minZ - 10, this.navy, 0, 0.07);
-    for (let z = minZ + 12; z < maxZ; z += 21) {
-      this.box(maxX + 9, Y + 2.7, z, 0.35, 5.4, 0.35, m.chrome!);
-      this.solid(maxX + 9, z, 0.4, 0.4, Y, Y + 5.4);
-    }
+    this.canopy();
     this.lay(maxX + 6, cz, 12, maxZ - minZ, m.pavement!, 0.05);
-    this.city.addSign('DEPARTURES', '#a9d4ff', maxX + 0.3, Y + 9.6, -5, 22, 2.2, Math.PI / 2);
-    this.city.addSign('ARRIVALS', '#ffd08a', maxX + 0.3, Y + 9.6, 65, 18, 2.2, Math.PI / 2);
+    for (const [text, z, wide] of [
+      ['DEPARTURES', -5, 16],
+      ['ARRIVALS', 65, 12],
+    ] as const)
+      this.still.in({ x: maxX + 0.4, y: Y + 9.9, z, ry: Math.PI / 2 }, () => {
+        soft(this.still, wide + 0.3, 2.1, 0.24, 0.04, DARK, { z: -0.13 }, 'metal');
+        print(this.still, text, [512, 60], wide, 1.86, plate('#1f3f66', '#f2f4f4', text), {}, true);
+      });
     addLadder(this.city, {
       x: cx,
       z: minZ - 0.65,
@@ -408,114 +459,234 @@ class AirportBuilder {
     });
     this.city.rooms.push({ minX, maxX, minZ, maxZ, floor, ceiling: top });
     this.terminalHall(floor, top, doors);
+    this.city.gatherings.push(terminalCrowd());
+  }
+  /** The roof over the kerb on its forked columns, and what waits under it. */
+  private canopy() {
+    const { minZ, maxZ, maxX } = AIRPORT.terminal;
+    const { still, fine } = this;
+    const long = maxZ - minZ - 10,
+      cz = (minZ + maxZ) / 2;
+    const at = (x: number) => 5.55 + (x - 5) * 0.07;
+    still.in({ x: maxX, y: Y, z: cz }, () => {
+      still.box(11, 0.1, long, NAVY, 5, at(5), 0, { rz: 0.07 }, 'gloss');
+      still.box(10.9, 0.05, long - 0.1, 0xb08a5c, 5, at(5) - 0.28, 0, { rz: 0.07 }, 'wood');
+      still.box(0.14, 0.5, long + 0.1, WHITE, 10.5, at(10.5) - 0.1, 0, {}, 'gloss');
+      for (let z = -long / 2; z <= long / 2 + 0.1; z += 5)
+        still.box(11, 0.22, 0.16, WHITE, 5, at(5) - 0.13, z, { rz: 0.07 }, 'gloss');
+      for (let z = -long / 2 + 2.5; z < long / 2; z += 5)
+        for (const x of [3, 7.5])
+          still.box(0.5, 0.03, 1.4, 0xfff0d0, x, at(x) - 0.33, z, { rz: 0.07 }, 'glow');
+    });
+    for (let z = minZ + 12; z < maxZ; z += 21) {
+      still.in({ x: maxX + 9, y: Y, z }, () => {
+        still.cyl(0.17, 0.2, 3.4, WHITE, 0, 1.7, 0, 18, 'gloss');
+        still.cyl(0.32, 0.34, 0.14, DARK, 0, 0.1, 0, 18, 'metal');
+        for (const s of [-1, 1]) {
+          still.bar([0, 3.3, 0], [-0.4, 5.5, s * 3.4], 0.1, WHITE, 'gloss', 12);
+          still.bar([0, 3.3, 0], [-5, 5.2, s * 1.4], 0.08, WHITE, 'gloss', 12);
+        }
+      });
+      this.solid(maxX + 9, z, 0.4, 0.4, Y, Y + 5.4);
+    }
+    // Bollards along the kerb, benches, trolleys and bins by the doors.
+    for (let z = minZ + 3; z < maxZ - 2; z += 3) {
+      still.cyl(0.09, 0.1, 0.9, STEEL, maxX + 11.4, Y + 0.5, z, 12, 'metal');
+      fine.cyl(0.092, 0.092, 0.08, 0xf2f1ea, maxX + 11.4, Y + 0.82, z, 12, 'gloss');
+    }
+    for (const z of [-34, 8, 56]) {
+      hall.trolleys(this.kits, { x: maxX + 1.2, y: Y + 0.06, z, ry: 0 }, 9);
+      this.solid(maxX + 1.2, z + 1.1, 0.7, 3.4, Y, Y + 1);
+      hall.bins(this.kits, { x: maxX + 0.7, y: Y + 0.06, z: z - 3, ry: Math.PI / 2 });
+      this.solid(maxX + 0.7, z - 3, 0.5, 1.4, Y, Y + 1.1);
+      still.in({ x: maxX + 1.4, y: Y + 0.06, z: z - 7, ry: Math.PI / 2 }, () => {
+        for (let k = 0; k < 4; k++)
+          soft(still, 2.4, 0.045, 0.1, 0.012, 0xa87a4c, { y: 0.46, z: -0.18 + k * 0.12 }, 'wood');
+        for (const x of [-0.95, 0.95]) still.box(0.08, 0.44, 0.46, DARK, x, 0.22, 0, {}, 'metal');
+      });
+      this.solid(maxX + 1.4, z - 7, 0.5, 2.4, Y, Y + 0.5);
+    }
   }
   /** Check-in, security, seats, the board and the belts. */
   private terminalHall(floor: number, top: number, doors: number[]) {
     const { minX, maxX, minZ, maxZ } = AIRPORT.terminal;
-    const { m } = this;
-    const cx = (minX + maxX) / 2;
+    const { m, kits, still, fine } = this;
+    const cx = (minX + maxX) / 2,
+      quarter = Math.PI / 2;
+    const at = (x: number, z: number, ry = 0) => ({ x, y: floor, z, ry });
+    const wall = (x: number, z: number, w: number, d: number, h: number) =>
+      this.solid(x, z, w, d, floor, floor + h);
     for (let z = minZ + 10; z < maxZ; z += 20)
-      for (const x of [minX + 11, maxX - 11]) {
-        this.box(x, (floor + top) / 2, z, 0.7, top - floor, 0.7, this.white);
-        this.solid(x, z, 0.7, 0.7, floor, top);
+      for (const x of [minX + 11, maxX - 14]) {
+        hall.pillar(kits, at(x, z), top - floor);
+        wall(x, z, 0.7, 0.7, top - floor);
       }
+    const lights = [minX + 8, cx, maxX - 8];
     for (let z = minZ + 10; z < maxZ; z += 10)
-      for (const x of [minX + 8, cx, maxX - 8])
-        this.in.light(x, top - 0.1, z, 1.2, 5, m.lightPanel!);
+      for (const x of lights) this.in.light(x, top - 0.1, z, 1.2, 5, m.lightPanel!);
+    // The ceiling: long timber slats, open where the lights are.
+    for (let x = minX + 0.8; x < maxX; x += 0.8)
+      if (lights.every((l) => Math.abs(l - x) > 0.85))
+        for (let z = minZ + 15; z < maxZ; z += 30)
+          still.box(0.07, 0.28, 29.98, 0xb8935f, x, top - 0.36, z, {}, 'matt');
     // Check-in islands on the kerb side, each desk with its screen, scale and belt.
     for (const [island, z] of [-3, 55].entries()) {
       for (let k = 0; k < 6; k++) {
-        const dz = z - 10 + k * 4;
-        this.block(maxX - 10, floor + 0.55, dz, 0.9, 1.1, 2.4, this.navy);
-        this.box(maxX - 10, floor + 1.13, dz, 1.1, 0.06, 2.6, m.marble!);
-        this.box(maxX - 10.2, floor + 1.45, dz - 0.4, 0.06, 0.45, 0.7, m.screen!);
-        this.block(maxX - 10, floor + 0.25, dz + 2, 1.2, 0.5, 1.2, m.chrome!);
-        this.box(maxX - 10.4, floor + 3.2, dz, 0.12, 0.7, 2.2, m.screen!);
+        const dz = z - 8 + k * 4;
+        hall.checkIn(kits, at(maxX - 10, dz, quarter), island * 6 + k + 1);
+        wall(maxX - 10, dz, 0.9, 2.4, 1.1);
+        wall(maxX - 10, dz - 2, 1.2, 1.2, 0.5);
       }
-      this.block(maxX - 11.6, floor + 0.3, z, 1, 0.6, 24, this.rubber);
-      this.box(maxX - 10.4, floor + 4, z, 0.3, 0.8, 25, this.navy);
-      this.city.addSign(
-        island ? 'SOLAIR  B' : 'SOLAIR  A',
-        '#7de0c2',
-        maxX - 10.2,
-        floor + 4,
-        z,
-        7,
-        0.7,
-        Math.PI / 2,
-      );
+      hall.belt(kits, at(maxX - 11.8, z, quarter), 24);
+      wall(maxX - 11.8, z, 1, 24, 0.6);
+      still.in({ x: maxX - 10.4, y: floor + 4.2, z, ry: quarter }, () => {
+        soft(still, 25, 0.8, 0.3, 0.04, NAVY);
+        print(
+          still,
+          `solair ${island}`,
+          [384, 40],
+          6.4,
+          0.66,
+          plate('#1f3f66', '#f6d98a', `SOLAIR  CHECK-IN  ${island ? 'B' : 'A'}`),
+          { z: 0.153 },
+          true,
+        );
+        for (const x of [-12, -4, 4, 12])
+          still.bar([x, 0.4, 0], [x, top - floor - 4.2, 0], 0.03, STEEL, 'metal');
+      });
+      // The lines for it: walked round, not through.
+      for (const [from, to, off] of hall.queue(kits, at(maxX - 7.7, z, quarter), 16, 3))
+        this.city.colliders.push({
+          minX: maxX - 7.7 + off - 0.05,
+          maxX: maxX - 7.7 + off + 0.05,
+          minZ: z - to,
+          maxZ: z - from,
+          minY: floor,
+          maxY: floor + 1,
+        });
     }
     // Security: a glass line across the hall with an arch at each way through.
     for (let z = minZ + 1; z < maxZ - 1; z += 4) {
       const lane = doors.some((d) => Math.abs(d - z - 2) < 5);
       if (lane) continue;
-      this.box(cx, floor + 1.2, z + 2, 0.08, 2.4, 4, m.glass!);
-      this.solid(cx, z + 2, 0.12, 4, floor, floor + 2.4);
+      this.box(cx, floor + 1.25, z + 2, 0.05, 2.2, 3.9, m.glass!);
+      still.box(0.12, 0.16, 4, STEEL, cx, floor + 0.08, z + 2, {}, 'metal');
+      still.box(0.08, 0.06, 4, STEEL, cx, floor + 2.38, z + 2, {}, 'metal');
+      for (const d of [0, 4]) still.box(0.1, 2.4, 0.08, STEEL, cx, floor + 1.2, z + d, {}, 'metal');
+      wall(cx, z + 2, 0.12, 4, 2.4);
     }
     for (const z of doors) {
+      hall.arch(kits, at(cx, z));
       for (const side of [-1, 1]) {
-        this.box(cx, floor + 1.2, z + side * 0.9, 0.7, 2.4, 0.2, this.grey);
-        this.solid(cx, z + side * 0.9, 0.7, 0.2, floor, floor + 2.4);
-        // The X-ray machine and its rollers.
-        this.block(cx, floor + 0.7, z + side * 2.6, 2.2, 1.4, 1.2, this.white);
-        this.box(cx + 2, floor + 0.75, z + side * 2.6, 1.8, 0.08, 1, m.chrome!);
+        wall(cx, z + side * 0.9, 0.7, 0.2, 2.4);
+        hall.scanner(kits, at(cx, z + side * 2.6, side > 0 ? Math.PI : 0));
+        wall(cx, z + side * 2.6, 2.2, 1.2, 1.4);
+        wall(cx, z + side * 2.6, 5.4, 0.95, 0.76);
       }
-      this.box(cx, floor + 2.5, z, 0.7, 0.25, 2, this.grey);
-      this.box(cx + 0.36, floor + 2.5, z, 0.02, 0.1, 0.5, this.lights.green);
+      hall.hanging(
+        kits,
+        { x: cx + 3.4, y: floor + 3.5, z: z + (z === 30 ? 6 : 0), ry: quarter },
+        'SECURITY   GATES 1-3',
+        4.4,
+        top - floor - 3.5,
+      );
     }
     // Rows of seats by the gates, back to back.
-    for (let z = minZ + 8; z < maxZ - 4; z += 6) {
+    for (let z = minZ + 8; z < maxZ - 14; z += 6) {
       if (doors.some((d) => Math.abs(d - z) < 5)) continue;
-      for (const side of [-1, 1]) {
-        const x = minX + 7 + side * 0.45;
-        for (let k = 0; k < 4; k++) {
-          this.box(x, floor + 0.45, z - 1.5 + k, 0.62, 0.1, 0.8, this.teal);
-          this.box(x - side * 0.3, floor + 0.8, z - 1.5 + k, 0.1, 0.7, 0.8, this.teal);
-        }
-        this.box(x, floor + 0.2, z, 0.1, 0.4, 3.6, m.chrome!);
-      }
-      this.solid(minX + 7, z, 1.6, 4, floor, floor + 0.95);
+      hall.seats(kits, at(minX + 7, z, quarter));
+      wall(minX + 7, z, 1.6, 4, 0.95);
     }
-    for (const [i, z] of doors.entries())
-      this.city.addSign(
+    for (const [i, z] of doors.entries()) {
+      hall.hanging(
+        kits,
+        { x: minX + 2.6, y: floor + 3.9, z, ry: quarter },
         `GATE ${i + 1}`,
-        '#ffd08a',
-        minX + 0.35,
-        floor + 4.6,
-        z,
-        5,
-        0.9,
-        Math.PI / 2,
+        2.6,
+        top - floor - 3.9,
+        '#1f3f66',
+        '#ffffff',
       );
-    // The departures board, hung over the middle.
-    this.box(cx + 4, floor + 6.4, 30, 0.4, 3.4, 16, m.dark!);
-    [
-      'SOLAIR 104   KESTREL     ON TIME',
-      'SOLAIR 212   RED MESA    BOARDING',
-      'SOLAIR 330   PORT AMARO  DELAYED',
-      'SOLAIR 418   CORVANE     GATE 2',
-    ].forEach((line, i) =>
-      this.city.addSign(
-        line,
-        i === 2 ? '#ff9f6b' : '#ffe08a',
-        cx + 4.22,
-        floor + 7.6 - i * 0.78,
-        30,
-        15,
-        0.66,
-        Math.PI / 2,
-      ),
+      hall.gateDesk(kits, at(minX + 1.6, z + 4.4, quarter), i + 1);
+      wall(minX + 1.6, z + 4.4, 0.7, 1.3, 1.1);
+    }
+    // The departures board, hung over the middle and read from both sides.
+    still.in({ x: cx + 4, y: floor + 6.6, z: 30, ry: quarter }, () => {
+      soft(still, 16.4, 4.3, 0.4, 0.05, BLACK, {}, 'metal');
+      for (const ry of [0, Math.PI])
+        print(
+          still,
+          'departures',
+          [1400, 364],
+          16,
+          4.1,
+          hall.departures,
+          { z: ry ? -0.205 : 0.205, ry },
+          true,
+        );
+      for (const x of [-7, 7])
+        still.bar([x, 2.1, 0], [x, top - floor - 6.6, 0], 0.05, STEEL, 'metal');
+    });
+    // The café and its tables, and baggage reclaim going round.
+    hall.cafe(kits, at(maxX - 5, maxZ - 9, -quarter), 6, 3);
+    wall(maxX - 5, maxZ - 9, 3, 6, 1.1);
+    for (const dz of [-13.5, -9.5, -5.5]) {
+      hall.bistro(kits, at(maxX - 9.2, maxZ + dz, dz));
+      wall(maxX - 9.2, maxZ + dz, 0.6, 0.6, 1.05);
+    }
+    const [bx, bz, radius, long] = [minX + 12, maxZ - 9, 1.7, 6];
+    const carousel = new hall.Carousel(radius, long);
+    carousel.group.position.set(bx, floor, bz);
+    carousel.group.rotation.y = quarter;
+    this.city.scene.add(carousel.group);
+    this.city.moving.push(carousel);
+    this.city.nearby.push({ object: carousel.group, x: bx, z: bz, range: 85 });
+    hall.Carousel.housing(kits, at(bx, bz, quarter), radius, long, 1);
+    wall(bx, bz, 4.9, long, 0.5);
+    wall(bx, bz, 3.4, long + 4.8, 0.5);
+    wall(bx, bz, 2.2, long + 2.2, 1.05);
+    hall.hanging(
+      kits,
+      { x: bx, y: floor + 4.6, z: bz, ry: quarter },
+      'BAGGAGE RECLAIM',
+      4.4,
+      top - floor - 4.6,
     );
-    for (const dz of [-7, 7]) this.box(cx + 4, floor + 9.8, 30 + dz, 0.08, 3.6, 0.08, m.metal!);
-    // The kiosk, and a baggage belt with a few bags still going round.
-    this.block(maxX - 5, floor + 0.55, maxZ - 9, 3, 1.1, 6, m.wood!);
-    this.box(maxX - 5, floor + 3, maxZ - 9, 3.6, 0.25, 6.8, m.awning!);
-    this.city.addSign('BAY BEANS', '#ffe1a8', maxX - 3, floor + 2.5, maxZ - 9, 4, 0.7, Math.PI / 2);
-    this.block(minX + 12, floor + 0.25, maxZ - 9, 7, 0.5, 11, this.rubber);
-    this.block(minX + 12, floor + 0.7, maxZ - 9, 3.4, 1.4, 7.6, this.grey);
-    [this.red, this.navy, this.teal, m.wood!].forEach((mat, i) =>
-      this.box(minX + 9.4 + (i % 2) * 5.2, floor + 0.78, maxZ - 12 + i * 2, 0.5, 0.56, 0.8, mat, i),
-    );
+    // Shops in the north wall, machines and posters along the south one.
+    for (const [x, name, ground] of [
+      [minX + 10, 'SOLAIR DUTY FREE', '#1f3f66'],
+      [maxX - 9, 'HARBOUR NEWS', '#8c2f27'],
+    ] as const) {
+      hall.shopfront(kits, at(x, minZ + 0.25), 10, name, ground);
+      wall(x, minZ + 0.9, 10.3, 1.4, 4.2);
+      wall(x + 3.7, minZ + 1.8, 1.6, 0.6, 1);
+      hall.poster(kits, { x: x - 3, y: floor + 8, z: minZ + 0.35 }, x > cx ? 0 : 1);
+      hall.poster(kits, { x: x + 3, y: floor + 8, z: minZ + 0.35 }, x > cx ? 2 : 3);
+    }
+    for (const [i, x] of [cx + 4, cx + 5.1, cx - 3].entries()) {
+      hall.vending(kits, at(x, maxZ - 0.7, Math.PI), i);
+      wall(x, maxZ - 0.7, 1, 0.8, 2);
+    }
+    for (const [i, x] of [minX + 12, cx + 4.5, maxX - 6].entries())
+      hall.poster(kits, { x, y: floor + 5.4, z: maxZ - 0.35, ry: Math.PI }, i + 1);
+    for (const [x, z, ry] of [
+      [maxX - 0.7, -28, -quarter],
+      [maxX - 0.7, 38, -quarter],
+      [minX + 0.7, 40, quarter],
+      [cx - 0.6, minZ + 15, -quarter],
+    ] as const) {
+      hall.bins(kits, at(x, z, ry));
+      wall(x, z, 0.5, 1.4, 1.05);
+    }
+    hall.trolleys(kits, at(minX + 17, maxZ - 13, 0), 8);
+    wall(minX + 17, maxZ - 12, 0.7, 3.2, 1);
+    // Clocks over the security line.
+    fine.in({ x: cx, y: floor + 3.1, z: 55, ry: quarter }, () => {
+      for (const s of [1, -1])
+        fine.cyl(0.3, 0.3, 0.05, s > 0 ? BLACK : WHITE, 0, 0, s * 0.02, 24, 'gloss', {
+          rx: quarter,
+        });
+    });
     for (const z of [minZ + 4, 10, 52])
       this.city.furniture.add({
         name: 'potted_plant_04',
@@ -530,11 +701,51 @@ class AirportBuilder {
     const { x, z } = AIRPORT.tower;
     const { m } = this;
     const deck = Y + 34;
-    this.box(x, (Y + deck) / 2, z, 7, deck - Y, 7, this.city.facades.concrete);
+    const { still, fine } = this;
+    // A shaft cast in lifts, chamfered at its corners, with a slot of glass up each face.
+    still.in({ x, y: Y, z }, () => {
+      const tall = deck - Y;
+      for (const ry of [0, Math.PI / 2])
+        still.box(5.6, tall, 7, 0xcdcac1, 0, tall / 2, 0, { ry }, 'plaster');
+      for (const sx of [-1, 1])
+        for (const sz of [-1, 1])
+          still.box(
+            1.0,
+            tall,
+            1.0,
+            0xcdcac1,
+            sx * 2.8,
+            tall / 2,
+            sz * 2.8,
+            { ry: Math.PI / 4 },
+            'plaster',
+          );
+      for (let k = 0; k < 4; k++)
+        still.in({ ry: (k * Math.PI) / 2 }, () => {
+          for (let y = 6.4; y < tall; y += 3.4)
+            still.box(5.62, 0.05, 0.02, 0x8f8c84, 0, y, 3.5, {}, 'matt');
+          still.box(1.5, tall - 6, 0.06, NAVY, 0, tall / 2 + 2.4, 3.5, {}, 'gloss');
+          for (let y = 5.6; y < tall - 2; y += 3.4) {
+            still.box(1.1, 2.7, 0.1, 0x26343e, 0, y + 1.4, 3.5, {}, 'china');
+            still.box(1.2, 0.1, 0.16, STEEL, 0, y, 3.52, {}, 'metal');
+          }
+        });
+      // The house at its foot.
+      still.box(13, 4, 13, 0xd9d6cd, 0, 2, 0, {}, 'plaster');
+      still.box(13.3, 0.4, 13.3, WHITE, 0, 3.98, 0, {}, 'gloss');
+      still.box(13.1, 0.5, 13.1, 0x77746d, 0, 0.25, 0, {}, 'stone');
+      for (let k = 0; k < 4; k++)
+        still.in({ ry: (k * Math.PI) / 2 }, () => {
+          for (const wx of k ? [-4.4, -1.5, 1.5, 4.4] : [-4.4, 4.4]) {
+            still.box(2.2, 1.5, 0.08, 0x26343e, wx, 2.2, 6.5, {}, 'china');
+            for (const e of [-1.12, 0, 1.12])
+              still.box(0.07, 1.56, 0.14, WHITE, wx + e, 2.2, 6.52, {}, 'gloss');
+            for (const y of [1.42, 2.98])
+              still.box(2.4, 0.08, 0.2, WHITE, wx, y, 6.54, {}, 'gloss');
+          }
+        });
+    });
     this.solid(x, z, 7, 7, Y, deck);
-    for (const side of [-1, 1])
-      this.box(x + side * 3.6, (Y + deck) / 2, z, 0.25, deck - Y, 2, this.navy);
-    this.box(x, Y + 2, z, 13, 4, 13, this.city.facades.concrete);
     this.solid(x, z, 13, 13, Y, Y + 4);
     this.city.surfaces.add({
       minX: x - 6.5,
@@ -573,29 +784,59 @@ class AirportBuilder {
           maxY: deck + 1.4,
         });
     }
-    this.box(x, deck + 0.9, z, 11, 1.2, 11, this.white);
-    this.box(x, deck + 3, z, 10.6, 3, 10.6, this.window);
+    yard.towerCab(this.kits, { x, y: deck + 0.3, z }, (turn, wide) => {
+      // Canted glass, seen from both sides.
+      const [low, high, sill, head] = [wide * 0.468, wide * 0.532, 1.4, 4.25];
+      const corner = (u: number, up: number): [number, number, number] => {
+        const out = up ? high : low;
+        return [
+          Math.cos(turn) * u * out + Math.sin(turn) * out,
+          up ? head : sill,
+          -Math.sin(turn) * u * out + Math.cos(turn) * out,
+        ];
+      };
+      const [a, b, c, d] = [corner(-1, 0), corner(1, 0), corner(1, 1), corner(-1, 1)];
+      const pane = new THREE.BufferGeometry();
+      pane.setAttribute(
+        'position',
+        new THREE.Float32BufferAttribute([a, b, c, a, c, d, a, c, b, a, d, c].flat(), 3),
+      );
+      pane.setAttribute('uv', new THREE.Float32BufferAttribute(new Array<number>(24).fill(0), 2));
+      pane.computeVertexNormals();
+      this.city.airfield.add(pane, m.glass!, x, deck + 0.3, z);
+    });
     this.solid(x, z, 11, 11, deck, deck + 5);
-    for (const sx of [-1, 1])
-      for (const sz of [-1, 1])
-        this.box(x + sx * 5.3, deck + 3, z + sz * 5.3, 0.3, 3, 0.3, this.white);
-    this.box(x, deck + 4.8, z, 12.6, 0.6, 12.6, this.white);
-    this.box(x, deck + 5.6, z, 4, 1, 4, this.grey);
-    // Radar, aerials and the red lamp aircraft steer clear of.
-    this.box(x, deck + 7.4, z, 6.5, 1.1, 0.4, this.red, 0.6);
-    this.box(x, deck + 6.6, z, 0.3, 1.4, 0.3, m.metal!);
-    for (const [dx, dz, h] of [
-      [-4, -4, 5],
-      [4, -3, 7],
-      [3, 4, 4],
-    ] as const)
-      this.box(x + dx, deck + 5 + h / 2, z + dz, 0.08, h, 0.08, m.metal!);
-    this.box(x + 4, deck + 12.1, z - 3, 0.35, 0.35, 0.35, this.lights.red);
     // The lift: from the door at the foot to the balcony.
     const door = z + 6.56;
-    this.box(x, Y + 1.2, door, 1.5, 2.4, 0.12, m.metal!);
-    this.city.addSign('TOWER', '#a9d4ff', x, Y + 2.9, door + 0.06, 3, 0.6, 0);
-    this.box(x, deck + 1.4, z + 5.56, 1.2, 2.2, 0.12, m.metal!);
+    const lift = (kit: Kit) => {
+      kit.box(1.9, 2.5, 0.16, DARK, 0, 1.25, 0, {}, 'metal');
+      for (const s of [-1, 1])
+        kit.box(0.74, 2.3, 0.05, 0xb9c0c4, s * 0.38, 1.17, 0.08, {}, 'metal');
+      kit.box(0.02, 2.3, 0.06, BLACK, 0, 1.17, 0.085);
+      soft(kit, 0.16, 0.34, 0.05, 0.015, STEEL, { x: 1.15, y: 1.2, z: 0.02 }, 'metal');
+      for (const y of [1.14, 1.27])
+        kit.cyl(0.03, 0.03, 0.02, 0xffd98a, 1.15, y, 0.05, 12, 'lamp', { rx: Math.PI / 2 });
+    };
+    still.in({ x, y: Y, z: door }, () => {
+      lift(still);
+      soft(still, 4, 0.18, 1.8, 0.04, NAVY, { y: 3, z: 0.8 });
+      for (const s of [-1, 1])
+        still.bar([s * 1.8, 0, 1.5], [s * 1.8, 3, 1.5], 0.05, STEEL, 'metal', 10);
+      print(
+        fine,
+        'tower',
+        [256, 48],
+        2.4,
+        0.45,
+        plate('#1f3f66', '#ffffff', 'CONTROL TOWER'),
+        { y: 3.34, z: 1.5 },
+        true,
+      );
+    });
+    still.in({ x, y: deck + 0.3, z: z + 5.42 }, () => {
+      soft(still, 2.2, 2.7, 0.7, 0.04, WHITE, { y: 1.35, z: -0.4 });
+      lift(still);
+    });
     this.city.lifts.push({
       bottom: { x, y: Y, z: z + 7.6, angle: 0 },
       top: { x, y: deck + 0.3, z: z + 6.5, angle: Math.PI },
@@ -611,45 +852,61 @@ class AirportBuilder {
       minZ = z - width / 2,
       maxZ = z + width / 2,
       eaves = Y + height - 5;
-    this.lay(x, z, depth, width, m.concreteFloor!, 0.04);
-    for (const side of [minZ, maxZ])
-      this.block(x, (Y + eaves) / 2, side, depth, eaves - Y, 0.5, m.corrugated!);
-    this.block(maxX, (Y + eaves) / 2, z, 0.5, eaves - Y, width, m.corrugated!);
-    // The vault: a shell with some thickness, its gable at the back, ribs inside.
-    const rise = 5,
-      arch = vault(width / 2, rise, 0.5);
-    this.city.airfield.add(arch, m.corrugated!, x, eaves, z, depth + 2, 1, 1);
-    const rib = vault(width / 2 - 0.5, rise - 0.4, 0.35);
-    for (let k = 0; k <= 6; k++)
-      this.city.airfield.add(rib, m.metal!, minX + 1 + (k * (depth - 2)) / 6, eaves, z, 0.35, 1, 1);
-    this.city.airfield.add(gable(width / 2, rise), m.corrugated!, maxX, eaves, z, 0.4, 1, 1);
+    this.lay(x, z, depth, width, this.floors.sealed, 0.04);
+    const { still, kits } = this;
+    const tall = eaves - Y,
+      rise = 5;
+    for (const side of [minZ, maxZ]) {
+      this.solid(x, side, depth, 0.5, Y, eaves);
+      const { bottom, top } = hangar.WINDOWS;
+      this.box(x, Y + (bottom + top) / 2, side, depth, top - bottom, 0.05, m.glass!);
+    }
+    this.solid(maxX, z, 0.5, width, Y, eaves);
+    still.in({ x, y: Y, z }, () => {
+      hangar.hangarShell(kits, { depth, width, eaves: tall, rise });
+      hangar.hangarStores(
+        kits,
+        (dx, dz, w, d, h) => this.solid(x + dx, z + dz, w, d, Y, Y + h),
+        number,
+      );
+      // The vault: a shell with some thickness, seamed on top, its gable at the back.
+      still.add(hangar.vault(width / 2, rise, 0.5), 0xaeb6b8, { y: tall, sx: depth + 2 }, 'metal');
+      const seam = hangar.vault(width / 2 + 0.5, rise + 0.02, 0.06);
+      for (let k = 0; k <= 36; k++)
+        still.add(
+          seam,
+          0x8b959a,
+          { x: -depth / 2 - 0.8 + (k * (depth + 1.6)) / 36, y: tall + 0.5, sx: 0.06 },
+          'metal',
+        );
+      still.add(
+        hangar.gable(width / 2, rise),
+        0xb9c0c2,
+        { x: depth / 2, y: tall, sx: 0.4 },
+        'metal',
+      );
+    });
     this.city.colliders.push({ minX, maxX, minZ, maxZ, minY: eaves + 2.6, maxY: eaves + rise });
     this.city.solids.push({ minX, maxX, minZ, maxZ, minY: eaves + 3.6, maxY: eaves + rise });
     this.city.rooms.push({ minX, maxX, minZ, maxZ, floor: Y, ceiling: eaves + 2 });
-    // The doors, slid back to either side of the opening.
+    // The doors, slid back to either side of the opening, on the rails they run along.
     for (const side of [-1, 1])
-      for (const k of [0, 1])
-        this.block(
-          minX - 0.4 - k * 0.5,
-          (Y + eaves) / 2,
-          z + side * (width / 2 + 2.5 - k * 1.4),
-          0.35,
-          eaves - Y,
-          6,
-          this.navy,
-        );
-    this.city.addSign(`HANGAR ${number}`, '#a9d4ff', minX - 1.1, eaves + 2, z, 12, 2, -Math.PI / 2);
-    for (let k = 0; k < 4; k++)
-      for (const dz of [-14, 0, 14])
-        this.box(minX + 7 + k * 12.5, eaves + 2.4, z + dz, 1.6, 0.25, 3, m.lightPanel!);
-    // Along the back wall: benches, tool chests, shelves; staging and crates at the side.
+      for (const k of [0, 1]) {
+        const dx = minX - 0.4 - k * 0.5,
+          dz = z + side * (width / 2 + 2.5 - k * 1.4);
+        hangar.doorLeaf(kits, 6, tall, { x: dx, y: Y, z: dz, ry: Math.PI / 2 }, `${number}`);
+        this.solid(dx, dz, 0.35, 6, Y, eaves);
+        still.box(0.08, 0.02, width + 11, DARK, dx, Y + 0.055, z, {}, 'metal');
+        still.box(0.4, 0.3, width + 11, DARK, dx, eaves + 0.16, z, {}, 'metal');
+      }
+    hangar.hangarName(kits, { x: minX - 1.35, y: eaves + 2, z, ry: -Math.PI / 2 }, number);
+    // Along the back wall: benches and tool chests, shelves; staging and crates at the side.
     for (let k = 0; k < 3; k++) {
       const bz = minZ + 9 + k * 9;
-      this.block(maxX - 1.4, Y + 0.95, bz, 1.4, 0.12, 5, m.wood!);
-      for (const dz of [-2.2, 2.2])
-        this.box(maxX - 1.4, Y + 0.45, bz + dz, 1.2, 0.9, 0.12, m.metal!);
-      this.block(maxX - 1.2, Y + 0.6, bz + 4.3, 1, 1.2, 1.6, this.red);
-      this.box(maxX - 0.4, Y + 2.2, bz, 0.08, 1.4, 4.6, m.dark!);
+      hangar.bench(kits, { x: maxX - 1.4, y: Y + 0.02, z: bz, ry: -Math.PI / 2 }, k);
+      this.solid(maxX - 1.4, bz, 1.4, 5, Y, Y + 1.01);
+      hangar.toolChest(kits, { x: maxX - 1.2, y: Y + 0.02, z: bz + 4.3, ry: -Math.PI / 2 });
+      this.solid(maxX - 1.2, bz + 4.3, 1, 1.6, Y, Y + 1.2);
       this.city.furniture.add({
         name: 'steel_frame_shelves_01',
         x: maxX - 1,
@@ -661,7 +918,7 @@ class AirportBuilder {
     }
     const sx = maxX - 9,
       sz = maxZ - 4;
-    this.box(sx, Y + 2.9, sz, 6, 0.12, 2.4, m.planks!);
+    hangar.staging(kits, { x: sx, y: Y, z: sz }, 3, 4.6);
     this.city.surfaces.add({
       minX: sx - 3,
       maxX: sx + 3,
@@ -669,15 +926,14 @@ class AirportBuilder {
       maxZ: sz + 1.2,
       y: Y + 3,
     });
-    for (const dx of [-2.9, 0, 2.9])
-      for (const dz of [-1.1, 1.1]) this.box(sx + dx, Y + 1.9, sz + dz, 0.08, 3.8, 0.08, m.metal!);
     this.in.flightX(sx - 7.6, sx - 3, sz - 1.2, sz + 1.2, Y, Y + 3, m.metal!);
-    for (const [dx, dz, s] of [
+    const cases = [
       [6, 3, 1.6],
       [8, 3.2, 1.3],
       [6.4, 5.2, 1.2],
-    ] as const)
-      this.block(minX + dx, Y + s / 2, minZ + dz, s, s, s, m.planks!);
+    ] as const;
+    still.in({ y: Y + 0.02 }, () => hangar.crates(kits, { x: minX, z: minZ }, cases));
+    for (const [dx, dz, s] of cases) this.solid(minX + dx, minZ + dz, s, s, Y, Y + s);
   }
   private fuelFarm() {
     const { x, z } = AIRPORT.fuel;
@@ -685,35 +941,89 @@ class AirportBuilder {
       for (const dz of [-13, 13]) {
         const tx = x + dx,
           tz = z + dz;
-        this.city.airfield.add(CYLINDER, this.white, tx, Y + 4, tz, 6.5, 8, 6.5);
-        this.city.airfield.add(CYLINDER, this.grey, tx, Y + 8.1, tz, 6.6, 0.25, 6.6);
-        this.city.airfield.add(CYLINDER, this.red, tx, Y + 6.4, tz, 6.54, 0.7, 6.54);
+        const n = (dx > 0 ? 2 : 1) + (dz > 0 ? 2 : 0);
+        yard.tank(this.kits, { x: tx, y: Y, z: tz, ry: n * 1.3 }, 6.4, 8, n);
+        yard.pipe(
+          this.kits,
+          [
+            [tx - Math.sign(dx) * 5.9, Y + 0.55, tz],
+            [x + Math.sign(dx) * 0.6, Y + 0.55, tz],
+          ],
+          0.13,
+          YELLOW,
+        );
+        yard.valve(this.kits, x + Math.sign(dx) * 3.4, Y + 0.55, tz, 0.14);
         // Round enough for a car: a cross of two boxes rather than one square.
         this.solid(tx, tz, 12.6, 6, Y, Y + 8.2);
         this.solid(tx, tz, 6, 12.6, Y, Y + 8.2);
-        this.box(x + dx / 2, Y + 0.5, tz, 8, 0.25, 0.25, this.m.yellow!);
       }
-    this.box(x, Y + 0.5, z, 0.3, 0.3, 28, this.m.yellow!);
-    this.block(x, Y + 0.9, z, 2, 1.8, 3, this.red);
-    this.city.addSign('AVIATION FUEL', '#ff9f6b', x + 19, Y + 3, z, 8, 1.2, Math.PI / 2);
-    for (const dz of [-3.5, 3.5]) this.box(x + 19, Y + 1.5, z + dz, 0.15, 3, 0.15, this.m.metal!);
+    for (const side of [-1, 1]) {
+      yard.pipe(
+        this.kits,
+        [
+          [x + side * 0.6, Y + 0.55, z + side * -13],
+          [x + side * 0.6, Y + 0.55, z + side * 13],
+        ],
+        0.13,
+        YELLOW,
+      );
+      yard.valve(this.kits, x + side * 0.6, Y + 0.55, z + side * 6, 0.14, true);
+    }
+    this.lay(x, z + 4, 42, 52, this.floors.apron, 0.03);
+    yard.pumpSkid(this.kits, { x, y: Y, z });
+    this.solid(x, z, 2, 3, Y, Y + 1.8);
+    yard.bowser(this.kits, { x: x + 12, y: Y + 0.02, z: z + 27, ry: Math.PI / 2 });
+    this.solid(x + 12.1, z + 27, 9.1, 2.5, Y, Y + 3);
+    const { still } = this;
+    still.in({ x: x + 19.5, y: Y, z, ry: Math.PI / 2 }, () => {
+      for (const s of [-3.4, 3.4]) still.bar([s, 0, 0], [s, 3.7, 0], 0.06, STEEL, 'metal', 10);
+      print(
+        still,
+        'fuel farm',
+        [512, 128],
+        7,
+        1.75,
+        plate('#c3241b', '#ffffff', 'AVIATION FUEL', 'NO SMOKING  NO NAKED LIGHTS'),
+        {
+          y: 2.75,
+          z: 0.08,
+        },
+      );
+      soft(still, 7.1, 1.85, 0.08, 0.02, STEEL, { y: 2.75, z: 0.03 }, 'metal');
+    });
   }
   /** Containers in rows, stacked two and three high, under a gantry. */
   private cargoYard() {
     const { minX, maxX, minZ, maxZ } = AIRPORT.cargo;
-    this.lay((minX + maxX) / 2, (minZ + maxZ) / 2, maxX - minX, maxZ - minZ, this.m.tarmac!, 0.03);
-    const paints = [0xa3412f, 0x2f5f8a, 0x3f7a4d, 0xc08a2e, 0x6d7278].map((c) =>
-      plain(c, { roughness: 0.75, metalness: 0.2 }),
+    this.lay(
+      (minX + maxX) / 2,
+      (minZ + maxZ) / 2,
+      maxX - minX,
+      maxZ - minZ,
+      this.floors.apron,
+      0.03,
     );
+    const lines = [
+      [0x9c3b2a, 'BAYLINE'],
+      [0x2b5a86, 'NORTHWAKE'],
+      [0x3a7048, 'VERDANT'],
+      [0xb98327, 'SOLAIR CARGO'],
+      [0x666c72, 'KESTREL'],
+    ] as const;
     let n = 0;
     for (const x of [minX + 9, minX + 25, minX + 41, minX + 57])
       for (const z of [minZ + 14, minZ + 40, minZ + 92, minZ + 118, minZ + 144]) {
         const high = 1 + ((n * 7) % 3);
         for (let k = 0; k < high; k++) {
-          const mat = paints[(n + k * 2) % paints.length]!;
-          this.box(x, Y + 1.35 + k * 2.65, z, 2.5, 2.6, 12, mat);
-          for (let r = -5; r <= 5; r += 1)
-            this.box(x, Y + 1.35 + k * 2.65, z + r, 2.58, 2.3, 0.14, mat);
+          const [color, line] = lines[(n + k * 2) % lines.length]!;
+          const turned = (n + k) % 2 ? Math.PI : 0;
+          yard.container(
+            this.kits,
+            { x, y: Y + 0.03 + k * 2.62, z, ry: turned },
+            color,
+            line,
+            (n * 3 + k) % 6,
+          );
         }
         this.solid(x, z, 2.6, 12, Y, Y + high * 2.65);
         this.city.surfaces.add({
@@ -727,12 +1037,9 @@ class AirportBuilder {
       }
     // The gantry over the clear middle, where a plane is loaded.
     const gz = minZ + 66;
-    for (const x of [minX + 6, maxX - 6]) {
-      for (const dz of [-5, 5]) this.block(x, Y + 6, gz + dz, 0.8, 12, 0.8, this.m.yellow!);
-      this.box(x, Y + 11.6, gz, 0.7, 0.8, 11, this.m.yellow!);
-    }
-    this.box((minX + maxX) / 2, Y + 12.4, gz, maxX - minX - 8, 1.1, 1.4, this.m.yellow!);
-    this.box((minX + maxX) / 2 + 8, Y + 11.4, gz, 2.4, 1.2, 2.2, this.red);
+    for (const x of [minX + 6, maxX - 6])
+      for (const dz of [-5, 5]) this.solid(x, gz + dz, 0.8, 0.8, Y, Y + 12);
+    yard.gantry(this.kits, { x: (minX + maxX) / 2, y: Y, z: gz }, (maxX - minX) / 2 - 6, 8);
   }
   private fence(x0: number, z0: number, x1: number, z1: number) {
     const length = Math.hypot(x1 - x0, z1 - z0),
@@ -743,15 +1050,19 @@ class AirportBuilder {
     for (let k = 0; k <= posts; k++)
       this.box(
         x0 + ((x1 - x0) * k) / posts,
-        Y + 1.4,
+        Y + 1.64,
         z0 + ((z1 - z0) * k) / posts,
-        0.1,
-        2.8,
-        0.1,
+        0.08,
+        3.28,
+        0.08,
         this.m.metal!,
       );
-    for (const h of [0.25, 0.9, 1.55, 2.2, 2.75])
+    for (const h of [0.12, 2.75])
       this.box(cx, Y + h, cz, along ? length : 0.05, 0.05, along ? 0.05 : length, this.m.metal!);
+    this.box(cx, Y + 1.43, cz, along ? length : 0.01, 2.6, along ? 0.01 : length, this.link);
+    // Three strands of wire over it.
+    for (const h of [2.95, 3.1, 3.25])
+      this.box(cx, Y + h, cz, along ? length : 0.012, 0.012, along ? 0.012 : length, this.m.metal!);
     // Chain link: bullets and sight pass, people and cars do not.
     this.city.colliders.push({
       minX: Math.min(x0, x1) - 0.1,
@@ -781,57 +1092,19 @@ class AirportBuilder {
     this.fence(c.minX, middle + 14, c.minX, c.maxZ);
     // A guard's box and a lifted barrier at each gate from the road.
     for (const gate of gates) {
-      this.block(gate.x + 3, Y + 1.4, gate.z - 9, 2.2, 2.8, 2.2, this.white);
-      this.box(gate.x + 3, Y + 2, gate.z - 9, 2.3, 0.9, 2.3, this.window);
-      this.box(gate.x + 3, Y + 2.95, gate.z - 9, 2.8, 0.2, 2.8, this.navy);
-      this.box(gate.x, Y + 0.6, gate.z - 7.4, 0.4, 1.2, 0.4, this.m.yellow!);
-      for (let k = 0; k < 6; k++)
-        this.box(
-          gate.x,
-          Y + 1.5 + k * 1.1,
-          gate.z - 7.4,
-          0.12,
-          1.1,
-          0.16,
-          k % 2 ? this.red : this.white,
-        );
+      yard.gatehouse(this.kits, { x: gate.x + 3, y: Y, z: gate.z - 9 });
+      this.box(gate.x + 3, Y + 1.8, gate.z - 9, 2.1, 1.3, 2.1, this.m.glass!);
+      this.solid(gate.x + 3, gate.z - 9, 2.2, 2.2, Y, Y + 2.8);
+      yard.barrier(this.kits, { x: gate.x, y: Y, z: gate.z - 7.4 });
+      this.solid(gate.x, gate.z - 7.4, 0.42, 0.42, Y, Y + 1.1);
     }
   }
   /** An airliner at its gate, nose to the terminal, with the bridge out to its door. */
-  private airliner(x: number, z: number, livery: Mat) {
+  private airliner(x: number, z: number, livery: number) {
     const axis = Y + 4.1,
       radius = 1.95;
-    const add = (
-      geometry: THREE.BufferGeometry,
-      mat: Mat,
-      dx = 0,
-      dy = 0,
-      dz = 0,
-      sx = 1,
-      sy = 1,
-      sz = 1,
-    ) => this.city.airfield.add(geometry, mat, x + dx, axis + dy, z + dz, sx, sy, sz);
-    add(AIRLINER.body, this.white);
-    add(AIRLINER.belly, livery);
-    add(AIRLINER.wing, this.grey, -1, -1.1, 1.4);
-    add(AIRLINER.otherWing, this.grey, -1, -1.1, -1.4);
-    add(AIRLINER.tail, this.grey, -15.4, 0.7, 0.4);
-    add(AIRLINER.otherTail, this.grey, -15.4, 0.7, -0.4);
-    add(AIRLINER.fin, livery, -14.6, 1.4);
-    for (const side of [-1, 1]) {
-      add(AIRLINER.engine, this.white, 0.6, -2.3, side * 6.1);
-      add(AIRLINER.intake, this.m.dark!, 0.6, -2.3, side * 6.1);
-      this.box(x - 0.6, axis - 1.5, z + side * 6.1, 2.4, 0.9, 0.25, this.grey);
-      this.solid(x + 0.4, z + side * 6.1, 4.2, 2, Y + 0.6, Y + 3);
-      for (let k = 0; k < 22; k++)
-        this.box(x + 10.4 - k * 1.05, axis + 0.55, z + side * 1.9, 0.34, 0.46, 0.09, this.window);
-      this.box(x + 12.2, axis + 0.1, z + side * 1.86, 0.95, 1.9, 0.1, this.grey);
-      this.box(x + 14.9, axis + 0.85, z + side * 0.75, 1.1, 0.55, 0.9, this.window, side * -0.45);
-      this.box(x - 2.4, Y + 1.5, z + side * 2.7, 0.3, 2.4, 0.3, this.m.metal!);
-      for (const dx of [-0.75, 0.75]) this.wheel(x - 2.4 + dx, z + side * 2.7, 0.62, 0.7);
-    }
-    this.box(x + 12.4, Y + 1.3, z, 0.22, 2, 0.22, this.m.metal!);
-    this.wheel(x + 12.4, z, 0.45, 0.55);
+    airliner(this.kits, { x, y: axis, z }, livery);
+    for (const side of [-1, 1]) this.solid(x + 0.4, z + side * 6.1, 4.2, 2, Y + 0.6, Y + 3);
     // Wheels to walk round; the body overhead stops cars' roofs, aircraft and bullets.
     for (const [dx, dz] of [
       [-2.4, 2.7],
@@ -844,57 +1117,54 @@ class AirportBuilder {
     this.solid(x - 3.4, z, 5, 30, axis - 1.5, axis - 0.7);
     this.jetBridge(x + 12.2, z - 1.9, axis - 1);
   }
-  private wheel(x: number, z: number, radius: number, width: number) {
-    this.city.airfield.add(WHEEL, this.rubber, x, Y + radius, z, radius, radius, width);
-    this.city.airfield.add(
-      WHEEL,
-      this.grey,
-      x,
-      Y + radius,
-      z,
-      radius * 0.5,
-      radius * 0.5,
-      width * 1.06,
-    );
-  }
   /** From the terminal's upper wall to the aircraft's forward door. */
   private jetBridge(doorX: number, doorZ: number, height: number) {
     const wall = AIRPORT.terminal.minX,
       z = doorZ - 3.2;
     const length = wall - doorX;
-    this.box(doorX + length / 2 + 0.6, height + 1.25, z, length + 1.2, 2.5, 2.4, this.white);
-    this.box(doorX + length / 2 + 0.6, height + 1.5, z, length - 0.6, 0.8, 2.46, this.window);
+    jetBridge(this.kits, { x: wall, y: height, z }, length, height - Y, doorZ - z);
     this.solid(doorX + length / 2 + 0.6, z, length + 1.2, 2.4, height, height + 2.5);
-    this.box(doorX, height + 1.25, doorZ - 1, 2.6, 2.6, 2.4, this.grey);
     this.solid(doorX, doorZ - 1, 2.6, 2.4, height, height + 2.6);
-    this.box(doorX + 4, (Y + height) / 2, z, 0.7, height - Y, 0.7, this.m.metal!);
-    this.solid(doorX + 4, z, 0.9, 2.2, Y, height);
-    for (const dz of [-0.9, 0.9]) this.wheel(doorX + 4, z + dz, 0.5, 0.4);
+    this.solid(doorX + 4, z, 0.9, 3.2, Y, height);
   }
   /** Baggage trains, a stair truck, cones and fire extinguishers about the gates. */
   private groundEquipment() {
+    for (const [n, { x, z, low }] of FREIGHT.entries()) {
+      (low ? yard.netted : yard.freight)(this.kits, { x, y: Y + 0.02, z }, n);
+      this.solid(x, z, FREIGHT_SIZE.x, FREIGHT_SIZE.z, Y, Y + (low ? 1.22 : 2.22));
+    }
     for (const [x, z] of [
       [-1096, 32],
       [-1096, 92],
     ] as const) {
-      this.block(x, Y + 0.75, z, 1.5, 0.9, 2.6, this.m.yellow!);
-      this.box(x, Y + 1.7, z + 0.4, 1.3, 1, 0.08, this.window);
+      yard.tug(this.kits, { x, y: Y + 0.02, z, ry: Math.PI });
+      this.solid(x, z, 1.5, 2.6, Y, Y + 1.2);
       for (let k = 1; k <= 3; k++) {
-        const cz = z - k * 3.6;
-        this.block(x, Y + 0.6, cz, 1.6, 0.18, 2.8, this.grey);
-        this.box(x, Y + 2, cz, 1.6, 0.08, 2.8, this.grey);
-        [this.red, this.navy, this.teal].forEach((mat, i) =>
-          this.box(x - 0.3 + (i % 2) * 0.55, Y + 0.98, cz - 0.9 + i * 0.85, 0.5, 0.56, 0.75, mat),
-        );
-        for (const dx of [-0.7, 0.7])
-          for (const dz of [-1.3, 1.3])
-            this.box(x + dx, Y + 1.3, cz + dz, 0.06, 1.4, 0.06, this.grey);
+        const cz = z - k * 3.75;
+        yard.cart(this.kits, { x, y: Y + 0.02, z: cz, ry: Math.PI }, k);
+        this.solid(x, cz, 1.6, 2.8, Y, Y + 2.1);
       }
     }
-    // A stair truck, parked out of the way.
-    this.in.flight(-1102, -1099.6, 118, 112, Y + 0.6, Y + 3.6, this.grey);
-    this.block(-1100.8, Y + 0.9, 121, 2.4, 1.4, 3, this.white);
-    const cone = new THREE.ConeGeometry(0.22, 0.7, 10);
+    // A stair truck, parked out of the way: up the steps to the landing over its cab.
+    const { still } = this;
+    this.in.flight(-1102, -1099.6, 112, 118.6, Y, Y + 3.1, this.grey);
+    this.city.surfaces.add({ minX: -1102, maxX: -1099.6, minZ: 118.6, maxZ: 120.6, y: Y + 3.1 });
+    yard.stairTruck(this.kits, { x: -1100.8, y: Y + 0.02, z: 120.8 });
+    this.solid(-1100.8, 121, 2.4, 3.1, Y, Y + 2.1);
+    still.box(2.4, 0.1, 2, STEEL, -1100.8, Y + 3.04, 119.6, {}, 'metal');
+    for (const x of [-1102, -1099.6]) {
+      rail(
+        still,
+        [
+          [x, Y + 0.1, 112.2],
+          [x, Y + 3.1, 118.6],
+          [x, Y + 3.1, 120.6],
+        ],
+        YELLOW,
+      );
+      still.bar([x, Y + 0.05, 112], [x, Y + 2.95, 118.6], 0.09, DARK, 'metal', 4);
+      still.bar([x, Y + 0.8, 119.4], [x, Y + 3, 120.4], 0.06, DARK, 'metal');
+    }
     for (const [x, z] of [
       [-1137, 17],
       [-1137, -17],
@@ -902,109 +1172,10 @@ class AirportBuilder {
       [-1137, 79],
       [-1101, -7],
       [-1101, 55],
-    ] as const) {
-      this.city.airfield.add(cone, this.m.coral!, x, Y + 0.4, z);
-      this.box(x, Y + 0.06, z, 0.5, 0.06, 0.5, this.m.coral!);
-    }
+    ] as const)
+      yard.cone(this.still, { x, y: Y + 0.02, z });
   }
 }
-
-/** A round roof: `half` meters either side, `rise` high in the middle, a unit long in x. */
-function vault(half: number, rise: number, thickness: number) {
-  const shape = new THREE.Shape();
-  const steps = 18;
-  const at = (k: number, out: number) => {
-    const t = (k / steps) * 2 - 1;
-    return [t * (half + out), rise * (1 - t * t) + out] as const;
-  };
-  shape.moveTo(...at(0, thickness));
-  for (let k = 1; k <= steps; k++) shape.lineTo(...at(k, thickness));
-  for (let k = steps; k >= 0; k--) shape.lineTo(...at(k, 0));
-  return extrudeAlongX(shape);
-}
-function gable(half: number, rise: number) {
-  const shape = new THREE.Shape();
-  shape.moveTo(-half, 0);
-  for (let k = 0; k <= 18; k++) {
-    const t = (k / 18) * 2 - 1;
-    shape.lineTo(t * half, rise * (1 - t * t));
-  }
-  return extrudeAlongX(shape);
-}
-/** A flat shape (across, up) pushed one unit along x, centered. */
-function extrudeAlongX(shape: THREE.Shape) {
-  return new THREE.ExtrudeGeometry(shape, { depth: 1, bevelEnabled: false, curveSegments: 1 })
-    .translate(0, 0, -0.5)
-    .rotateY(-Math.PI / 2);
-}
-
-/** Discs standing up, turning about z. */
-const WHEEL = new THREE.CylinderGeometry(1, 1, 1, 18).rotateX(Math.PI / 2);
-/** A swept flying surface out along z (either way): root and tip chords, and how far the tip trails. */
-function surface(span: number, root: number, tip: number, sweep: number, thick: number) {
-  const shape = new THREE.Shape();
-  shape.moveTo(root / 2, 0);
-  shape.lineTo(tip / 2 - sweep, span);
-  shape.lineTo(-tip / 2 - sweep, span);
-  shape.lineTo(-root / 2, 0);
-  shape.closePath();
-  return new THREE.ExtrudeGeometry(shape, {
-    depth: thick,
-    bevelEnabled: true,
-    bevelSize: 0.12,
-    bevelThickness: 0.08,
-    bevelSegments: 1,
-  })
-    .translate(0, 0, -thick / 2)
-    .rotateX(Math.PI / 2);
-}
-const tube = (profile: [number, number][], segments = 24) =>
-  new THREE.LatheGeometry(
-    profile.map(([along, r]) => new THREE.Vector2(r, along)),
-    segments,
-  ).rotateZ(-Math.PI / 2);
-const AIRLINER = {
-  body: tube([
-    [-18.5, 0.12],
-    [-17, 0.55],
-    [-13, 1.3],
-    [-9, 1.8],
-    [-6, 1.95],
-    [11.5, 1.95],
-    [13.5, 1.82],
-    [15.2, 1.45],
-    [16.4, 0.95],
-    [17.2, 0.4],
-    [17.45, 0.02],
-  ]),
-  /** Set a little lower than the body, so its underside shows: the livery's stripe. */
-  belly: tube([
-    [-12, 1.2],
-    [-8, 1.7],
-    [-6, 1.9],
-    [11, 1.9],
-    [13, 1.72],
-  ]).translate(0, -0.25, 0),
-  wing: surface(15, 6.4, 1.9, 6, 0.32),
-  otherWing: surface(-15, 6.4, 1.9, 6, 0.32),
-  tail: surface(5.6, 2.9, 1.3, 2.4, 0.2),
-  otherTail: surface(-5.6, 2.9, 1.3, 2.4, 0.2),
-  fin: surface(5.6, 4.2, 1.9, 3.2, 0.28).rotateX(-Math.PI / 2),
-  engine: tube([
-    [-2.1, 0.5],
-    [-1.6, 0.78],
-    [0.6, 1.02],
-    [1.8, 1],
-    [2.05, 0.9],
-    [1.8, 0.8],
-    [0.8, 0.8],
-  ]),
-  intake: tube([
-    [0.8, 0.8],
-    [0.82, 0.3],
-    [1.4, 0.02],
-  ]),
-};
 
 /** Put the airport on its island; returns the roads that lead to it, to be laid. */
 export function buildAirport(city: City): Route[] {

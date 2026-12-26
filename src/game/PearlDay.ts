@@ -18,6 +18,7 @@ import { countdown, dollars } from '../core/format.js';
 import { element, setText } from '../ui/dom.js';
 import { Waymark } from '../world/Waymark.js';
 import { CREW_COLOR } from './CrewPlay.js';
+import { dragonPearl } from './Loot.js';
 import type { Prompt } from './Heists.js';
 import type { MissionScene } from './MissionScene.js';
 
@@ -61,16 +62,7 @@ export class PearlDay {
   private time = 0;
   constructor(private readonly world: PearlWorld) {
     this.marker = new Waymark(world.scene);
-    this.pearl = new THREE.Mesh(
-      new THREE.SphereGeometry(0.17, 28, 20),
-      new THREE.MeshStandardMaterial({
-        color: 0xfdf3e4,
-        emissive: 0xffd9a0,
-        emissiveIntensity: 0.35,
-        roughness: 0.12,
-        metalness: 0.1,
-      }),
-    );
+    this.pearl = dragonPearl();
     this.pearl.visible = false;
     world.scene.add(this.pearl);
   }
@@ -252,6 +244,7 @@ export class PearlDay {
     if (!world.holding) run.spent = false;
     run.at = i;
     if (i < 0 || run.spent || !world.holding) return;
+    world.character.task = world.stage.taskFor(marks[i]!, world.character.position);
     run.held += dt;
     if (run.held < (run.phase === 'poem' ? ERRAND.light : ERRAND.search)) return;
     run.held = 0;
