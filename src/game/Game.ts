@@ -37,6 +37,7 @@ import { RoadGlow } from '../rendering/RoadGlow.js';
 import { KerbCars } from '../world/KerbCars.js';
 import { City } from '../world/City.js';
 import { Vehicle } from '../entities/Vehicle.js';
+import { ARMY_GREEN, shove } from '../entities/Tank.js';
 import type { Aircraft } from '../entities/Aircraft.js';
 import { dressWrecks } from '../world/Salvage.js';
 import { Meadow } from '../world/Meadow.js';
@@ -79,6 +80,7 @@ import { Boarding } from './Boarding.js';
 import { Coasting } from './Coasting.js';
 import { Gunmen, MISSION_TAG } from './Gunmen.js';
 import { MissionScene } from './MissionScene.js';
+import { everyProp } from './MissionProps.js';
 import { DROPPED_ROUNDS, PISTOL, Pickups } from './Pickups.js';
 import { Shifts } from './Shifts.js';
 import { Wounds } from './Wounds.js';
@@ -641,11 +643,15 @@ export class Game {
         const { x, y, z } = game.character.position;
         return { x, y, z, angle: game.character.angle };
       },
+      get seatedIn() {
+        return game.vehicle ?? game.riding;
+      },
       get holding() {
         return game.input.has('KeyE') && !game.character.vitals.dead;
       },
       arsenal: this.character.arsenal,
-      stage: new MissionScene(this.graphics.scene, this.city, this.agents, () =>
+      character: this.character,
+      stage: new MissionScene(this.graphics.scene, this.city, () =>
         this.assetsReady ? this.referenceAssets : null,
       ),
       radio: (who, text) => {
@@ -659,6 +665,7 @@ export class Game {
       dress: (vehicle) => {
         if (this.assetsReady) this.referenceAssets.dressVehicle(vehicle);
       },
+      mist: (at, vx, vz) => this.combat.effects.mist(at, vx, vz),
       toast: (text) => this.hud.toast(text),
     });
     this.briefing = new Briefing({
@@ -777,7 +784,7 @@ export class Game {
       scene: this.graphics.scene,
       camera: this.graphics.camera,
       character: this.character,
-      stage: new MissionScene(this.graphics.scene, this.city, this.agents, () =>
+      stage: new MissionScene(this.graphics.scene, this.city, () =>
         this.assetsReady ? this.referenceAssets : null,
       ),
       get solo() {
@@ -1288,6 +1295,7 @@ export class Game {
     this.net.onShot = (from, to) => {
       this.combat.tracer(from, to);
       this.audio.gunshot(1 - Math.min(1, from.distanceTo(this.focus) / 140));
+      this.city.fair?.crowd.scare(from);
     };
     this.net.onHit = (damage, from, melee, thrown) => {
       if (this.character.vitals.dead || this.vehicle?.armor) return;
@@ -1872,6 +1880,7 @@ export class Game {
       this.graphics.scene,
       this.city.wildPieces,
       this.referenceAssets.scenery,
+      this.city.materials.rock.normalMap,
     );
     this.city.wilds.show(this.character.position);
     report('dressing', 0.75);
@@ -1923,8 +1932,8 @@ export class Game {
     requestAnimationFrame((time) => this.frame(time));
   }
   /**
-   * Whatever only a chase brings is built and drawn once while loading, and every model's
-   * doors are cut, so the first cruiser, helicopter or tank does not stop the game. Returns
+   * Whatever only a chase or a mission brings is built and drawn once while loading, and every
+   * model's doors are cut, so the first cruiser, tank or strongbox does not stop the game. Returns
    * how to send them away again.
    */
   private rehearse() {
@@ -1943,8 +1952,14 @@ export class Game {
       this.doors.prepare(car);
       return car;
     });
+    // The army's tank wears a coat of its own.
+    extras.push(new Vehicle(scene, -1, ARMY_GREEN, stand, 0, 'panzer'));
+    const props = everyProp(this.referenceAssets);
+    props.position.set(stand.x, this.city.groundAt(stand.x, stand.z, 1), stand.z);
+    scene.add(props);
     return () => {
       for (const car of extras) car.mesh.removeFromParent();
+      props.removeFromParent();
     };
   }
   /**
@@ -2414,15 +2429,14 @@ export class Game {
     this.input.orbit = 0;
     this.camera.snap();
     this.audio.checkpoint();
-    const { prompts } = spot.lift;
+    const { name } = spot.lift;
+    const way = spot.up ? 'Up' : 'Down';
     this.hud.toast(
-      prompts
-        ? spot.up
-          ? 'Up the stairs'
-          : 'Down the stairs'
-        : spot.up
-          ? 'Up the stairs to the roof'
-          : 'Down the stairs to the street',
+      name === 'control tower'
+        ? `${way} in the lift`
+        : spot.lift.prompts
+          ? `${way} the stairs`
+          : `${way} the stairs to the ${spot.up ? 'roof' : 'street'}`,
     );
     this.input.clear();
   }
@@ -2550,6 +2564,7 @@ export class Game {
       light.phase !== this.lit.phase
     ) {
       this.graphics.setDaylight(light);
+      this.city.setPower(!dark);
       this.city.setNight(dark ? 0 : light.night);
       this.lit = { hour, phase: light.phase, dark };
       const select = element<HTMLSelectElement>('time-setting');
@@ -3191,6 +3206,7 @@ export class Game {
     this.camera.shake(0.55);
     this.lastShot = this.elapsed;
     this.heists.gunfire(from);
+    this.city.fair?.crowd.scare(from);
     this.crowd.scare(car.position, 70);
     if (this.policeSee(120)) this.wanted.report(4);
   }
@@ -3994,9 +4010,7 @@ export class Game {
       }
       // A tank shoves whatever is in its way aside.
       if (car.armor && !other.armor && !other.remote) {
-        other.position.x -= push.x;
-        other.position.z -= push.z;
-        car.speed *= 0.97;
+        shove(car, other, push);
         continue;
       }
       car.position.x += push.x;
@@ -4152,7 +4166,9 @@ export class Game {
         !this.vehicle && !this.riding,
         this.elapsed,
       );
-      if (this.lab) this.lab.away = !!this.net.coop?.guest || this.briefing.gives('KROSTO');
+      if (this.lab)
+        // The Kings have him until he is brought home.
+        this.lab.away = this.net.coop?.id === 'professor' || this.briefing.gives('KROSTO');
       this.lab?.update(dt, this.labContext());
       this.boutique.update(this.position);
       this.armoury.update(this.position);
@@ -4623,6 +4639,7 @@ export class Game {
       // so things stood still a frame and then jumped: stutter at any rate but 60 Hz.)
       const steps = Math.max(1, Math.ceil(dt * 60 - 0.05));
       for (let step = 0; step < steps; step++) this.update(dt / steps);
+      this.input.settle();
       // Solo the clock is this game's own: a game day every DAY.seconds.
       if (!this.session) this.hour = (this.hour + (dt * 24) / DAY.seconds) % 24;
     }
@@ -4729,7 +4746,7 @@ export class Game {
         (this.vehicle || this.character.vitals.dead || !this.heists.shopAt(this.character.position))
       )
         this.rack.close();
-      this.hud.updateProgress(this.progression, this.monsters, this.position);
+      this.hud.updateProgress(this.progression, this.monsters, this.focus);
     }
     // The minimap turns with the player, so it redraws smoothly rather than with the HUD.
     this.miniTimer -= dt;
@@ -4835,6 +4852,8 @@ export class Game {
     );
     const guests = (this.net.guests = new Guests(this.city.fair!));
     day.taken = (ride) => guests.taken(ride);
+    this.net.taskAt = (at) => this.crewPlay.taskAt(at);
+    this.net.onDriller = (avatar, at) => this.heists.crewmateDrills(avatar, at);
     this.net.onPhotos = (photos, fresh) => {
       const { wall } = this.city.fair!;
       if (fresh) for (const photo of photos) wall?.settle(photo);
@@ -5044,7 +5063,7 @@ export class Game {
     }
     this.kerbCars.draw(this.farCars, eye, Math.min(2, reach));
     this.farCars.end();
-    this.roadGlow.update(this.drivenCars(), eye, this.graphics.night);
+    this.roadGlow.update(this.drivenCars(), eye, this.graphics.night, this.city.power);
   }
   /** Per-frame online work: chat fades, push to talk, 3D voices and the co-op beacon. */
   private updateOnline(dt: number) {
@@ -5147,6 +5166,7 @@ export class Game {
     const at = this.character.position;
     this.lastShot = this.elapsed;
     this.heists.gunfire(at);
+    this.city.fair?.crowd.scare(at);
     this.crowd.scare(at, 35);
     this.wildlife.scare(at, 75);
     for (const agent of this.agents.near(

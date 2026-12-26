@@ -97,11 +97,13 @@ export class Clothes {
     }
     for (const [group, ids] of groups) {
       const sheet = fitted.parts.get(ids[0])!.sheet;
-      const geometryKey = `${body}|${partSetKey(ids)}`;
+      const geometryKey = `${body}|${partSetKey(ids)}|${parts.includes('labcoat')}`;
       let geometry = this.garments.get(geometryKey);
       if (!geometry) {
         const pieces = ids.map((id) => fitted.parts.get(id)!.geometry);
         geometry = pieces.length === 1 ? pieces[0] : mergeGeometries(pieces)!;
+        if (parts.includes('labcoat') && ids.includes('peasant-legs'))
+          geometry = underCoat(geometry, fitted.parts.get('labcoat')!.geometry);
         geometry.boundingSphere = AVATAR_BOUNDS.clone();
         this.garments.set(geometryKey, geometry);
       }
@@ -176,6 +178,39 @@ export class Clothes {
   }
 }
 
+/**
+ * Clothes with what a coat always hangs over left out: the trousers' outer hips, which
+ * would push through it in a stride. What shows where the coat is open in front stays.
+ */
+function underCoat(clothes: THREE.BufferGeometry, coat: THREE.BufferGeometry) {
+  coat.computeBoundingBox();
+  const { min, max } = coat.boundingBox!;
+  // From a hand above the hem up to the waist.
+  const low = min.y + 0.14,
+    high = min.y + (max.y - min.y) * 0.5;
+  const position = clothes.attributes.position!,
+    index = clothes.index!;
+  const covered = (i: number) => {
+    const y = position.getY(i);
+    if (y < low || y > high) return false;
+    // The outer side of each hip only: the rest can be seen through the opening.
+    const x = Math.abs(position.getX(i));
+    // Up at the crease of the hip the front is closed all but a hand's breadth.
+    if (y > low + (high - low) * 0.3 && position.getZ(i) > 0) return x > 0.07;
+    return x > 0.13 && Math.atan2(x, position.getZ(i)) > 0.85;
+  };
+  const keep: number[] = [];
+  for (let t = 0; t < index.count; t += 3) {
+    const corners = [index.getX(t), index.getX(t + 1), index.getX(t + 2)];
+    if (!corners.every(covered)) keep.push(...corners);
+  }
+  const result = new THREE.BufferGeometry();
+  for (const [name, attribute] of Object.entries(clothes.attributes))
+    result.setAttribute(name, attribute);
+  result.setIndex(keep);
+  return result;
+}
+
 /** A part's mesh, sheet and coverage from a fitted outfit file. */
 function read(gltf: GLTF): Fitted {
   const parts = new Map<string, Part>();
@@ -205,19 +240,37 @@ function coatTexture(label?: string) {
   const canvas = document.createElement('canvas');
   canvas.width = canvas.height = size;
   const g = canvas.getContext('2d')!;
-  g.fillStyle = '#f1f2ee';
+  // Washed cotton returns about half of the light: whiter, and it glows in the sun.
+  g.fillStyle = '#bfc1be';
   g.fillRect(0, 0, size, size);
   // Weave: fine random streaks, kept faint.
   let seed = 7;
   const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
   for (let i = 0; i < 2600; i++) {
-    const shade = 225 + Math.floor(random() * 25);
+    const shade = 176 + Math.floor(random() * 22);
     g.fillStyle = `rgba(${shade},${shade},${shade - 4},0.35)`;
     g.fillRect(random() * size, random() * size, 1 + random() * 6, 1);
   }
   // v runs bottom (hem) to top; the canvas is drawn top-down without a flip.
   const at = (u: number, v: number): [number, number] => [u * size, v * size];
-  const seam = 'rgba(150,154,150,0.9)';
+  // Creases: soft shade in the falls of the skirt, and across the waist where it bends.
+  for (let i = 0; i < 46; i++) {
+    const hanging = i < 30;
+    const [x, y] = at(random(), hanging ? random() * 0.12 : 0.46 + random() * 0.16);
+    const w = hanging ? 5 + random() * 9 : 26 + random() * 40,
+      h = hanging ? size * (0.2 + random() * 0.18) : 3 + random() * 4;
+    g.save();
+    g.translate(x, y + (hanging ? h / 2 : 0));
+    g.rotate((random() - 0.5) * (hanging ? 0.08 : 0.6));
+    g.scale(w, h / 2);
+    const soft = g.createRadialGradient(0, 0, 0, 0, 0, 1);
+    soft.addColorStop(0, 'rgba(96,102,108,0.2)');
+    soft.addColorStop(1, 'rgba(96,102,108,0)');
+    g.fillStyle = soft;
+    g.fillRect(-1, -1, 2, 2);
+    g.restore();
+  }
+  const seam = 'rgba(128,132,130,0.9)';
   g.strokeStyle = seam;
   g.lineWidth = 2;
   // The placket: two stitched lines down the front from the V to the hem.
@@ -262,7 +315,7 @@ function coatTexture(label?: string) {
   pocket(0.34, 0.27, 0.08, 0.08);
   pocket(0.66, 0.27, 0.08, 0.08);
   // The half-belt across the back at the waist, with its two buttons.
-  g.fillStyle = 'rgba(214,216,211,1)';
+  g.fillStyle = '#bbbdba';
   for (const [from, to] of [
     [0, 0.09],
     [0.91, 1],
@@ -273,12 +326,12 @@ function coatTexture(label?: string) {
   g.strokeRect(0.91 * size, 0.47 * size, 0.09 * size + 2, 0.035 * size);
   if (label) {
     // Embroidered over the right breast; v grows up the body, so the text is drawn flipped.
-    const [x, y] = at(0.425, 0.72);
+    const [x, y] = at(0.4, 0.72);
     g.save();
     g.translate(x, y);
     g.scale(1, -1);
     g.fillStyle = '#2c4fa8';
-    g.font = 'bold 14px sans-serif';
+    g.font = 'bold 11px sans-serif';
     g.textAlign = 'center';
     g.fillText(label, 0, 0);
     g.restore();

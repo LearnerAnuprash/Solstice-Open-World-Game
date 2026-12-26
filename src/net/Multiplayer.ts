@@ -17,6 +17,7 @@ import { normalizeAppearance, type Appearance } from '../core/Appearance.js';
 import { angleDelta, clamp, damp } from '../core/math.js';
 import type { ReferenceAssets } from '../assets/ReferenceAssets.js';
 import { placeBody } from '../entities/Tumble.js';
+import { handsOn, taskClip, type Task } from '../game/HandsOn.js';
 import { DISSOLVE, REST } from '../entities/Character.js';
 import {
   PROTOCOL_VERSION,
@@ -312,6 +313,10 @@ export class Multiplayer {
   /** Who owns which house; `fresh` when someone has just bought one. */
   /** The fair poses whoever is on a ride there, and holds up what they carry. */
   guests: Guests | null = null;
+  /** Puts whoever drills the vault to work on it; false while they are not up to it yet. */
+  onDriller: ((avatar: Avatar, at: THREE.Vector3) => boolean) | null = null;
+  /** What a crewmate at work here has in front of them. */
+  taskAt: ((at: THREE.Vector3) => Task | null) | null = null;
   onPhotos: ((photos: Photo[], fresh: boolean) => void) | null = null;
   onRocket: ((x: number, z: number, seed: number) => void) | null = null;
   /** Everyone else on their feet, for a photograph. */
@@ -1183,7 +1188,11 @@ export class Multiplayer {
           avatar.pose(0, 0, false, 0, false, dt, {
             move: { clip: scene.clip, time: scene.time, body: true },
           });
-        } else
+        } else {
+          const task =
+            b.drill && !b.dead && !move && Math.abs(remote.speed) < 1
+              ? (this.taskAt?.(remote.position) ?? null)
+              : null;
           avatar.pose(
             0,
             b.dead || move ? 0 : Math.abs(remote.speed),
@@ -1194,19 +1203,30 @@ export class Multiplayer {
             {
               dead: b.dead,
               aiming: b.aiming,
-              sword,
-              clip: isEmote(remote.emote) ? EMOTES[remote.emote] : undefined,
+              sword: sword && !task,
+              clip: task
+                ? taskClip(task)
+                : isEmote(remote.emote)
+                  ? EMOTES[remote.emote]
+                  : undefined,
               move: move ? movePose(move, remote.melee.time) : undefined,
               stance: b.ready && !armed ? (sword ? 'sword' : 'fists') : undefined,
               block: !!b.guard,
               pitch: b.draw ? -(b.aim?.pitch ?? 0) : 0,
               bow:
-                WEAPONS[b.weapon]?.kind === 'bow'
+                WEAPONS[b.weapon]?.kind === 'bow' && !task
                   ? { draw: b.draw ?? 0, raised: b.aiming || !!b.draw, nocked: true }
                   : undefined,
             },
           );
+          if (task) {
+            handsOn(avatar, task, this.clock % 1000);
+            remote.weapon.visible = false;
+          }
+        }
         this.guests?.carry(id, avatar, b.fair, remote.angle);
+        if (id === this.bank?.driller && !b.dead && !scene && Math.abs(remote.speed) < 1)
+          if (this.onDriller?.(avatar, remote.position)) remote.weapon.visible = false;
       }
     }
     this.nameplate(remote, car ?? null, seat);
@@ -1383,7 +1403,13 @@ export class Multiplayer {
   walking(id: string) {
     const remote = this.remotes.get(id);
     if (!remote?.samples.length || remote.driving || remote.samples.at(-1)!.ride) return null;
-    return { x: remote.position.x, z: remote.position.z, angle: remote.angle };
+    const { x, y, z } = remote.position;
+    return { x, y, z, angle: remote.angle };
+  }
+  /** The car another player is in, driving or not. */
+  carWith(id: string) {
+    const remote = this.remotes.get(id);
+    return this.cars.get(remote?.driving ?? remote?.riding ?? '')?.vehicle ?? null;
   }
   /** Another player's body, while they are seen on foot. */
   avatarOf(id: string) {

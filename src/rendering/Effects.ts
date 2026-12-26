@@ -33,7 +33,7 @@ interface Particle {
   /** Distance to the eye, for drawing far ones first. */
   depth: number;
 }
-type Kind = 'fire' | 'smoke' | 'dust' | 'spark' | 'flash';
+type Kind = 'fire' | 'smoke' | 'dust' | 'mist' | 'spark' | 'flash';
 /** A lump of road, metal or earth thrown out. */
 interface Chunk {
   p: THREE.Vector3;
@@ -368,6 +368,22 @@ export class Effects {
       opacity: 0.55,
     });
   }
+  /** Spray from a nozzle moving at `vx`, `vz`: a pale green mist that spreads and sinks. */
+  mist(at: THREE.Vector3, vx: number, vz: number) {
+    const r = Math.random;
+    this.emit('mist', at, {
+      vx: vx * 0.35 + (r() - 0.5) * 2,
+      vy: -3 - r() * 2,
+      vz: vz * 0.35 + (r() - 0.5) * 2,
+      life: 3 + r() * 1.4,
+      size: 0.35,
+      grow: 1.9 + r(),
+      drag: 0.9,
+      weight: 0.12,
+      shade: 0.85,
+      opacity: 0.34,
+    });
+  }
   private debris(at: THREE.Vector3, floor: number, count: number, scale: number, up: boolean) {
     for (let i = 0; i < count; i++) {
       const a = Math.random() * Math.PI * 2,
@@ -489,9 +505,10 @@ export class Effects {
       alpha = 1 - t * t;
     } else {
       const lit = p.shade * (0.16 + 0.84 * daylight);
-      r = p.kind === 'dust' ? lit * 1.1 : lit;
+      const mist = p.kind === 'mist';
+      r = mist ? lit * 0.78 : p.kind === 'dust' ? lit * 1.1 : lit;
       g = lit;
-      b = p.kind === 'dust' ? lit * 0.84 : lit * 1.03;
+      b = mist ? lit * 0.82 : p.kind === 'dust' ? lit * 0.84 : lit * 1.03;
       alpha = p.opacity * Math.min(1, t * 7) * (1 - t) ** 1.3;
     }
     this.place.setXYZW(n, p.x, p.y, p.z, p.size);

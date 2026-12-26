@@ -42,6 +42,7 @@ export function rig(stages: readonly Stage[], people = 2, extra: Partial<Job> = 
     dismiss: (group) => gunmen.standDown(group, () => true),
     award: () => {},
     restock: () => {},
+    clearCars: () => {},
   };
   const job: Job = {
     id: 'test',

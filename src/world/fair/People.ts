@@ -34,6 +34,9 @@ export type Act =
   | 'photo'
   | 'play'
   | 'mat'
+  /** Down on the floor, or bent over in a seat, with their arms over their head. */
+  | 'duck'
+  | 'huddle'
   /** Running with a pole held up in both hands. */
   | 'pole';
 
@@ -56,6 +59,8 @@ export interface Doing {
   hold: Hold;
   /** How frightened, or delighted, 0 to 1. */
   thrill: number;
+  /** The color of the case they have with them. */
+  luggage: number | null;
   away: boolean;
 }
 export interface Person {
@@ -82,6 +87,7 @@ export const doing = (): Doing => ({
   seat: null,
   hold: 'bar',
   thrill: 0,
+  luggage: null,
   away: false,
 });
 /** A figure at angle a looks along (−sin a, −cos a). */

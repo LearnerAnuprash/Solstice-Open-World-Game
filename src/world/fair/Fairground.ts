@@ -7,7 +7,7 @@ import { Lawn } from './Lawn.js';
 import { DANCE, FOUNTAIN, STAGE, buildGrounds, type Plan, type Seat } from './Grounds.js';
 import { DragonDance } from './Dance.js';
 import { PAGODA, TEMPLE } from './OldTown.js';
-import { Kit, bulbTime, lamps, paintSheet, setBulbScale } from './Kit.js';
+import { Kit, bulbTime, lamps, paintSheet, setBulbScale, thin } from './Kit.js';
 import {
   BouncyCastle,
   Dodgems,
@@ -26,7 +26,7 @@ import { DAY } from '../../../shared/protocol.js';
 import type { GameId } from '../../../shared/fair.js';
 import type { Ride } from './Ride.js';
 import { gather, type Person } from './People.js';
-import { FairCrowd, type Quality } from './FairCrowd.js';
+import { FairCrowd, STAFF, type Quality } from './FairCrowd.js';
 import type { ReferenceAssets } from '../../assets/ReferenceAssets.js';
 
 /** Beyond this from the fence nothing of the fair but the tall rides is drawn, m. */
@@ -61,6 +61,8 @@ export class Fairground {
   private readonly near: THREE.Object3D;
   /** The small things by the piece: where each is and how far it reaches. */
   private readonly fine: { mesh: THREE.Mesh; x: number; z: number; r: number }[] = [];
+  /** Everything else built from kits, drawn plainer from afar. */
+  private readonly large: { mesh: THREE.Mesh; x: number; z: number }[] = [];
   private readonly motes = new Motes();
   private readonly pools = new Pools();
   /** The rides move while the player is about; frozen, nobody can see them. */
@@ -115,7 +117,20 @@ export class Fairground {
       this.fine.push({ mesh: object, x: center.x + x, z: center.z + z, r: radius });
     });
     this.people = gather(this.rides, seats);
-    this.crowd = new FairCrowd(city.scene, this.people, () => this.quality);
+    this.crowd = new FairCrowd(
+      city.scene,
+      [
+        {
+          people: this.people,
+          origin: new THREE.Vector3(FAIR.x, FAIR.elevation, FAIR.z),
+          staff: STAFF,
+          reach: 180,
+          away: (eye) => fairAway(eye),
+        },
+        ...city.gatherings,
+      ],
+      () => this.quality,
+    );
     this.fireworks = new Fireworks(city.scene);
     this.keepOut(city);
     this.water();
@@ -124,6 +139,12 @@ export class Fairground {
     group.add(this.motes.points, this.pools.mesh);
     city.scene.add(group);
     group.updateMatrixWorld(true);
+    const near = new Set(this.fine.map(({ mesh }) => mesh));
+    group.traverse((mesh) => {
+      if (!(mesh instanceof THREE.Mesh) || near.has(mesh) || !mesh.geometry.userData.cuts) return;
+      const { x, z } = mesh.localToWorld(mesh.geometry.boundingSphere!.center.clone());
+      this.large.push({ mesh, x, z });
+    });
   }
   ride(id: RideId) {
     return this.rides.get(id)!;
@@ -390,17 +411,19 @@ export class Fairground {
       pixels,
       FAIR.elevation,
     );
+    // Its people, or the airport's.
+    this.crowd.update(dt, clock, eye, camera.getWorldDirection(ahead));
     // The wheel stands out over the fields from a kilometer off.
     this.group.visible = away < 1500;
     this.awake = away < SIGHT;
     if (!this.group.visible) {
-      this.crowd.hide();
       return;
     }
     lamps.value = night;
     bulbTime.value = clock % 1000;
     setBulbScale(pixels);
     this.near.visible = away < CLOSE;
+    for (const { mesh, x, z } of this.large) thin(mesh, Math.hypot(x - eye.x, z - eye.z));
     if (this.near.visible) {
       const x = eye.x - FAIR.x,
         z = eye.z - FAIR.z;
@@ -424,8 +447,6 @@ export class Fairground {
       game.group.visible = d < 45;
       if (d < 30 && this.playing !== game.id) game.idle(clock % 10000);
     }
-    if (away < 180) this.crowd.update(dt, clock, eye, camera.getWorldDirection(ahead));
-    else this.crowd.hide();
   }
   /** Set everything as it was at a moment, for a photograph; the next frame puts it back. */
   relive(clock: number, camera: THREE.Camera, night: number) {

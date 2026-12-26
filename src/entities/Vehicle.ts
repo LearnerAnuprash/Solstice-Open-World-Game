@@ -17,7 +17,7 @@ import { JetRig, policeJetModel } from './PoliceJet.js';
 import { HelicopterFlight } from './HelicopterFlight.js';
 import { planeModel } from './Plane.js';
 import { PlaneFlight } from './PlaneFlight.js';
-import { TankRig, tankModel } from './Tank.js';
+import { ARMY_GREEN, TankRig, enlist, tankModel } from './Tank.js';
 import { Gearbox } from './Gearbox.js';
 import { HorseRig } from './Horse.js';
 
@@ -608,7 +608,8 @@ export class Vehicle {
         this.emergencyLights.push(light);
       }
     }
-    if (this.kind === 'policebike' || this.kind === 'panzer')
+    if (this.kind === 'panzer' && this.paintColor === ARMY_GREEN) enlist(model);
+    else if (this.kind === 'policebike' || this.kind === 'panzer')
       model.traverse((object) => {
         if (!(object instanceof THREE.Mesh) || !object.name.startsWith('BEACON')) return;
         object.material = (object.material as THREE.Material).clone();

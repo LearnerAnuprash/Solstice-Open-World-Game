@@ -9,7 +9,7 @@ import {
   PURSUIT,
   type PoliceDriver,
 } from '../../shared/police.js';
-import { GUN_HIGH, GUN_LOW } from '../entities/Tank.js';
+import { GUN_HIGH, GUN_LOW, shove } from '../entities/Tank.js';
 import { SHELL_SPEED } from './Combat.js';
 import { impactDamage } from './Vitals.js';
 import { Vehicle } from '../entities/Vehicle.js';
@@ -168,6 +168,8 @@ interface Unit {
 const TANK_SIGHT = 150,
   TANK_STAND = 60,
   TANK_AIM = 2.4;
+/** Seconds at five stars before the first tank is on the road. */
+const TANK_CALLED = 20;
 const CITY_LIMIT = 600;
 /** Seconds they press a car chase, and then fall back for (less with every step of heat). */
 const PRESS = 32,
@@ -500,7 +502,10 @@ export class Police {
       active.length < MOST + Math.min(2, heat) && !(airborne && active.length >= 2)
         ? missing(
             level,
-            [...active.map((unit) => unit.kind), ...(this.tankRest > 0 ? ['panzer'] : [])],
+            [
+              ...active.map((unit) => unit.kind),
+              ...(this.tankRest > 0 || this.pressure < TANK_CALLED ? ['panzer'] : []),
+            ],
             heat,
           )
         : null;
@@ -937,6 +942,10 @@ export class Police {
         continue;
       }
       if (impact > 2.5) this.onRam?.(impact);
+      if (vehicle.armor && !car.armor) {
+        shove(vehicle, car, push);
+        continue;
+      }
       // Nothing moves a tank, and a tank moves anything.
       const mine = car.armor ? 1 : vehicle.armor ? 0 : unit.deployed ? 0.6 : 0.5;
       vehicle.position.x += push.x * mine;

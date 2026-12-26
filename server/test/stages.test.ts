@@ -183,6 +183,19 @@ describe('scripted missions', () => {
     assert.equal(r.at, 1);
   });
 
+  test('clear: whoever they hold is seen there until the place is clear', () => {
+    const squads = [{ kind: GUNMAN_MERC, spots: mercs, count: { base: 1, each: 0 } }] as const;
+    const captive = { name: 'Dr. K', x: 61, z: 0, angle: 0 };
+    const r = rig([
+      { do: 'clear', title: 'A', objective: '', place: spot(60, 0), squads, captive },
+      END,
+    ]);
+    assert.deepEqual(r.state().captive, captive);
+    for (const i of [...r.gunmen.men.keys()]) r.gunmen.men.delete(i);
+    r.run();
+    assert.equal(r.at, 1);
+    assert.equal(r.state().captive, undefined);
+  });
   test('clear: everyone posted has to fall, more of them for a bigger crew', () => {
     const squads = [{ kind: GUNMAN_MERC, spots: mercs, count: { base: 1, each: 1 } }] as const;
     const r = rig([{ do: 'clear', title: 'A', objective: '', place: spot(60, 0), squads }, END]);
@@ -203,6 +216,33 @@ describe('scripted missions', () => {
     assert.equal(r.at, 1);
   });
 
+  test('defend: a line about how far the work has come waits until it has', () => {
+    const radio = [
+      { who: 'ADA', text: 'It is running.' },
+      { who: 'ADA', text: 'Half way.', when: 0.5 },
+    ];
+    const r = rig([
+      {
+        do: 'defend',
+        title: 'A',
+        objective: '',
+        what: 'It',
+        place: spot(0, 0, 10),
+        work: 40,
+        waves: [],
+        radio,
+      },
+      END,
+    ]);
+    r.all(100, 0);
+    r.run(30);
+    assert.equal(r.state().radio?.text, 'It is running.');
+    r.all(0, 0);
+    r.run(15);
+    assert.equal(r.state().radio?.text, 'It is running.');
+    r.run(6);
+    assert.equal(r.state().radio?.text, 'Half way.');
+  });
   test('defend: it only works while manned, waves come, and attackers break it', () => {
     const stage: Stage = {
       do: 'defend',

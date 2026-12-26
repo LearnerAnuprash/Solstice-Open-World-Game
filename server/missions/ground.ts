@@ -43,9 +43,9 @@ export const LIGHTS_OUT: ScriptedMission = {
         seconds: 330,
         late: 'An engineer came round to check the substations.',
         places: [
-          { x: -428, z: -420, radius: 2.5, label: 'North substation', prop: 'panel' },
-          { x: 420, z: -200, radius: 2.5, label: 'East substation', prop: 'panel' },
-          { x: 204, z: 303, radius: 2.5, label: 'South substation', prop: 'panel' },
+          { x: -441, z: -441, radius: 2.5, label: 'North substation', prop: 'transformer' },
+          { x: 403, z: -203, radius: 2.5, label: 'East substation', prop: 'transformer' },
+          { x: 204, z: 303, radius: 2.5, label: 'South substation', prop: 'transformer' },
         ],
       },
       {
@@ -63,9 +63,9 @@ export const LIGHTS_OUT: ScriptedMission = {
           'Not that blind. Mind yourselves.',
         ),
         places: [
-          { x: -215, z: -194, radius: 1.8, label: 'Empty the box', prop: 'case' },
-          { x: -209, z: -200, radius: 1.8, label: 'Empty the box', prop: 'case' },
-          { x: -203, z: -194, radius: 1.8, label: 'Empty the box', prop: 'case' },
+          { x: -215, z: -194, radius: 1.8, label: 'Empty the box', prop: 'cashbox' },
+          { x: -209, z: -200, radius: 1.8, label: 'Empty the box', prop: 'cashbox' },
+          { x: -203, z: -194, radius: 1.8, label: 'Empty the box', prop: 'cashbox' },
         ],
         squads: [
           {
@@ -139,8 +139,8 @@ export const THUNDER: ScriptedMission = {
           },
         ],
         places: [
-          { x: -1094, z: -224, radius: 2.5, label: 'Jam the radio', prop: 'panel' },
-          { x: -1094, z: -290, radius: 2.5, label: 'Jam the radio', prop: 'panel' },
+          { x: -1094, z: -224, radius: 2.5, label: 'Jam the radio', prop: 'radio' },
+          { x: -1094, z: -290, radius: 2.5, label: 'Jam the radio', prop: 'radio' },
         ],
       },
       {
@@ -199,6 +199,8 @@ export const THUNDER: ScriptedMission = {
           { x: 0, z: 0, radius: 14 },
           { x: 280, z: 0, radius: 14 },
           { x: 420, z: 0, radius: 14 },
+          // The yard's only way in is from the street to its west.
+          { x: 428, z: -70, radius: 12 },
         ],
       },
       {

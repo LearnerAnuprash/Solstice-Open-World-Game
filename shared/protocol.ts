@@ -395,7 +395,18 @@ export interface MissionMark {
     | 'recorder'
     | 'podium'
     | 'lantern'
-    | 'wreck';
+    | 'wreck'
+    | 'solvent'
+    | 'acid'
+    | 'fuel'
+    | 'evidence'
+    | 'chocks'
+    | 'pump'
+    | 'hatch'
+    | 'transformer'
+    | 'radio'
+    | 'valve'
+    | 'cashbox';
 }
 /** A crew mission in progress, as each member sees it. */
 export interface CoopState {
@@ -430,6 +441,8 @@ export interface CoopState {
   scenery?: MissionMark[];
   /** The city's power is out. */
   dark?: boolean;
+  /** The crew's aircraft has a spray boom on it; `on` while it is spraying. */
+  spray?: 'fitted' | 'on';
   /** What only this member knows, for them to pass on. */
   tell?: string;
   /** What is being said on the radio; a new `id` is a new line. */
@@ -442,6 +455,8 @@ export interface CoopState {
   lend?: number;
   /** Who the carrier is bringing along, when it is a person. */
   guest?: string;
+  /** Someone held at a place until the crew has cleared it. */
+  captive?: { name: string; x: number; z: number; angle: number };
   /** Creatures keep coming around this place. */
   siege?: { x: number; z: number; radius: number };
   /** A race: the grid, the countdown and who is where (see shared/race.ts for the course). */

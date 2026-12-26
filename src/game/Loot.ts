@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import type { Avatar } from '../entities/Avatar.js';
+import { flaskMesh } from './Lab.js';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 
 const look = (color: number, metalness: number, roughness: number) =>
@@ -8,8 +10,10 @@ const steel = look(0x3d434a, 0.65, 0.42),
   bright = look(0xb9c0c4, 0.9, 0.25),
   brass = look(0xc79a3e, 0.8, 0.3),
   hollow = look(0x15171a, 0.2, 0.9),
-  canvas = look(0x2b2d33, 0, 0.95),
+  canvas = look(0x34372f, 0, 0.95),
   strap = look(0x6a4a9c, 0, 0.8),
+  webbing = look(0x4c4a42, 0, 0.75),
+  buckle = look(0x9a9d9f, 0.8, 0.35),
   bill = look(0x86a383, 0, 0.9),
   band = look(0xe8e2cc, 0, 0.9),
   bar = look(0xe0b04a, 0.95, 0.28),
@@ -212,6 +216,105 @@ export function holdall() {
     grip.rotation.x = z * 7;
   }
   return group;
+}
+
+/**
+ * The same bag zipped up and worn across the back, in the frame of someone 1.8 m tall who
+ * faces +z: the strap runs over the right shoulder and under the left arm.
+ */
+export function duffel() {
+  const group = new THREE.Group();
+  const bag = new THREE.Group();
+  const R = 0.135,
+    HALF = 0.21;
+  const body = new THREE.CapsuleGeometry(R, HALF * 2, 12, 36).rotateZ(Math.PI / 2);
+  const at = body.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < at.count; i++) {
+    const x = at.getX(i),
+      y = at.getY(i),
+      z = at.getZ(i);
+    // Square ends, flat against the back, and slack cloth between the bands.
+    const end = Math.sign(x) * Math.min(Math.abs(x), HALF + 0.05);
+    const slack =
+      Math.sin(x * 47 + y * 9) * Math.sin(y * 31 + z * 23) * 0.006 -
+      Math.max(0, 0.016 - Math.abs(Math.abs(x) - 0.12) * 0.5);
+    const round = 1 + slack / R;
+    at.setXYZ(i, end, y * round, Math.min(0.07, z * round));
+  }
+  body.computeVertexNormals();
+  part(bag, body, canvas, 0, 0, 0);
+  for (const x of [-0.12, 0.12]) {
+    // Webbing: flat bands sunk into the cloth, with a buckle on each.
+    const band = part(bag, new THREE.TorusGeometry(R - 0.006, 0.012, 6, 40), webbing, x, 0, 0);
+    band.rotation.y = Math.PI / 2;
+    band.scale.set(1, 1, 1.5);
+    part(bag, block(0.044, 0.03, 0.012, 0.004), buckle, x, 0.045, -R + 0.008);
+  }
+  part(bag, block(HALF * 2 + 0.06, 0.014, 0.008, 0.003), webbing, 0, 0.0, -R + 0.002);
+  part(bag, block(0.012, 0.036, 0.006, 0.002), buckle, 0.17, -0.016, -R - 0.004);
+  bag.position.set(0, 1.27, -0.23);
+  bag.rotation.z = 0.62;
+  group.add(bag);
+  const sling = new THREE.CatmullRomCurve3(
+    [
+      [0.2, 1.4, -0.2],
+      [0.15, 1.52, -0.09],
+      [0.13, 1.545, 0.0],
+      [0.09, 1.46, 0.085],
+      [-0.02, 1.31, 0.14],
+      [-0.13, 1.18, 0.1],
+      [-0.18, 1.14, -0.04],
+      [-0.2, 1.14, -0.2],
+    ].map(([x, y, z]) => new THREE.Vector3(x, y, z)),
+  );
+  part(group, new THREE.TubeGeometry(sling, 40, 0.014, 8), webbing, 0, 0, 0);
+  return group;
+}
+/** What a mission's prize looks like, by the mission's id: on the ground, and on whoever has it. */
+export function prize(mission: string) {
+  if (mission === 'volatile') {
+    const flask = flaskMesh('round', 0x7dff5a);
+    flask.scale.setScalar(1.7);
+    return flask;
+  }
+  if (mission === 'pearl') return dragonPearl();
+  return mission === 'armored' ? bullion() : holdall();
+}
+/** The pearl the fair's dragon dances for. */
+export function dragonPearl() {
+  return new THREE.Mesh(
+    new THREE.SphereGeometry(0.17, 28, 20),
+    new THREE.MeshStandardMaterial({
+      color: 0xfdf3e4,
+      emissive: 0xffd9a0,
+      emissiveIntensity: 0.35,
+      roughness: 0.12,
+      metalness: 0.1,
+    }),
+  );
+}
+/**
+ * The same on whoever carries it: money and gold in a bag on their back, the flask by its
+ * neck, the pearl in the palm. Returns how to take it off them again.
+ */
+export function carryPrize(avatar: Avatar, mission: string) {
+  const held = mission === 'volatile' || mission === 'pearl';
+  const object = held ? prize(mission) : duffel();
+  let root: THREE.Object3D = object;
+  if (held) {
+    avatar.hold('l', object);
+    if (mission === 'volatile') {
+      // A hand's fingers point along its +y, which is down at their side.
+      object.position.set(0, 0.38, -0.02);
+      object.rotation.x = Math.PI;
+    } else object.position.set(0, 0.12, -0.19);
+  } else {
+    root = avatar.strap(object);
+  }
+  return () => {
+    root.removeFromParent();
+    root.traverse((o) => o instanceof THREE.Mesh && o.geometry.dispose());
+  };
 }
 
 /** An open crate of gold bars. */

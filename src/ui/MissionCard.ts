@@ -56,6 +56,8 @@ export class MissionCard {
 
   /** The briefing beside whoever stands at a marker; null puts it away. */
   offer(offer: Offer | null) {
+    // How the last one came out has the screen first.
+    if (!element('mission-title').classList.contains('hidden')) offer = null;
     const key = offer ? JSON.stringify(offer) : '';
     if (key === this.offered) return;
     const fresh = !this.offered;
@@ -108,6 +110,8 @@ export class MissionCard {
     clearTimeout(this.timer);
     card.className = 'mission-title hidden';
     void card.offsetWidth;
+    // Both take the middle of the screen: the card is the bigger news.
+    element('banner').classList.add('hidden');
     card.className = `mission-title ${tone}`;
     this.timer = setTimeout(() => card.classList.add('hidden'), time);
   }

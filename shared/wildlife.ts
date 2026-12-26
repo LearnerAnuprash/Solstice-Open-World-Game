@@ -174,8 +174,8 @@ const HERDS: readonly Herd[] = [
   ],
   [
     'elephant',
-    2084,
-    1936,
+    2076,
+    1822,
     [
       ['gray', 1],
       ['gray', 0.9],

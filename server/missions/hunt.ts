@@ -1,4 +1,5 @@
 // The Long Hunt: venison for the table, poachers off the elephants, and one old lion.
+import { STRIP_WALLS } from './airfield.ts';
 import { GUNMAN_MERC } from '../../shared/npcs.ts';
 import { CONTRACT, HUNT_START, OLD_SCAR } from '../../shared/hunt.ts';
 import type { Line } from '../stages.ts';
@@ -23,6 +24,7 @@ export const LONG_HUNT: ScriptedMission = {
   meet: 'Meet at the edge of the savanna. Horses are welcome',
   success: 'The farms can leave their gates open tonight.',
   script: {
+    walls: STRIP_WALLS,
     stages: [
       {
         do: 'hunt',

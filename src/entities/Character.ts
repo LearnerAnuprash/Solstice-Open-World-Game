@@ -8,6 +8,7 @@ import { Vitals } from '../game/Vitals.js';
 import { Arsenal, BOW, FISTS, WEAPONS, firearm, slings } from '../game/Weapons.js';
 import { MOVES, Melee, meleeWeapon, type MeleeMove, movePose } from '../game/Melee.js';
 import type { DamageKind, DamageSource } from '../game/Vitals.js';
+import { handsOn, stepUp, taskClip, type Task } from '../game/HandsOn.js';
 import { damp, angleDelta } from '../core/math.js';
 import { hangBody, Parachute } from './Parachute.js';
 import { FREEFALL, ROOM, Skydive } from './Skydive.js';
@@ -62,6 +63,9 @@ export class Character {
   onBlock: ((sword: boolean, broken: boolean) => void) | null = null;
   /** A blow got through (for the camera's jolt). */
   onBlow: ((amount: number) => void) | null = null;
+  /** What they are working at with both hands, set anew each step by the mission. */
+  task: Task | null = null;
+  private labour = 0;
   /** Seconds since leaping off the ground; null when not in a leap. */
   private leap: number | null = null;
   /** Seconds since a hard landing. */
@@ -641,10 +645,17 @@ export class Character {
         ? (melee.guarding || winding) && !committed
         : input.firing || input.has('KeyF') || this.attackPose > 0 || this.draw > 0);
     if ((this.aiming || this.firstPerson || facing) && !melee.rolling) this.angle = cameraAngle;
+    const task = this.speed < 1 && this.grounded && !melee.move ? this.task : null;
+    let atWork = false;
+    if (task) {
+      atWork = stepUp(this.position, task, dt, city);
+      this.angle += angleDelta(this.angle, task.angle) * Math.min(1, dt * 8);
+      this.labour += dt;
+    }
     this.mesh.rotation.y = this.angle;
     // A mission lends a weapon, or takes it back: the hand follows.
     if (this.weaponSlot !== this.arsenal.slot) this.equip(this.arsenal.slot);
-    this.weaponMesh.visible = !this.vitals.dead;
+    this.weaponMesh.visible = !this.vitals.dead && !task;
     this.phase += this.speed * dt * 2;
     this.limbs.forEach((limb, i) => {
       limb.rotation.x =
@@ -655,8 +666,8 @@ export class Character {
     if (kind !== 'fists' || this.attackPose > 0) this.limbs[3].rotation.x = 1.2;
     if (kind === 'gun' || kind === 'rocket') this.limbs[1].rotation.x = 1.05;
     const move = melee.move;
-    const bow = this.arsenal.weapon.kind === 'bow';
-    const gun = firearm(this.arsenal.weapon);
+    const bow = this.arsenal.weapon.kind === 'bow' && !task;
+    const gun = firearm(this.arsenal.weapon) && !task;
     const wound = this.arsenal.weapon.kind === 'sword' ? MOVES.raise : MOVES.coil;
     this.avatar?.pose(
       this.phase,
@@ -667,7 +678,7 @@ export class Character {
       // A landing blow holds still for a moment.
       melee.hitStop ? dt * 0.05 : dt,
       {
-        sword: this.arsenal.weapon.kind === 'sword',
+        sword: this.arsenal.weapon.kind === 'sword' && !task,
         aiming: gun && (this.aiming || input.firing || input.has('KeyF')),
         pitch: input.pitch - this.recoil,
         reload: gun && this.arsenal.reloading > 0,
@@ -676,7 +687,13 @@ export class Character {
           : undefined,
         sling: this.slingPose(dt),
         dead: this.vitals.dead,
-        clip: this.emote && this.speed < 0.15 ? EMOTES[this.emote] : undefined,
+        clip: task
+          ? atWork
+            ? taskClip(task)
+            : 'Walk_Loop'
+          : this.emote && this.speed < 0.15
+            ? EMOTES[this.emote]
+            : undefined,
         move: move
           ? movePose(move, melee.time)
           : winding
@@ -689,6 +706,7 @@ export class Character {
         landing: this.landed < 0.5 ? this.landed : undefined,
       },
     );
+    if (task && atWork && this.avatar) handsOn(this.avatar, task, this.labour);
     if (this.speed > 0.5) this.emote = null;
     if (!this.avatar) this.weaponMesh.position.set(0.3, 1, -0.2);
   }

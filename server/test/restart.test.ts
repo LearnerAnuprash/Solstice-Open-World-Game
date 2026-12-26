@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../db.ts';
+import { MISSIONS } from '../coop.ts';
 import { Hub, type Player } from '../world.ts';
 import type { Socket } from '../websocket.ts';
 import type { ServerMessage } from '../../shared/protocol.ts';
@@ -81,3 +82,60 @@ test('crews are back together after a restart, and only once', () => {
   store.close();
   rmSync(folder, { recursive: true, force: true });
 });
+
+test('a whole crew lost at once leaves nothing of its mission behind', () => {
+  const folder = mkdtempSync(join(tmpdir(), 'solstice-'));
+  const store = new Store(join(folder, 'game.db'));
+  const hub = new Hub(store, () => []);
+  const at = (x: number, z: number, y = 1.8) =>
+    JSON.stringify({
+      type: 'state',
+      ...{ x, y, z, angle: 0, speed: 0, weapon: 0 },
+      ...{ aiming: false, dead: false, health: 100, wanted: 0 },
+    });
+  const [ana, ben, cy] = ['ana', 'ben', 'cy'].map((name) => {
+    const wire = line();
+    const id = addUser(store, name);
+    const player = hub.connect(wire.as, id, store.profile(id)!);
+    return {
+      player,
+      say: (m: object | string) =>
+        wire.socket.onMessage!(typeof m === 'string' ? m : JSON.stringify(m)),
+    };
+  }) as [Lost, Lost, Lost];
+  const world = hub.worlds[0]!;
+  const crewed = [ana, ben, cy];
+  for (const c of [ben, cy]) {
+    ana.say({ type: 'invite', to: c.player.id });
+    c.say({ type: 'crew-accept', from: ana.player.id });
+  }
+  ana.say({ type: 'team-register', name: 'Gone Gulls' });
+  const begin = (mission: string) => {
+    const { start } = MISSIONS.find((m) => m.id === mission)!;
+    crewed.forEach((c, i) => c.say(at(start.x + i, start.z)));
+    ana.say({ type: 'crew-start', mission });
+    for (const c of crewed) c.say({ type: 'brief-skip' });
+    world.tick();
+    world.tick();
+  };
+  const before = world.gunmen.men.size;
+  begin('wheels');
+  assert.equal(ana.player.crew?.mission?.job.id, 'wheels');
+  assert.ok(
+    [...world.cars.keys()].some((id) => id.startsWith('m.')),
+    'the plane is there',
+  );
+  assert.ok(world.gunmen.men.size > before, 'and guarded');
+  for (const c of crewed) world.leave(c.player);
+  assert.ok(![...world.cars.keys()].some((id) => id.startsWith('m.')), 'the plane is gone');
+  // They walk off, as they do when any mission ends.
+  const staying = [...world.gunmen.men.values()].filter((man) => !man.leaving);
+  assert.equal(staying.length, before, 'and its guards stand down');
+  hub.stop();
+  store.close();
+  rmSync(folder, { recursive: true, force: true });
+});
+interface Lost {
+  player: Player;
+  say: (m: object | string) => void;
+}

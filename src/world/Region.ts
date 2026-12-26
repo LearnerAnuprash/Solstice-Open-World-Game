@@ -1,4 +1,6 @@
+import { onStrip } from '../../shared/airport.js';
 import * as THREE from 'three';
+import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import { plantField } from './Crops.js';
 import { buildDuelRing } from './DuelRing.js';
 import { Fairground } from './fair/Fairground.js';
@@ -29,25 +31,67 @@ import { buildBackcountry } from './Backcountry.js';
 const inCore = (x: number, z: number) =>
   x >= CORE.minX && x <= CORE.maxX && z >= CORE.minZ && z <= CORE.maxZ;
 
-/** Rough rocks: noise-displaced icosahedra, textured with a photographed rock face. */
-function rockGeometry(seed: number) {
+/**
+ * A boulder a meter or so in radius: broken along a dozen planes, its edges worn round, the
+ * faces pitted, and as solid below the ground as above it, so none shows a flat underside
+ * on a slope. The photographed rock face is laid on each side straight, not wrapped.
+ */
+export function rockGeometry(seed: number) {
   const rng = seededRandom(seed);
-  const geometry = new THREE.IcosahedronGeometry(1, 2);
-  const position = geometry.attributes.position;
-  const v = new THREE.Vector3();
-  const bumps = Array.from({ length: 5 }, () =>
-    new THREE.Vector3(rng() - 0.5, rng() - 0.5, rng() - 0.5).normalize(),
+  const toward = (y: number) => {
+    const a = rng() * Math.PI * 2,
+      flat = Math.sqrt(1 - y * y);
+    return new THREE.Vector3(Math.cos(a) * flat, y, Math.sin(a) * flat);
+  };
+  const planes = Array.from({ length: 13 }, (_, i) => ({
+    normal: toward(-0.85 + (1.75 * (i + rng() * 0.6)) / 13),
+    far: 0.74 + rng() * 0.24,
+  }));
+  const waves = Array.from({ length: 9 }, (_, i) => ({
+    way: toward(rng() * 2 - 1).multiplyScalar(3 + i * 1.7),
+    phase: rng() * 6.3,
+    high: 0.034 / (1 + i * 0.32),
+  }));
+  const whole = mergeVertices(
+    new THREE.IcosahedronGeometry(1, 5).deleteAttribute('uv').deleteAttribute('normal'),
+    1e-3,
   );
+  const position = whole.attributes.position!;
+  const v = new THREE.Vector3();
   for (let i = 0; i < position.count; i++) {
-    v.fromBufferAttribute(position, i);
-    let r = 1;
-    for (const bump of bumps) r += Math.max(0, v.dot(bump)) ** 3 * 0.35 * (rng() * 0.3 + 0.7);
-    r *= 0.85 + rng() * 0.12;
+    v.fromBufferAttribute(position, i).normalize();
+    // How far out the nearest broken face is; high powers leave the edges only a little round.
+    let near = 0;
+    for (const { normal, far } of planes) near += Math.max(0, v.dot(normal) / far) ** 14;
+    let r = Math.min(1.25, near ** (-1 / 14));
+    for (const { way, phase, high } of waves) r += Math.sin(v.dot(way) + phase) * high;
     v.multiplyScalar(r);
-    v.y = Math.max(-0.3, v.y * 0.75);
-    position.setXYZ(i, v.x, v.y, v.z);
+    position.setXYZ(i, v.x, v.y * (v.y > 0 ? 0.8 : 1), v.z);
   }
-  geometry.computeVertexNormals();
+  whole.computeVertexNormals();
+  const geometry = whole.toNonIndexed();
+  const corners = geometry.attributes.position!,
+    uv = new Float32Array(corners.count * 2);
+  const [a, b, c, n] = Array.from({ length: 4 }, () => new THREE.Vector3()) as [
+    THREE.Vector3,
+    THREE.Vector3,
+    THREE.Vector3,
+    THREE.Vector3,
+  ];
+  for (let i = 0; i < corners.count; i += 3) {
+    a.fromBufferAttribute(corners, i);
+    b.fromBufferAttribute(corners, i + 1);
+    c.fromBufferAttribute(corners, i + 2);
+    n.crossVectors(v.subVectors(b, a), c.clone().sub(a));
+    const [x, y, z] = [Math.abs(n.x), Math.abs(n.y), Math.abs(n.z)];
+    [a, b, c].forEach((p, k) => {
+      const [s, t] = y > x && y > z ? [p.x, p.z] : x > z ? [p.z, p.y] : [p.x, p.y];
+      uv.set([s * 0.75, t * 0.75], (i + k) * 2);
+    });
+  }
+  geometry.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  // The batch's own mapping is for flat walls: on a round thing far out it is all noise.
+  geometry.userData.keepUV = true;
   return geometry;
 }
 
@@ -287,7 +331,7 @@ export function createRegion(city: City) {
     } else {
       const size = 1.2 + city.random() * 3.6;
       const turn = city.random() * 6;
-      if (!onPass(x, z, 18)) boulder(city, rocks[i % 3], x, z, size, turn);
+      if (!onPass(x, z, 18) && !onStrip(x, z)) boulder(city, rocks[i % 3], x, z, size, turn);
     }
   }
   for (const road of passes) addRoad(city, road);

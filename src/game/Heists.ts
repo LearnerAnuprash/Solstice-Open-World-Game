@@ -11,6 +11,7 @@ import type { Shifts } from './Shifts.js';
 import { LINES, pick } from './Dialogue.js';
 import { ECONOMY, type BankView } from '../../shared/protocol.js';
 import { angleDelta } from '../core/math.js';
+import type { Avatar } from '../entities/Avatar.js';
 import { DrillRig } from '../world/Vault.js';
 import { dollars } from '../core/format.js';
 
@@ -505,10 +506,23 @@ export class Heists {
     const { avatar } = character;
     if (!avatar || Math.hypot(character.position.x - at.x, character.position.z - at.z) > 1.1)
       return;
+    character.weaponMesh.visible = false;
+    this.hold(rig, avatar);
+  }
+  private hold(rig: DrillRig, avatar: Avatar) {
     for (const side of ['l', 'r'] as const) {
       (side === 'l' ? rig.left : rig.right).getWorldPosition(this.toTarget);
       avatar.reach(side, this.toTarget, this.forward.set(side === 'l' ? -0.6 : 0.6, -0.8, 0.2));
     }
+  }
+  /** Another player at the shared vault's drill: their hands on it, if they are up to it. */
+  crewmateDrills(avatar: Avatar, at: THREE.Vector3) {
+    const rig = this.bank?.rig;
+    if (!rig?.group.visible) return false;
+    const drill = rig.group.position;
+    if (Math.hypot(at.x - drill.x, at.z - drill.z) > 1.1) return false;
+    this.hold(rig, avatar);
+    return true;
   }
   private cutting = 0;
   /** Every stack together is one bank job's take. */

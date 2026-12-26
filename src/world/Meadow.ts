@@ -1,3 +1,4 @@
+import { DESERT_STRIP } from '../../shared/airport.js';
 import * as THREE from 'three';
 import { inFair } from '../../shared/fair.js';
 import type { City } from './City.js';
@@ -66,6 +67,10 @@ function clump() {
   geometry.setIndex(index);
   return geometry;
 }
+/** The graded dirt of the desert strip, where nothing grows. */
+const onDirt = (x: number, z: number) =>
+  Math.abs(x - DESERT_STRIP.x) < DESERT_STRIP.long / 2 + 1 &&
+  Math.abs(z - DESERT_STRIP.z) < DESERT_STRIP.half;
 const hash = (i: number, j: number, k: number) => {
   const n = Math.sin(i * 127.1 + j * 311.7 + k * 74.7) * 43758.5453;
   return n - Math.floor(n);
@@ -169,7 +174,7 @@ export class Meadow {
     if (y < 0.6 || y > SNOW_LINE - 40) return 0;
     // Bare rock where it is steep.
     if (Math.hypot(terrainHeight(x + 1, z) - y, terrainHeight(x, z + 1) - y) > 0.42) return 0;
-    if (this.onRoad(x, z, VERGE)) return 0;
+    if (this.onRoad(x, z, VERGE) || onDirt(x, z)) return 0;
     if (this.city.groundAt(x, z, y, 1) > y + 0.02) return 0;
     if (this.city.sown.some((f) => Math.abs(x - f.x) < f.w / 2 && Math.abs(z - f.z) < f.d / 2))
       return 0;
@@ -182,7 +187,9 @@ export class Meadow {
     const straw = Math.min(1, dry * (0.35 + patches(x / 30 + 9, z / 30) * 1.1));
     this.color.r = Math.max(this.color.r * 0.5 + 0.05, this.color.g * 0.45) + straw * 0.12;
     this.color.g = this.color.g * 0.62 + 0.045 + straw * 0.05;
+    // Green blades have little blue in them; dead ones are pale and nearly gray.
     this.color.b = Math.min(this.color.b * 0.36 + 0.01, this.color.g * 0.36);
+    this.color.b += (this.color.g * 0.66 - this.color.b) * straw;
     this.color.multiplyScalar(0.72 + hash(i, j, 4) * 0.45);
     return most * (0.45 + patch * 0.9) * (0.7 + hash(i, j, 5) * 0.6);
   }

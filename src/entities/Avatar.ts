@@ -611,6 +611,14 @@ export class Avatar {
     object.quaternion.identity();
     this.joints.get('spine_02')!.bone.add(anchor);
   }
+  /** Wear something modelled in the bind pose's own frame, moving with the chest: a bag. */
+  strap(object: THREE.Object3D) {
+    const anchor = new THREE.Group();
+    anchor.applyMatrix4(this.bindChest);
+    anchor.add(object);
+    this.joints.get('spine_02')!.bone.add(anchor);
+    return anchor;
+  }
   private readonly bowPoint = new THREE.Vector3();
   private readonly bowTurn = new THREE.Quaternion();
   /**

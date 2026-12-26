@@ -67,7 +67,16 @@ for (const job of scripted)
         }
       for (const car of stage.vehicles ?? []) stand(`${name} ${car.key}`, car, 2);
       if (stage.do === 'gather' || stage.do === 'use')
-        for (const p of stage.places) stand(`${name} place`, p, p.prop === 'machine' ? 1 : 0.4);
+        for (const p of stage.places) {
+          stand(`${name} place`, p, p.prop === 'machine' ? 1 : 0.4);
+          // Whatever stands there does not stand in the road.
+          if (p.prop === 'transformer' && city.groundAt(p.x, p.z, 1) < 0.1)
+            wrong.push(`${name}: ${p.label} is in the street`);
+          // Gunmen take a whole building for one wall, but players can walk into it.
+          const solid = ([a, b, c, d]: readonly (number | boolean | undefined)[]) =>
+            Math.min(+b! - +a!, +d! - +c!) < 8 && p.x > +a! && p.x < +b! && p.z > +c! && p.z < +d!;
+          if (!p.y && walls.some(solid)) wrong.push(`${name}: ${p.label} is inside a wall`);
+        }
       if ('place' in stage && stage.place) stand(`${name} place`, stage.place);
       if (stage.do === 'carry') stand(`${name} from`, stage.from);
       if (stage.do === 'shoot') for (const spot of stage.spots) stand(`${name} mark`, spot);

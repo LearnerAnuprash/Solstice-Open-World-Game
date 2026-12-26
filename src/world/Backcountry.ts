@@ -4,6 +4,7 @@ import type { Position2D } from '../core/types.js';
 import { WILDS_LAYOUT } from './WildsLayout.js';
 import { CORE, SNOW_LINE, VILLAGES, biomeAt, terrainHeight } from './Terrain.js';
 import { seededRandom } from '../core/math.js';
+import { onStrip } from '../../shared/airport.js';
 
 /**
  * The backcountry, from the supplied Vegetation pack: a log cabin out in the Southern Downs
@@ -69,6 +70,45 @@ const ROCK_SIZE: Record<string, [number, number]> = {
   ROCK_09: [14.1, 8.7],
   ROCK_10: [6.6, 4.6],
 };
+/**
+ * One photo covers a rock the size of a van, so near to, it is a blur. Within a few steps the
+ * relief of a real rock face is laid over it from three sides, coarse and then fine: it turns
+ * the light, and darkens the cracks.
+ */
+function roughHew(material: THREE.Material, grain: THREE.Texture) {
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.grain = { value: grain };
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+         uniform sampler2D grain;
+         // Relief at a place, as a lean of the surface (xyz) and how deep in a crack it is (w).
+         vec4 hewn(vec3 at, vec3 facing) {
+           vec3 x = texture2D(grain, at.zy).xyz * 2.0 - 1.0,
+             y = texture2D(grain, at.xz).xyz * 2.0 - 1.0,
+             z = texture2D(grain, at.xy).xyz * 2.0 - 1.0;
+           vec3 lean = vec3(0.0, x.y, x.x) * facing.x + vec3(y.x, 0.0, y.y) * facing.y
+             + vec3(z.x, z.y, 0.0) * facing.z;
+           return vec4(lean, 1.0 - dot(vec3(x.z, y.z, z.z), facing));
+         }`,
+      )
+      .replace(
+        '#include <normal_fragment_maps>',
+        `#include <normal_fragment_maps>
+         float nearness = 1.0 - smoothstep(14.0, 38.0, length(vViewPosition));
+         if (nearness > 0.0) {
+           vec3 place = cameraPosition - (vec4(vViewPosition, 0.0) * viewMatrix).xyz;
+           vec3 face = (vec4(normal, 0.0) * viewMatrix).xyz;
+           vec3 facing = pow(abs(face), vec3(4.0));
+           facing /= facing.x + facing.y + facing.z;
+           vec4 cut = hewn(place * 0.42, facing) + hewn(place * 1.7 + 3.1, facing) * 0.6;
+           normal = normalize(normal + (viewMatrix * vec4(cut.xyz, 0.0)).xyz * nearness * 0.75);
+           diffuseColor.rgb *= mix(1.0, clamp(1.16 - cut.w * 1.5, 0.45, 1.2), nearness);
+         }`,
+      );
+  };
+}
 /** How far away each kind is still drawn (m), and where trees switch to their light build. */
 export const WILD_RANGE = { tree: 650, rock: 520, log: 220, brush: 120, treeDetail: 140 };
 export const wildKind = (model: string) =>
@@ -318,6 +358,12 @@ export function buildBackcountry(city: City, nearRoad: NearRoad) {
       )
         return;
     }
+    // The bush strip is kept clear, and so is the way in to it from both ends.
+    if (onStrip(x, z)) {
+      // The turn it would have had, so that nothing after it moves.
+      rng();
+      return;
+    }
     // Seated on the lowest ground under it, so nothing floats on a slope: rocks sunk in.
     const reach =
       kind === 'rock' ? ((ROCK_SIZE[model]?.[0] ?? 2) * scale) / 2.5 : kind === 'tree' ? 0.5 : 1.2;
@@ -327,12 +373,21 @@ export function buildBackcountry(city: City, nearRoad: NearRoad) {
       [-reach, 0],
       [0, reach],
       [0, -reach],
+      // A rock is as wide at its corners, whichever of them points downhill.
+      ...(kind === 'rock'
+        ? ([
+            [reach, reach],
+            [reach, -reach],
+            [-reach, reach],
+            [-reach, -reach],
+          ] as const)
+        : []),
     ] as const)
       y = Math.min(y, terrainHeight(x + dx, z + dz));
     city.wildPieces.push({
       model,
       x,
-      y: kind === 'rock' ? y - 0.2 * scale : y - 0.05,
+      y: kind === 'rock' ? y - 0.3 * scale : y - 0.05,
       z,
       angle: rng() * Math.PI * 2,
       scale,
@@ -416,6 +471,8 @@ export class WildPlants {
     scene: THREE.Scene,
     private readonly pieces: readonly WildPiece[],
     models: Map<string, THREE.Object3D>,
+    /** Close-up relief for the rocks. */
+    grain: THREE.Texture | null = null,
   ) {
     this.lod = new Uint8Array(pieces.length);
     this.shown = new Uint8Array(pieces.length).fill(2);
@@ -436,6 +493,7 @@ export class WildPlants {
       turn = new THREE.Quaternion(),
       up = new THREE.Vector3(0, 1, 0);
     for (const [material, geometries] of bySurface) {
+      if (grain && material.name === 'Rocks') roughHew(material, grain);
       let vertices = 0,
         indices = 0;
       for (const geometry of geometries.values()) {

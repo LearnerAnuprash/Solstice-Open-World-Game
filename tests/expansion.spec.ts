@@ -4,6 +4,7 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { readModel } from './helpers/reference.js';
 import { ReferenceAssets, GUN_MODELS, VILLAGE_MODELS } from '../src/assets/ReferenceAssets.js';
+import { Escort } from '../src/game/Escort.js';
 import { Avatar } from '../src/entities/Avatar.js';
 import { Character } from '../src/entities/Character.js';
 import { Monsters } from '../src/entities/Monsters.js';
@@ -12,6 +13,7 @@ import { Arsenal, FISTS } from '../src/game/Weapons.js';
 import { Progression } from '../src/game/Progression.js';
 import { Combat } from '../src/game/Combat.js';
 import { VILLAGES } from '../src/world/Terrain.js';
+import { rockGeometry } from '../src/world/Region.js';
 import type { City } from '../src/world/City.js';
 import type { Pedestrians } from '../src/entities/Pedestrians.js';
 import { buildMedievalVillages } from '../src/world/MedievalVillage.js';
@@ -455,6 +457,14 @@ test('mouse button chords keep aiming while firing, clear on blur, and wheel sel
     expect(input.firing).toBe(true);
     dispatch(windowTarget, 'mouseup', { button: 0 });
     expect(input.aiming).toBe(true);
+    // Let go before any frame saw it: the click still counts, for one frame.
+    expect(input.firing).toBe(true);
+    input.settle();
+    expect(input.firing).toBe(false);
+    dispatch(surface, 'mousedown', { button: 0 });
+    input.settle();
+    expect(input.firing).toBe(true);
+    dispatch(windowTarget, 'mouseup', { button: 0 });
     expect(input.firing).toBe(false);
     dispatch(surface, 'wheel', { deltaY: 120 });
     expect(actions).toEqual(['weaponNext']);
@@ -473,5 +483,91 @@ test('mouse button chords keep aiming while firing, clear on blur, and wheel sel
     else Reflect.deleteProperty(globalThis, 'window');
     if (originalDocument) Object.defineProperty(globalThis, 'document', originalDocument);
     else Reflect.deleteProperty(globalThis, 'document');
+  }
+});
+
+test('somebody being brought home sits bound, then keeps up behind whoever fetched them', () => {
+  const g = new Proxy({} as Record<string, unknown>, {
+    get: (_, key) =>
+      key === 'measureText'
+        ? () => ({ width: 10 })
+        : key === 'getImageData'
+          ? () => ({ data: new Uint8ClampedArray(4) })
+          : () => {},
+    set: () => true,
+  });
+  Object.defineProperty(globalThis, 'document', {
+    configurable: true,
+    value: { createElement: () => ({ width: 0, height: 0, getContext: () => g }) },
+  });
+  try {
+    const scene = new THREE.Scene();
+    const escort = new Escort(assets, scene, { groundAt: () => 2 });
+    const [body, chair] = scene.children as [THREE.Object3D, THREE.Object3D];
+    const seat = { x: 10, z: -4, angle: Math.PI / 2 };
+    const hips = new THREE.Vector3();
+    const pelvis = () => {
+      scene.updateMatrixWorld(true);
+      return body.getObjectByName('pelvis')!.getWorldPosition(hips);
+    };
+    for (let i = 0; i < 40; i++) escort.update(1 / 30, { held: seat });
+    expect(chair.visible).toBe(true);
+    expect(Math.hypot(pelvis().x - 10, hips.z + 4)).toBeLessThan(0.15);
+    expect(hips.y).toBeGreaterThan(2.45);
+    expect(hips.y).toBeLessThan(2.7);
+    // Nobody has reached them: still tied up, though the place is clear.
+    escort.update(1 / 30, { waits: { x: 10, z: -4 } });
+    expect(chair.getObjectByName('rope')!.visible).toBe(true);
+    const lead = { x: 10, y: 2, z: -5.5, angle: 0 };
+    let last = body.position.clone(),
+      most = 0;
+    const walk = (frames: number, speed: number) => {
+      for (let i = 0; i < frames; i++) {
+        lead.z -= speed / 60;
+        escort.update(1 / 60, { follows: lead });
+        most = Math.max(most, body.position.distanceTo(last) * 60);
+        last = body.position.clone();
+      }
+    };
+    escort.update(1 / 60, { follows: lead });
+    last = body.position.clone();
+    walk(120, 7.8);
+    expect(chair.getObjectByName('rope')!.visible).toBe(false);
+    expect(Math.hypot(body.position.x - lead.x, body.position.z - lead.z)).toBeLessThan(5);
+    expect(most).toBeLessThan(13);
+    // And stands still once there.
+    walk(120, 0);
+    const rest = body.position.clone();
+    walk(30, 0);
+    expect(body.position.distanceTo(rest)).toBeLessThan(0.01);
+    expect(Math.abs(body.position.z - lead.z)).toBeGreaterThan(0.8);
+    expect(Math.abs(body.position.z - lead.z)).toBeLessThan(2);
+    escort.dispose();
+    expect(scene.children).toHaveLength(0);
+  } finally {
+    Reflect.deleteProperty(globalThis, 'document');
+  }
+});
+
+test('boulders are whole: no torn edges, and solid well below the ground', () => {
+  for (const seed of [11, 12, 13]) {
+    const geometry = rockGeometry(seed);
+    const at = geometry.attributes.position!;
+    // Every edge is shared by exactly two triangles.
+    const edges = new Map<string, number>();
+    const key = (i: number) => [at.getX(i), at.getY(i), at.getZ(i)].map((n) => n.toFixed(4)).join();
+    for (let i = 0; i < at.count; i += 3)
+      for (const [a, b] of [
+        [0, 1],
+        [1, 2],
+        [2, 0],
+      ] as const) {
+        const edge = [key(i + a), key(i + b)].sort().join('|');
+        edges.set(edge, (edges.get(edge) ?? 0) + 1);
+      }
+    expect([...edges.values()].every((n) => n === 2)).toBe(true);
+    geometry.computeBoundingBox();
+    expect(geometry.boundingBox!.min.y).toBeLessThan(-0.6);
+    expect(geometry.boundingBox!.max.y).toBeGreaterThan(0.5);
   }
 });

@@ -81,6 +81,7 @@ function materials() {
     lamp: lamp(0xfff4d8, 0xffe9b8, 1.8),
     tail: lamp(0xff3a34, 0xff2020, 1.2),
     letters: new THREE.MeshStandardMaterial({
+      name: 'letters',
       color: 0xffffff,
       map: letters,
       transparent: true,
@@ -464,6 +465,74 @@ export function tankModel() {
   model.userData = { size: [3.56, 2.6, 7.2], roof: [0, 2.2, 0.2] };
   built = scene;
   return scene;
+}
+
+/** The color an army's own tank is given, which has no lettering and no blue lights. */
+export const ARMY_GREEN = 0x59604a;
+let camouflage: THREE.MeshStandardMaterial | null = null;
+/** Take the police's markings off a tank and paint it in broad patches of green and brown. */
+export function enlist(model: THREE.Object3D) {
+  if (!camouflage) {
+    camouflage = new THREE.MeshStandardMaterial({
+      name: 'camouflage',
+      color: 0xffffff,
+      roughness: 0.86,
+      metalness: 0.12,
+      flatShading: true,
+    });
+    camouflage.onBeforeCompile = (shader) => {
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', '#include <common>\nvarying vec3 vPlate;')
+        .replace('#include <begin_vertex>', '#include <begin_vertex>\nvPlate = position;');
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <common>', '#include <common>\nvarying vec3 vPlate;')
+        .replace(
+          '#include <color_fragment>',
+          `#include <color_fragment>
+          vec3 q = vPlate * 1.25 + 0.55 * sin(vPlate.zxy * 2.3 + 1.7);
+          float broad = sin(q.x * 1.7 + 0.6) + sin(q.z * 1.5 + q.y * 1.3) + 0.6 * sin(q.z * 2.9 - q.x * 2.1);
+          float second = sin(q.z * 1.9 + 2.4) + sin(q.x * 2.2 - q.y * 1.7 + 4.1);
+          vec3 coat = vec3(0.103, 0.121, 0.066);
+          coat = mix(coat, vec3(0.112, 0.069, 0.036), smoothstep(0.55, 0.62, broad));
+          coat = mix(coat, vec3(0.017, 0.019, 0.016), smoothstep(1.02, 1.09, second));
+          // Dust, thickest low down.
+          coat = mix(coat, vec3(0.19, 0.16, 0.11), 0.28 * (1.0 - smoothstep(0.3, 1.5, vPlate.y)));
+          diffuseColor.rgb *= coat;`,
+        );
+    };
+  }
+  model.traverse((part) => {
+    if (!(part instanceof THREE.Mesh)) return;
+    const { name } = part.material as THREE.Material;
+    if (name === 'plate') part.material = camouflage!;
+    else if (name === 'letters' || part.name.startsWith('BEACON')) part.visible = false;
+  });
+}
+
+/**
+ * A tank against anything lighter: the other one goes, along with the bow and off to the
+ * side it is already on, so that it is soon out of the way instead of being pushed along.
+ */
+export function shove(tank: Body, other: Body, push: { x: number; z: number }) {
+  other.position.x -= push.x;
+  other.position.z -= push.z;
+  const x = Math.cos(tank.angle),
+    z = -Math.sin(tank.angle);
+  const side =
+    (other.position.x - tank.position.x) * x + (other.position.z - tank.position.z) * z < 0
+      ? -1
+      : 1;
+  const slip = Math.min(0.1, Math.abs(tank.speed) * 0.012) * side;
+  other.position.x += x * slip;
+  other.position.z += z * slip;
+  other.angle -= slip * 0.12;
+  other.speed *= 0.4;
+  tank.speed *= 0.993;
+}
+interface Body {
+  position: THREE.Vector3;
+  angle: number;
+  speed: number;
 }
 
 /** How fast the turret comes round and the gun lifts (rad/s). */

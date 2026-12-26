@@ -4,6 +4,7 @@ import { Character } from '../src/entities/Character.js';
 import { Pedestrians } from '../src/entities/Pedestrians.js';
 import { ZONE_DAMAGE, zoneAt } from '../src/game/Combat.js';
 import { Grapple, type GrappleWorld } from '../src/game/Grapple.js';
+import { allowForDrop, arrowSpeed } from '../src/game/Combat.js';
 import { BOW, FISTS, WEAPONS } from '../src/game/Weapons.js';
 import type { City } from '../src/world/City.js';
 import { fakeCity } from './helpers/city.js';
@@ -103,4 +104,20 @@ test('someone in reach is taken hold of, kneed and thrown; nobody further off is
   expect(struck).toEqual([true]);
   expect(walker.health).toBeLessThan(100);
   expect(walker.grasp).toBe(null);
+});
+
+test('an arrow loosed with the crosshair on something falls on it, near or far, up or down', () => {
+  for (const draw of [0.6, 1])
+    for (const far of [8, 26, 44, 60, 69])
+      for (const up of [-6, 0, 6]) {
+        const goal = new THREE.Vector3(0, up, -far);
+        const at = new THREE.Vector3(),
+          velocity = allowForDrop(goal.clone(), draw).multiplyScalar(arrowSpeed(draw));
+        const dt = 1 / 240;
+        while (at.z > goal.z) {
+          velocity.y -= 9.8 * dt;
+          at.addScaledVector(velocity, dt);
+        }
+        expect(Math.abs(at.y - up), `${far} m, ${up} up, drawn ${draw}`).toBeLessThan(0.3);
+      }
 });

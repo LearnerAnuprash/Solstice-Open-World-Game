@@ -182,7 +182,7 @@ export class PlaneFlight extends Aircraft {
     for (const side of ['L', 'R']) {
       const disc = this.part(`BLUR_${side}`) as THREE.Mesh;
       disc.visible = blur > 0;
-      (disc.material as THREE.MeshBasicMaterial).opacity = blur * 0.7;
+      (disc.material as THREE.MeshStandardMaterial).opacity = blur * 0.7;
       const leg = this.part(`GEAR_${side}`);
       leg.rotation.x = (1 - gear) * 1.72;
       leg.visible = gear > 0.02;
